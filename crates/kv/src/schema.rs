@@ -234,6 +234,7 @@ mod tests {
                     partition,
                     up_to,
                     limit,
+                    cursor: None,
                 })
                 .map(|_| ())
         };

@@ -22,6 +22,10 @@ const MAX_IGNORED_BODY_TIME: Duration = Duration::from_secs(1);
 /// Idle connections kept per target host.
 const MAX_IDLE_CONNECTIONS: usize = 4;
 
+/// Many servers close a connection that has been idle for five seconds or
+/// more. An event sent at that moment would be lost, and use up an attempt.
+const MAX_IDLE_TIME: Duration = Duration::from_secs(4);
+
 /// Delivers events as HTTP POST requests. A 2xx answer accepts the event.
 pub struct HttpTarget {
     client: Client,
@@ -41,6 +45,7 @@ impl HttpTarget {
             .no_proxy()
             .dns_resolver(Arc::new(PolicyResolver(policy)))
             .pool_max_idle_per_host(MAX_IDLE_CONNECTIONS)
+            .pool_idle_timeout(MAX_IDLE_TIME)
             .build()?;
         Ok(Self { client, policy })
     }
@@ -203,11 +208,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_connection_is_reused_after_an_answer_with_a_body() {
+    async fn a_connection_is_reused_unless_it_has_been_idle_for_long() {
         use axum::extract::ConnectInfo;
         use std::net::SocketAddr;
 
-        let (sender, mut received) = mpsc::channel(2);
+        let (sender, mut received) = mpsc::channel(3);
         let router = Router::new().route(
             "/",
             post(async move |ConnectInfo(from): ConnectInfo<SocketAddr>| {
@@ -224,7 +229,11 @@ mod tests {
         target.deliver(&schedule_to(&url)).await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         target.deliver(&schedule_to(&url)).await.unwrap();
-        assert_eq!(received.recv().await, received.recv().await);
+        tokio::time::sleep(MAX_IDLE_TIME + Duration::from_millis(200)).await;
+        target.deliver(&schedule_to(&url)).await.unwrap();
+        let first = received.recv().await;
+        assert_eq!(received.recv().await, first);
+        assert_ne!(received.recv().await, first);
     }
 
     #[tokio::test]

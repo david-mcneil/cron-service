@@ -9,8 +9,8 @@ use kv::{KvError, ValueType};
 
 use crate::{DynamoDbStore, PARTITION, SORT, to_kv_error};
 
-const ACTIVE_POLL: Duration = Duration::from_secs(1);
-const ACTIVE_ATTEMPTS: u32 = 120;
+const USABLE_POLL: Duration = Duration::from_secs(1);
+const USABLE_ATTEMPTS: u32 = 120;
 
 impl DynamoDbStore {
     /// Creates the table and its indexes unless the table already exists,
@@ -29,7 +29,7 @@ impl DynamoDbStore {
         }
         // Also for a table that exists. Another process may be creating it
         // right now, or may have stopped before it had turned on expiry.
-        self.wait_until_active().await?;
+        self.wait_until_usable().await?;
         if self.expires_items().await? {
             return Ok(());
         }
@@ -86,32 +86,31 @@ impl DynamoDbStore {
         Ok(request)
     }
 
-    async fn wait_until_active(&self) -> Result<(), KvError> {
-        let mut problem = "it is still being created".to_owned();
-        for _ in 0..ACTIVE_ATTEMPTS {
+    async fn wait_until_usable(&self) -> Result<(), KvError> {
+        for _ in 0..USABLE_ATTEMPTS {
             let described = self
                 .client
                 .describe_table()
                 .table_name(&self.schema.name)
                 .send()
-                .await
-                .map_err(to_kv_error);
+                .await;
             match described {
                 Ok(output) => {
                     let status = output.table.and_then(|table| table.table_status);
-                    if status == Some(TableStatus::Active) {
+                    if status.as_ref().is_some_and(is_usable) {
                         return Ok(());
                     }
                 }
                 // For a moment after its creation, DynamoDB may answer that
                 // the table does not exist.
-                Err(KvError::Unavailable(error)) => problem = error,
-                Err(error) => return Err(error),
+                Err(SdkError::ServiceError(error))
+                    if error.err().is_resource_not_found_exception() => {}
+                Err(error) => return Err(to_kv_error(error)),
             }
-            tokio::time::sleep(ACTIVE_POLL).await;
+            tokio::time::sleep(USABLE_POLL).await;
         }
         Err(KvError::Unavailable(format!(
-            "table {:?} did not become active: {problem}",
+            "table {:?} is still not ready after {USABLE_ATTEMPTS} checks",
             self.schema.name
         )))
     }
@@ -156,6 +155,12 @@ impl DynamoDbStore {
     }
 }
 
+/// A table that is being updated, for example to add an index, can be read and
+/// written all the while. The update can take hours.
+fn is_usable(status: &TableStatus) -> bool {
+    matches!(status, TableStatus::Active | TableStatus::Updating)
+}
+
 fn key_element(name: &str, key_type: KeyType) -> Result<KeySchemaElement, BuildError> {
     KeySchemaElement::builder()
         .attribute_name(name)
@@ -171,4 +176,17 @@ fn definition(name: &str, value_type: ValueType) -> Result<AttributeDefinition, 
             ValueType::Integer => ScalarAttributeType::N,
         })
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_can_be_used_while_it_is_updated() {
+        assert!(is_usable(&TableStatus::Active));
+        assert!(is_usable(&TableStatus::Updating));
+        assert!(!is_usable(&TableStatus::Creating));
+        assert!(!is_usable(&TableStatus::Deleting));
+    }
 }

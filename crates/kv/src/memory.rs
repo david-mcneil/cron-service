@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 
 use crate::{
-    Attributes, Condition, Cursor, IndexEntry, IndexQuery, Key, KvError, KvStore, Page,
-    PartitionQuery, StoredItem, TableSchema, Value, Version,
+    Attributes, Condition, Cursor, IndexEntry, IndexPage, IndexQuery, Key, KvError, KvStore, Page,
+    PartitionQuery, StoredItem, TableSchema, Value, ValueType, Version,
 };
 
 type Now = Arc<dyn Fn() -> SystemTime + Send + Sync>;
@@ -100,6 +101,15 @@ impl MemoryStore {
         state.apply_visible_index_changes((self.now)());
     }
 
+    fn parse_sort(&self, attribute: &str, text: &str) -> Result<Value, KvError> {
+        if self.schema.attributes.get(attribute) == Some(&ValueType::String) {
+            return Ok(text.into());
+        }
+        text.parse()
+            .map(Value::Integer)
+            .map_err(|_| KvError::Invalid("the cursor is not from this index".to_owned()))
+    }
+
     fn expiry(&self, attributes: &Attributes) -> Option<i64> {
         let name = self.schema.expiry_attribute.as_ref()?;
         attributes.get(name)?.as_integer()
@@ -184,42 +194,56 @@ impl KvStore for MemoryStore {
         query.check()?;
         let state = self.lock();
         let after = query.cursor.as_ref().map_or("", Cursor::as_str);
-        let mut items: Vec<_> = state
+        let items: Vec<_> = state
             .items
             .range(Key::new(&query.partition, after)..)
             .take_while(|(key, _)| key.partition == query.partition)
             .filter(|(key, _)| key.sort.as_str() > after)
-            .take(query.limit + 1)
+            .take(query.limit)
             .map(|(key, entry)| stored_item(key, entry))
             .collect();
-        let has_more = items.len() > query.limit;
-        items.truncate(query.limit);
+        // Like DynamoDB, this does not look whether anything follows a full
+        // page, so that callers meet the empty page after it in tests too.
         let cursor = items
             .last()
-            .filter(|_| has_more)
+            .filter(|_| items.len() == query.limit)
             .map(|last| Cursor::new(&last.key.sort));
         Ok(Page { items, cursor })
     }
 
-    async fn query_index(&self, query: &IndexQuery) -> Result<Vec<IndexEntry>, KvError> {
-        self.schema.check_index_query(query)?;
+    async fn query_index(&self, query: &IndexQuery) -> Result<IndexPage, KvError> {
+        let index = self.schema.check_index_query(query)?;
+        let after = match &query.cursor {
+            Some(cursor) => {
+                let (sort, key) = cursor.index_position()?;
+                Bound::Excluded((self.parse_sort(&index.sort_attribute, sort)?, key))
+            }
+            None => Bound::Unbounded,
+        };
         let mut state = self.lock();
         state.apply_visible_index_changes((self.now)());
-        let Some(index) = state.indexes.get(&query.index) else {
-            return Ok(Vec::new());
-        };
-        Ok(index
-            .partitions
-            .get(&query.partition)
+        let entries: Vec<_> = state
+            .indexes
+            .get(&query.index)
+            .and_then(|index| index.partitions.get(&query.partition))
             .into_iter()
-            .flatten()
+            .flat_map(|entries| entries.range((after.clone(), Bound::Unbounded)))
             .take_while(|(sort, _)| *sort <= query.up_to)
             .take(query.limit)
             .map(|(sort, key)| IndexEntry {
                 key: key.clone(),
                 sort: sort.clone(),
             })
-            .collect())
+            .collect();
+        let cursor =
+            entries
+                .last()
+                .filter(|_| entries.len() == query.limit)
+                .map(|last| match &last.sort {
+                    Value::String(text) => Cursor::in_index(text, &last.key),
+                    Value::Integer(number) => Cursor::in_index(&number.to_string(), &last.key),
+                });
+        Ok(IndexPage { entries, cursor })
     }
 
     async fn put(
@@ -263,5 +287,6 @@ fn stored_item(key: &Key, (attributes, version): &(Attributes, Version)) -> Stor
         key: key.clone(),
         attributes: attributes.clone(),
         version: version.clone(),
+        is_complete: true,
     }
 }

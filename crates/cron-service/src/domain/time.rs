@@ -5,7 +5,7 @@ use chrono::{DateTime, NaiveDateTime, SecondsFormat};
 use serde::{Deserialize, Serialize};
 
 /// A moment, in milliseconds since the Unix epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Timestamp(i64);
 
@@ -26,10 +26,6 @@ impl Timestamp {
 
     pub fn plus(self, duration: Duration) -> Self {
         Self(self.0.saturating_add(to_millis(duration)))
-    }
-
-    pub fn minus(self, duration: Duration) -> Self {
-        Self(self.0.saturating_sub(to_millis(duration)))
     }
 
     /// The time from `earlier` to `self`, or zero if `earlier` is later.

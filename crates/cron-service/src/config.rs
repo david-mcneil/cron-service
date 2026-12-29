@@ -120,7 +120,7 @@ impl Default for DispatcherConfig {
     fn default() -> Self {
         Self {
             poll_interval_ms: 1_000,
-            poll_limit: 100,
+            poll_limit: 500,
             max_in_flight: 200,
             max_in_flight_per_tenant: 50,
             claim_ms: 30_000,
@@ -180,6 +180,15 @@ impl Config {
         }
         require((1..=1000).contains(&dispatcher.poll_limit), || {
             "dispatcher.poll_limit must be between 1 and 1000".to_owned()
+        })?;
+
+        // Otherwise one tenant with a slow target could take every slot, and
+        // hold up all the others.
+        let leaves_room = dispatcher.max_in_flight_per_tenant < dispatcher.max_in_flight;
+        require(leaves_room, || {
+            "dispatcher.max_in_flight_per_tenant must be less than \
+             dispatcher.max_in_flight, so that one tenant cannot use all of it"
+                .to_owned()
         })?;
 
         let call_timeout = match &self.store {
@@ -309,8 +318,26 @@ mod tests {
 
     const EXAMPLE: &str = include_str!("../../../config.example.toml");
 
+    /// The example with a hash in the place that it leaves open.
+    fn example_text() -> String {
+        EXAMPLE.replace("REPLACE-WITH-A-HASH", &"ab".repeat(32))
+    }
+
     fn example() -> Config {
-        Config::parse(EXAMPLE).unwrap()
+        Config::parse(&example_text()).unwrap()
+    }
+
+    /// Whoever copies the file must not end up with a key that is public.
+    #[test]
+    fn the_example_has_no_key_that_works() {
+        let error = Config::parse(EXAMPLE).unwrap_err().to_string();
+        assert!(error.contains("sha256 of tenant acme"), "{error}");
+    }
+
+    #[test]
+    fn one_tenant_cannot_have_every_slot() {
+        let message = error_after(|config| config.dispatcher.max_in_flight = 50);
+        assert!(message.contains("max_in_flight_per_tenant"), "{message}");
     }
 
     fn error_after(change: impl FnOnce(&mut Config)) -> String {
@@ -335,16 +362,17 @@ mod tests {
 
     #[test]
     fn unknown_settings_are_errors() {
-        let text = EXAMPLE.replace("burst", "bursts");
+        let text = example_text().replace("burst", "bursts");
         assert!(Config::parse(&text).is_err());
     }
 
     #[test]
     fn the_store_has_to_be_chosen() {
-        let start = EXAMPLE.find("\n[store]").unwrap();
-        let end = EXAMPLE.find("\n[api]").unwrap();
+        let example = example_text();
+        let start = example.find("\n[store]").unwrap();
+        let end = example.find("\n[api]").unwrap();
         let with_store = |store: &str| {
-            let text = format!("{}\n{store}{}", &EXAMPLE[..start], &EXAMPLE[end..]);
+            let text = format!("{}\n{store}{}", &example[..start], &example[end..]);
             Config::parse(&text)
         };
         assert!(with_store("").is_err());

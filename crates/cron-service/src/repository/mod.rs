@@ -24,7 +24,7 @@ use kv::{
 
 pub use leases::{Lease, LeaseRepository};
 pub use schedules::{
-    CreateOutcome, DuePage, DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule,
+    CreateOutcome, DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule,
 };
 
 /// How many parts the due index is split into. Workers divide the shards
@@ -53,6 +53,11 @@ mod attribute {
     pub const SCHEDULE: &str = "schedule";
     pub const INPUT_KEY: &str = "inputKey";
     pub const INPUT: &str = "input";
+    /// What the item of a schedule can have.
+    pub const OF_A_SCHEDULE: [&str; 8] = [
+        TENANT, STATE, CREATED_AT, DUE_SHARD, DUE_AT, EXPIRES_AT, SCHEDULE, INPUT_KEY,
+    ];
+
     pub const LEASE_OWNER: &str = "leaseOwner";
     pub const LEASE_UNTIL: &str = "leaseUntil";
 }
@@ -106,6 +111,7 @@ pub async fn check_access(store: &dyn KvStore) -> Result<(), KvError> {
             partition: 0.into(),
             up_to: 0.into(),
             limit: 1,
+            cursor: None,
         })
         .await?;
     // No item has this version, so a store that allows writes answers that

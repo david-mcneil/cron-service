@@ -1,13 +1,8 @@
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
 use super::{Name, RetryPolicy, Timestamp, Window};
-
-/// How long before its deadline a postponed event gets its last chance.
-const LAST_CHANCE: Duration = Duration::from_secs(10);
 
 /// What a caller asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,10 +79,6 @@ pub enum State {
 pub enum Event {
     /// A worker found the schedule due and wants to attempt delivery.
     Claim { until: Timestamp, claim_id: String },
-    /// A worker found the schedule due but has no capacity for its tenant. An
-    /// event close to its deadline is put off for less than `until`, so that
-    /// waiting does not make it expire.
-    Postpone { until: Timestamp },
     /// The target accepted the event.
     Accept,
     /// The attempt failed and may be repeated at `retry_at`.
@@ -128,32 +119,6 @@ impl Schedule {
                     return Err(Refusal::NotDue);
                 }
                 Ok(self.start_attempt(until, claim_id, now))
-            }
-
-            (State::Scheduled { due_at }, Event::Postpone { until }) => {
-                if now < *due_at {
-                    return Err(Refusal::NotDue);
-                }
-                Ok(self.with_state(State::Scheduled {
-                    due_at: self.postpone_until(until, now),
-                }))
-            }
-            // The state stays `Delivering` because the outcome of the last
-            // attempt is still unknown.
-            (
-                State::Delivering {
-                    claimed_until,
-                    claim_id,
-                },
-                Event::Postpone { until },
-            ) => {
-                if now < *claimed_until {
-                    return Err(Refusal::NotDue);
-                }
-                Ok(self.with_state(State::Delivering {
-                    claimed_until: self.postpone_until(until, now),
-                    claim_id: claim_id.clone(),
-                }))
             }
 
             (State::Delivering { .. }, Event::Accept) => Ok(Self {
@@ -218,12 +183,6 @@ impl Schedule {
         start.plus(self.request.retry.max_age())
     }
 
-    fn postpone_until(&self, until: Timestamp, now: Timestamp) -> Timestamp {
-        let last_chance = self.deadline().minus(LAST_CHANCE);
-        // Once that has passed too, a short wait still avoids a write per poll.
-        until.min(last_chance.max(now.plus(Duration::from_secs(1))))
-    }
-
     fn start_attempt(&self, until: Timestamp, claim_id: String, now: Timestamp) -> Self {
         // Attempts are counted when they start. A delivery that crashes its
         // worker every time therefore still runs out of attempts.
@@ -268,6 +227,8 @@ impl Schedule {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::test_support::{seconds, test_schedule};
 
@@ -302,12 +263,6 @@ mod tests {
         }
     }
 
-    fn postpone() -> Event {
-        Event::Postpone {
-            until: seconds(NOW + 5),
-        }
-    }
-
     fn fail() -> Event {
         Event::Fail {
             error: "status 503".into(),
@@ -322,20 +277,13 @@ mod tests {
     }
 
     /// The whole table: each state against each event, in the order claim,
-    /// postpone, accept, fail, reject, cancel.
+    /// accept, fail, reject, cancel.
     #[test]
     fn every_event_has_an_answer_in_every_state() {
         let now = seconds(NOW);
         let at = seconds(NOW - 1);
         let retry = State::Scheduled {
             due_at: seconds(NOW + 2),
-        };
-        let postponed = State::Scheduled {
-            due_at: seconds(NOW + 5),
-        };
-        let still_unknown = State::Delivering {
-            claimed_until: seconds(NOW + 5),
-            claim_id: "old".into(),
         };
         let claimed = State::Delivering {
             claimed_until: seconds(NOW + 30),
@@ -351,7 +299,6 @@ mod tests {
                 scheduled(NOW + 1),
                 [
                     Err(NotDue),
-                    Err(NotDue),
                     Err(NotDelivering),
                     Err(NotDelivering),
                     Err(NotDelivering),
@@ -362,7 +309,6 @@ mod tests {
                 scheduled(NOW),
                 [
                     Ok(claimed.clone()),
-                    Ok(postponed),
                     Err(NotDelivering),
                     Err(NotDelivering),
                     Err(NotDelivering),
@@ -372,7 +318,6 @@ mod tests {
             (
                 delivering(NOW + 1),
                 [
-                    Err(NotDue),
                     Err(NotDue),
                     Ok(delivered.clone()),
                     Ok(retry.clone()),
@@ -384,7 +329,6 @@ mod tests {
                 delivering(NOW),
                 [
                     Ok(claimed),
-                    Ok(still_unknown),
                     Ok(delivered),
                     Ok(retry),
                     Ok(failed),
@@ -393,13 +337,12 @@ mod tests {
             ),
             (
                 in_state(State::Delivered { at }),
-                [const { Err(Finished) }; 6],
+                [const { Err(Finished) }; 5],
             ),
-            (in_state(State::Failed { at }), [const { Err(Finished) }; 6]),
+            (in_state(State::Failed { at }), [const { Err(Finished) }; 5]),
             (
                 in_state(State::Cancelled { at }),
                 [
-                    Err(Finished),
                     Err(Finished),
                     Err(Finished),
                     Err(Finished),
@@ -409,14 +352,7 @@ mod tests {
             ),
         ];
         for (schedule, answers) in table {
-            let events = [
-                claim(),
-                postpone(),
-                Event::Accept,
-                fail(),
-                reject(),
-                Event::Cancel,
-            ];
+            let events = [claim(), Event::Accept, fail(), reject(), Event::Cancel];
             for (event, expected) in events.into_iter().zip(answers) {
                 let context = format!("{event:?} in {:?}", schedule.state);
                 let actual = schedule.apply(event, now).map(|next| next.state);
@@ -429,26 +365,6 @@ mod tests {
     fn a_claim_counts_as_an_attempt() {
         let claimed = scheduled(NOW).apply(claim(), seconds(NOW)).unwrap();
         assert_eq!(claimed.attempts, 2);
-    }
-
-    #[test]
-    fn postponing_does_not_count_as_an_attempt() {
-        let postponed = scheduled(NOW).apply(postpone(), seconds(NOW)).unwrap();
-        assert_eq!(postponed.attempts, 1);
-    }
-
-    #[test]
-    fn postponing_leaves_time_before_the_deadline() {
-        let schedule = scheduled(NOW);
-        let deadline = schedule.deadline().as_seconds();
-        let postponed_at = |now: i64| {
-            let until = seconds(now + 300);
-            let postponed = schedule.apply(Event::Postpone { until }, seconds(now));
-            postponed.unwrap().due_at().unwrap().as_seconds()
-        };
-        assert_eq!(postponed_at(NOW), NOW + 300);
-        assert_eq!(postponed_at(deadline - 100), deadline - 10);
-        assert_eq!(postponed_at(deadline - 5), deadline - 4);
     }
 
     #[test]

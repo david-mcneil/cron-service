@@ -1444,6 +1444,7 @@ dependencies = [
  "aws-sdk-dynamodb",
  "kv",
  "tokio",
+ "tracing",
  "uuid",
 ]
 

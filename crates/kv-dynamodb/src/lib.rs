@@ -17,8 +17,8 @@ use aws_sdk_dynamodb::Client;
 use aws_sdk_dynamodb::error::{DisplayErrorContext, ProvideErrorMetadata, SdkError};
 use aws_sdk_dynamodb::types::AttributeValue;
 use kv::{
-    Attributes, Condition, Cursor, IndexEntry, IndexQuery, Key, KvError, KvStore, Page,
-    PartitionQuery, StoredItem, TableSchema, Version,
+    Attributes, Condition, Cursor, IndexPage, IndexQuery, Key, KvError, KvStore, Page,
+    PartitionQuery, StoredItem, TableSchema, ValueType, Version,
 };
 use uuid::Uuid;
 
@@ -113,8 +113,28 @@ impl KvStore for DynamoDbStore {
         Ok(Page { items, cursor })
     }
 
-    async fn query_index(&self, query: &IndexQuery) -> Result<Vec<IndexEntry>, KvError> {
+    async fn query_index(&self, query: &IndexQuery) -> Result<IndexPage, KvError> {
         let index = self.schema.check_index_query(query)?;
+        let sort_type = self.schema.attributes.get(&index.sort_attribute);
+        let start = query
+            .cursor
+            .as_ref()
+            .map(|cursor| {
+                let (sort, key) = cursor.index_position()?;
+                let sort = match sort_type {
+                    Some(ValueType::Integer) => AttributeValue::N(sort.to_owned()),
+                    _ => string(sort),
+                };
+                let partition = convert::to_attribute(&query.partition);
+                Ok([
+                    (PARTITION.to_owned(), string(&key.partition)),
+                    (SORT.to_owned(), string(&key.sort)),
+                    (index.partition_attribute.clone(), partition),
+                    (index.sort_attribute.clone(), sort),
+                ]
+                .into())
+            })
+            .transpose()?;
         let output = self
             .client
             .query()
@@ -125,16 +145,28 @@ impl KvStore for DynamoDbStore {
             .expression_attribute_names("#sort", &index.sort_attribute)
             .expression_attribute_values(":partition", convert::to_attribute(&query.partition))
             .expression_attribute_values(":up_to", convert::to_attribute(&query.up_to))
+            .set_exclusive_start_key(start)
             .limit(to_limit(query.limit)?)
             .send()
             .await
             .map_err(to_kv_error)?;
-        output
+        let cursor = output
+            .last_evaluated_key
+            .map(|key| convert::take_index_cursor(key, &index.sort_attribute))
+            .transpose()?;
+        // Something else may have written an entry that cannot be read. It is
+        // left out, so that it does not hide the others.
+        let entries = output
             .items
             .unwrap_or_default()
             .into_iter()
-            .map(|item| convert::take_entry(item, &index.sort_attribute))
-            .collect()
+            .filter_map(|item| {
+                convert::take_entry(item, &index.sort_attribute)
+                    .inspect_err(|error| tracing::warn!(%error, "skipped an index entry"))
+                    .ok()
+            })
+            .collect();
+        Ok(IndexPage { entries, cursor })
     }
 
     async fn put(

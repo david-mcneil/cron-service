@@ -230,5 +230,5 @@ async fn a_server_can_be_stopped_with_deliveries_pending() {
     server.server.stop().await;
     assert!(started.elapsed() < Duration::from_secs(5));
     let url = format!("{}/health", server.url);
-    assert!(Client::new().get(url).send().await.is_err());
+    assert!(server.client.get(url).send().await.is_err());
 }

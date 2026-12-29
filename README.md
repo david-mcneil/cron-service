@@ -121,12 +121,12 @@ target/release/cron-service serve --config config.toml
 - **Give a server access to the whole table:** `GetItem`, `Query` (also on the index), `PutItem`, `DeleteItem` and `DescribeTimeToLive`, and with `create_table` also `CreateTable`, `DescribeTable` and `UpdateTimeToLive`. It tests its access when it starts, and exits if something is missing.
 - **Set the limit on open files** well above `api.max_connections`, `dispatcher.max_in_flight` and the connections to DynamoDB together.
 - **To stop a server,** take it out of the load balancer, then send SIGTERM. Allow it 25 seconds before you kill it. A server that is killed loses nothing, but callers with a request in flight have to repeat it.
-- **Alert on `cron_start_delay_seconds`,** which grows when events start late, on `cron_oldest_due_seconds`, which grows when due events are found but not started, and on a drop in the rate of `cron_shard_polls_total{result="ok"}`, which means that shards are not being polled. No single one of them covers every failure.
-- **Capacity:** a server makes at most `max_in_flight` deliveries at once, and `max_in_flight_per_tenant` for one tenant. It starts the next one as soon as one finishes. A shard yields at most `poll_limit` events per poll. While there are more, the server polls up to ten times as often.
+- **Alert on `cron_start_delay_seconds`,** which grows when events start late, on `cron_oldest_due_seconds`, which is how long the longest waiting event in the shards of a server has been due, and on a drop in the rate of `cron_shard_polls_total{result="ok"}`, which means that shards are not being polled. No single one of them covers every failure.
+- **Capacity:** a server makes at most `max_in_flight` deliveries at once, and `max_in_flight_per_tenant` for one tenant. The second has to be smaller, so that no tenant can use everything. A server starts the next delivery as soon as one finishes. A poll reads at most `poll_limit` index entries per shard, and the next one continues where it ended. While there is more to find, the server polls ten times as often. With the default settings, a backlog of a million events in one shard therefore delays a new event there by a few minutes.
 
 ### Upgrades that change the stored form
 
-A server refuses to read a schedule that contains a field it does not know, because writing it back would erase the field. Such a change therefore takes two deployments: first a version that can read the new form, and once all servers run it, a version that writes it. `SHARD_COUNT` in `repository/mod.rs` describes how to add shards.
+A server refuses to read a schedule that contains a field it does not know, because writing it back would erase the field. Such a change therefore takes two deployments: first a version that can read the new form, and once all servers run it, a version that writes it. The same goes for a new attribute of the item. The first commit in this repository stored schedules in another form, so do not use a table that it has written to. `SHARD_COUNT` in `repository/mod.rs` describes how to add shards.
 
 ## Not included yet
 

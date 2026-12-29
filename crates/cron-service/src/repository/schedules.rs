@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kv::{
-    Attributes, Condition, IndexEntry, IndexQuery, Key, KvError, KvStore, StoredItem, Version,
+    Attributes, Condition, Cursor, IndexEntry, IndexQuery, Key, KvError, KvStore, StoredItem,
+    Version,
 };
 use thiserror::Error;
 
@@ -20,15 +21,13 @@ const LARGE_INPUT: usize = 4 * 1024;
 /// the service is down for a while and the schedule finishes late.
 const INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// How long an unreadable item is kept out of the way before workers try to
-/// read it again.
-const UNREADABLE_DELAY: Duration = Duration::from_secs(10 * 60);
-
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RepositoryError {
     #[error(transparent)]
     Store(#[from] KvError),
-    /// The stored data is damaged, or was written by a newer version.
+    /// The stored data is damaged, or was written by a newer version. This
+    /// version never writes to such an item, because that would erase what it
+    /// did not understand.
     #[error("the stored schedule {key:?} cannot be read: {reason}")]
     Unreadable { key: Key, reason: String },
 }
@@ -65,19 +64,20 @@ pub enum CreateOutcome {
 }
 
 /// A schedule that the due index listed. It may have changed since.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// These sort like the index does: longest due first.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DueSchedule {
+    pub due_at: Timestamp,
     pub key: Key,
     pub tenant: Name,
-    pub due_at: Timestamp,
 }
 
-/// The schedules in one shard that have been due for longest.
+/// Some of the due schedules in one shard, longest due first.
 #[derive(Debug)]
 pub struct DuePage {
     pub schedules: Vec<DueSchedule>,
-    /// The query reached its limit, so more schedules may be due.
-    pub is_full: bool,
+    /// Where the next page starts, if more schedules may be due.
+    pub next: Option<Cursor>,
 }
 
 impl ScheduleRepository {
@@ -173,26 +173,29 @@ impl ScheduleRepository {
         })
     }
 
-    /// Lists schedules in a shard that are probably due, longest due first.
-    /// The index can be out of date, so each one has to be loaded and checked.
+    /// Lists schedules in a shard that are probably due, longest due first,
+    /// starting after the page that `cursor` came from. The index can be out
+    /// of date, so each one has to be loaded and checked.
     pub async fn find_due(
         &self,
         shard: u32,
         now: Timestamp,
         limit: usize,
+        cursor: Option<Cursor>,
     ) -> Result<DuePage, RepositoryError> {
-        let entries = self
+        let page = self
             .store
             .query_index(&IndexQuery {
                 index: DUE_INDEX.to_owned(),
                 partition: i64::from(shard).into(),
                 up_to: now.as_millis().into(),
                 limit,
+                cursor,
             })
             .await?;
         Ok(DuePage {
-            is_full: entries.len() >= limit,
-            schedules: entries.into_iter().filter_map(to_due).collect(),
+            schedules: page.entries.into_iter().filter_map(to_due).collect(),
+            next: page.cursor,
         })
     }
 
@@ -200,34 +203,11 @@ impl ScheduleRepository {
     pub async fn load_due(
         &self,
         due: &DueSchedule,
-        now: Timestamp,
     ) -> Result<Option<StoredSchedule>, RepositoryError> {
-        let Some(item) = self.store.get(&due.key).await? else {
-            return Ok(None);
-        };
-        match self.decode(&item).await {
-            Ok(stored) => Ok(Some(stored)),
-            Err(error @ RepositoryError::Unreadable { .. }) => {
-                self.move_aside(item, now).await?;
-                Err(error)
-            }
-            Err(error) => Err(error),
+        match self.store.get(&due.key).await? {
+            Some(item) => Ok(Some(self.decode(&item).await?)),
+            None => Ok(None),
         }
-    }
-
-    /// Makes an unreadable item due later. Left alone, it would stay at the
-    /// front of its shard, and enough of them would hide every other schedule
-    /// there. Nothing is deleted, so a fixed version can still deliver it.
-    async fn move_aside(&self, item: StoredItem, now: Timestamp) -> Result<(), KvError> {
-        let mut attributes = item.attributes;
-        if attributes.contains_key(attribute::DUE_AT) {
-            let later = now.plus(UNREADABLE_DELAY).as_millis();
-            attributes.insert(attribute::DUE_AT.to_owned(), later.into());
-            self.store
-                .put(&item.key, attributes, Condition::Unchanged(item.version))
-                .await?;
-        }
-        Ok(())
     }
 
     /// Stores the input in an item of its own if it is large. That item is
@@ -305,6 +285,17 @@ impl ScheduleRepository {
             key: item.key.clone(),
             reason,
         };
+        // An update replaces all attributes, and would lose one it did not know.
+        let unknown = item
+            .attributes
+            .keys()
+            .find(|name| !attribute::OF_A_SCHEDULE.contains(&name.as_str()));
+        if let Some(name) = unknown {
+            return Err(unreadable(format!("it has an unknown attribute {name:?}")));
+        }
+        if !item.is_complete {
+            return Err(unreadable("it has an attribute of another type".to_owned()));
+        }
         let text = |name: &str| item.attributes.get(name).and_then(|value| value.as_str());
 
         let json =
@@ -452,8 +443,8 @@ mod tests {
     async fn find_due_anywhere(repository: &ScheduleRepository, now: i64) -> Vec<DueSchedule> {
         let mut found = Vec::new();
         for shard in 0..SHARD_COUNT {
-            let page = repository.find_due(shard, seconds(now), 10).await.unwrap();
-            found.extend(page.schedules);
+            let page = repository.find_due(shard, seconds(now), 10, None).await;
+            found.extend(page.unwrap().schedules);
         }
         found
     }
@@ -533,29 +524,28 @@ mod tests {
         assert_eq!(find_due_anywhere(&repository, due_at).await, vec![]);
     }
 
+    /// Whatever a newer release may add, this one must not erase it.
     #[tokio::test]
-    async fn an_unreadable_schedule_is_moved_aside_and_kept() {
-        let (store, repository) = new_repository();
+    async fn a_schedule_from_a_newer_release_is_refused() {
         let schedule = test_schedule("a");
-        let now = schedule.due_at().unwrap();
-        repository.create(&schedule, seconds(0)).await.unwrap();
-        // A field that a newer release might have added.
         let mut json = serde_json::to_value(&schedule).unwrap();
         json["request"]["target"]["headers"] = "x".into();
         let json = json.to_string();
-        overwrite(&store, &schedule, attribute::SCHEDULE, json.as_str().into()).await;
-
-        let found = due(&schedule, now.as_seconds());
-        let error = repository.load_due(&found, now).await.unwrap_err();
-        assert!(matches!(error, RepositoryError::Unreadable { .. }));
-
-        let now = now.as_seconds();
-        assert_eq!(find_due_anywhere(&repository, now).await, vec![]);
-        let later = now + UNREADABLE_DELAY.as_secs() as i64;
-        let found = find_due_anywhere(&repository, later).await;
-        assert_eq!(found, vec![due(&schedule, later)]);
-        let item = store.get(&key(&schedule)).await.unwrap().unwrap();
-        assert_eq!(item.attributes[attribute::SCHEDULE], json.as_str().into());
+        let additions = [
+            (attribute::SCHEDULE, json.as_str().into()),
+            // Declared in the table, and not known for a schedule.
+            (attribute::LEASE_OWNER, "x".into()),
+        ];
+        for (name, value) in additions {
+            let (store, repository) = new_repository();
+            repository.create(&schedule, seconds(0)).await.unwrap();
+            overwrite(&store, &schedule, name, value).await;
+            let error = repository.load_due(&due(&schedule, 0)).await.unwrap_err();
+            assert!(
+                matches!(error, RepositoryError::Unreadable { .. }),
+                "{error:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -642,5 +632,17 @@ mod tests {
         }"#;
         let schedule: Schedule = serde_json::from_str(json).unwrap();
         assert_eq!(schedule, test_schedule("a"));
+
+        let states = [
+            r#"{"Scheduled":{"due_at":1}}"#,
+            r#"{"Delivering":{"claimed_until":1,"claim_id":"c"}}"#,
+            r#"{"Delivered":{"at":1}}"#,
+            r#"{"Failed":{"at":1}}"#,
+            r#"{"Cancelled":{"at":1}}"#,
+        ];
+        for json in states {
+            let state: State = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&state).unwrap(), json);
+        }
     }
 }

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
@@ -33,7 +35,12 @@ fn query_all() -> IndexQuery {
         partition: "g".into(),
         up_to: 100.into(),
         limit: 10,
+        cursor: None,
     }
+}
+
+async fn entries(store: &MemoryStore) -> Vec<IndexEntry> {
+    store.query_index(&query_all()).await.unwrap().entries
 }
 
 #[tokio::test]
@@ -58,23 +65,17 @@ async fn a_lagging_index_shows_old_state_until_the_lag_has_passed() {
         sort: 1.into(),
     };
     let version = store.put(&key, ranked(1), Condition::Absent).await.unwrap();
-    assert_eq!(store.query_index(&query_all()).await, Ok(vec![]));
+    assert_eq!(entries(&store).await, vec![]);
 
     clock.set(5);
-    assert_eq!(
-        store.query_index(&query_all()).await,
-        Ok(vec![entry.clone()])
-    );
+    assert_eq!(entries(&store).await, vec![entry.clone()]);
 
     store.delete(&key, &version).await.unwrap();
-    assert_eq!(
-        store.query_index(&query_all()).await,
-        Ok(vec![entry.clone()])
-    );
+    assert_eq!(entries(&store).await, vec![entry.clone()]);
     assert_eq!(store.get(&key).await, Ok(None));
 
     clock.set(10);
-    assert_eq!(store.query_index(&query_all()).await, Ok(vec![]));
+    assert_eq!(entries(&store).await, vec![]);
 }
 
 #[tokio::test]
@@ -102,5 +103,5 @@ async fn later_writes_remove_expired_items() {
         .await
         .unwrap();
     assert_eq!(store.get(&key).await, Ok(None));
-    assert_eq!(store.query_index(&query_all()).await.unwrap().len(), 2);
+    assert_eq!(entries(&store).await.len(), 2);
 }

@@ -35,7 +35,9 @@ impl LeaseRepository {
         let mut leases = BTreeMap::new();
         let mut query = PartitionQuery {
             partition: PARTITION.to_owned(),
-            limit: SHARD_COUNT as usize,
+            // One more than there are. A store may offer another page after a
+            // full one, and this runs before every renewal.
+            limit: SHARD_COUNT as usize + 1,
             cursor: None,
         };
         loop {

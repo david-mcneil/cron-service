@@ -45,6 +45,7 @@ pub async fn check_all(store: &dyn KvStore) {
     only_one_of_many_concurrent_writers_succeeds(store).await;
     pages_through_a_partition_in_byte_order(store).await;
     index_returns_matching_items_in_order(store).await;
+    pages_through_an_index_whose_items_change(store).await;
     index_holds_only_items_with_both_attributes(store).await;
     invalid_requests_are_rejected(store).await;
 }
@@ -206,7 +207,7 @@ async fn pages_through_a_partition_in_byte_order(store: &dyn KvStore) {
 async fn wait_for_index(store: &dyn KvStore, query: &IndexQuery, expected: &[Key]) {
     let deadline = tokio::time::Instant::now() + INDEX_DEADLINE;
     loop {
-        let entries = store.query_index(query).await.unwrap();
+        let entries = store.query_index(query).await.unwrap().entries;
         assert!(
             entries.is_sorted_by_key(|entry| &entry.sort)
                 && entries.iter().all(|entry| entry.sort <= query.up_to),
@@ -230,6 +231,7 @@ fn index_query(group: &str, up_to: i64, limit: usize) -> IndexQuery {
         partition: group.into(),
         up_to: up_to.into(),
         limit,
+        cursor: None,
     }
 }
 
@@ -256,6 +258,41 @@ async fn index_returns_matching_items_in_order(store: &dyn KvStore) {
     // The bound is inclusive.
     wait_for_index(store, &index_query("order", 3, 10), &all[..2]).await;
     wait_for_index(store, &index_query("order", 1, 10), &[]).await;
+}
+
+/// Many items share a rank, so a position has to tell them apart. The item at
+/// the position is deleted before the next page is read.
+async fn pages_through_an_index_whose_items_change(store: &dyn KvStore) {
+    let mut versions = BTreeMap::new();
+    for number in 0..7 {
+        let key = Key::new(format!("index-pages-{number}"), "a");
+        let ranked = attributes([("group", "pages".into()), ("rank", (number / 4).into())]);
+        let version = store.put(&key, ranked, Condition::Absent).await.unwrap();
+        versions.insert(key, version);
+    }
+    let mut query = index_query("pages", 100, 10);
+    let deadline = tokio::time::Instant::now() + INDEX_DEADLINE;
+    while store.query_index(&query).await.unwrap().entries.len() < versions.len() {
+        assert!(tokio::time::Instant::now() < deadline, "the index lags");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    query.limit = 2;
+    let mut found = Vec::new();
+    loop {
+        let page = store.query_index(&query).await.unwrap();
+        assert!(page.entries.len() <= 2);
+        found.extend(page.entries.into_iter().map(|entry| entry.key));
+        let Some(cursor) = page.cursor else { break };
+        let last = found.last().unwrap();
+        if let Some(version) = versions.get(last) {
+            // The empty page after the end can leave the same item last.
+            let _ = store.delete(last, version).await;
+        }
+        query.cursor = Some(cursor);
+    }
+    found.sort();
+    assert_eq!(found, versions.into_keys().collect::<Vec<_>>());
 }
 
 async fn index_holds_only_items_with_both_attributes(store: &dyn KvStore) {

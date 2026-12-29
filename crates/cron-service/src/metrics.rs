@@ -1,8 +1,7 @@
 use std::time::Duration;
 
 use prometheus::{
-    Encoder, Gauge, Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, Opts, Registry,
-    TextEncoder,
+    Encoder, Gauge, Histogram, HistogramOpts, IntCounterVec, IntGauge, Opts, Registry, TextEncoder,
 };
 
 /// The numbers that show whether the service is doing its job. They carry no
@@ -14,13 +13,12 @@ pub struct Metrics {
     /// up without an attempt. It says nothing about events that are still
     /// waiting, so alert on `oldest_due` and `polls` as well.
     start_delay: Histogram,
-    /// How long the schedule at the front of this worker's shards has been due.
-    /// It keeps growing while polls work and nothing can be claimed.
+    /// How long the schedule that has waited longest in this worker's shards
+    /// has been due. Waiting does not change when a schedule is due, so this
+    /// grows for as long as an event waits, whatever it waits for.
     oldest_due: Gauge,
     /// Attempts by outcome.
     pub attempts: IntCounterVec,
-    /// Events put off because their tenant had no capacity left.
-    pub postponed: IntCounter,
     pub in_flight: IntGauge,
     pub shards_held: IntGauge,
     /// Polls of a shard, by result. The rate is constant while the service is
@@ -50,10 +48,6 @@ impl Metrics {
             Opts::new("cron_attempts_total", "Delivery attempts by outcome"),
             &["outcome"],
         )?;
-        let postponed = IntCounter::new(
-            "cron_postponed_total",
-            "Events put off because their tenant had no capacity left",
-        )?;
         let in_flight = IntGauge::new("cron_in_flight", "Schedules being worked on now")?;
         let shards_held = IntGauge::new("cron_shards_held", "Shards this worker polls")?;
         let polls = IntCounterVec::new(
@@ -67,7 +61,6 @@ impl Metrics {
         registry.register(Box::new(start_delay.clone()))?;
         registry.register(Box::new(oldest_due.clone()))?;
         registry.register(Box::new(attempts.clone()))?;
-        registry.register(Box::new(postponed.clone()))?;
         registry.register(Box::new(in_flight.clone()))?;
         registry.register(Box::new(shards_held.clone()))?;
         registry.register(Box::new(polls.clone()))?;
@@ -77,7 +70,6 @@ impl Metrics {
             start_delay,
             oldest_due,
             attempts,
-            postponed,
             in_flight,
             shards_held,
             polls,

@@ -1,262 +1,331 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-use kv::Key;
+use tokio::time::Instant;
 
 use super::tenants::{TenantSlot, TenantSlots};
 use crate::domain::Name;
-use crate::repository::{DuePage, DueSchedule};
+use crate::repository::DueSchedule;
 
-/// The due schedules that the last poll found and that have not started yet.
+/// How many due schedules are kept for a tenant, for each delivery that it may
+/// have in flight. This many can start one after the other before a poll has
+/// to find more.
+const WAITING_PER_SLOT: usize = 10;
+
+/// How long a settled entry of the due index is remembered. It covers the time
+/// that the index takes to drop it. Forgetting one too early costs a read.
+const SETTLED_PAUSE: Duration = Duration::from_secs(10);
+
+/// Bounds the memory used for entries to be left alone.
+const MAX_REMEMBERED: usize = 50_000;
+
+/// The due schedules that polls have found and that have not started yet.
 ///
 /// Keeping them means that the next one can start as soon as another finishes,
-/// without asking the store again. Tenants take turns, so a tenant with many
-/// due events does not hold up the others. The contents may be out of date and
-/// can be lost: every schedule is read again before it is claimed, and one
-/// that never starts is found by a later poll.
+/// without asking the store again. The contents may be out of date and can be
+/// lost: every schedule is read again before it is claimed, and one that never
+/// starts is found by a later poll.
+///
+/// Waiting changes nothing in the store. In particular it does not change when
+/// a schedule is due, so waiting cannot delay an event any further.
 pub struct Backlog {
-    waiting: VecDeque<(Name, VecDeque<DueSchedule>)>,
-    to_postpone: VecDeque<DueSchedule>,
-    has_full_page: bool,
-    /// Tenants that were at their limit at some moment since the last poll.
-    turned_away: HashSet<Name>,
+    /// The schedules that have been due for longest, up to a fixed number for
+    /// each tenant. No tenant has an empty set.
+    waiting: BTreeMap<Name, BTreeSet<DueSchedule>>,
+    /// Tenants with more due schedules than could be kept.
+    cut_short: BTreeSet<Name>,
+    /// The turn goes to the next name after this one. Unlike a position in a
+    /// list, that stays right whatever polls add in the meantime.
+    last_served: Option<Name>,
+    max_waiting: usize,
     tenants: TenantSlots,
-    in_progress: InProgress,
+    not_now: NotNow,
 }
 
 /// Permission to work on one schedule. Dropping it ends the work.
 pub struct Started {
     pub due: DueSchedule,
-    _key: InProgressKey,
-    _slot: Option<TenantSlot>,
+    not_now: NotNow,
+    /// Until when to leave the entry alone after the work has ended.
+    until: Option<Instant>,
+    _slot: TenantSlot,
 }
 
 impl Backlog {
     pub fn new(max_per_tenant: usize) -> Self {
         Self {
-            waiting: VecDeque::new(),
-            to_postpone: VecDeque::new(),
-            has_full_page: false,
-            turned_away: HashSet::new(),
+            waiting: BTreeMap::new(),
+            cut_short: BTreeSet::new(),
+            last_served: None,
+            max_waiting: max_per_tenant.saturating_mul(WAITING_PER_SLOT),
             tenants: TenantSlots::new(max_per_tenant),
-            in_progress: InProgress::default(),
+            not_now: NotNow::default(),
         }
     }
 
-    /// Replaces the contents with what a new poll found.
-    ///
-    /// A full page may hide schedules of other tenants that are due later. If
-    /// something on such a page has waited since the last poll because its
-    /// tenant was at its limit, it is put off to uncover what is behind it. Otherwise waiting costs nothing and needs no write.
-    pub fn replace(&mut self, pages: Vec<DuePage>) {
-        let waited: HashSet<Key> = std::mem::take(&mut self.waiting)
-            .into_iter()
-            .flat_map(|(_, schedules)| schedules)
-            .chain(std::mem::take(&mut self.to_postpone))
-            .map(|due| due.key)
-            .collect();
-        let turned_away = std::mem::take(&mut self.turned_away);
-        self.has_full_page = pages.iter().any(|page| page.is_full);
-
-        for page in pages {
-            for due in page.schedules {
-                // The index can still list what this worker is working on.
-                if self.in_progress.contains(&due.key) {
-                    continue;
-                }
-                let is_in_the_way =
-                    page.is_full && waited.contains(&due.key) && turned_away.contains(&due.tenant);
-                if is_in_the_way {
-                    self.to_postpone.push_back(due);
-                } else {
-                    self.add(due);
-                }
+    /// Adds what a poll found.
+    pub fn add(&mut self, found: impl IntoIterator<Item = DueSchedule>) {
+        let now = Instant::now();
+        for due in found {
+            if self.not_now.contains(&due, now) {
+                continue;
+            }
+            let tenant = due.tenant.clone();
+            let waiting = self.waiting.entry(tenant.clone()).or_default();
+            waiting.insert(due);
+            if waiting.len() > self.max_waiting {
+                waiting.pop_last();
+                self.cut_short.insert(tenant);
             }
         }
     }
 
-    fn add(&mut self, due: DueSchedule) {
-        match self
-            .waiting
-            .iter_mut()
-            .find(|(name, _)| *name == due.tenant)
-        {
-            Some((_, schedules)) => schedules.push_back(due),
-            None => self
-                .waiting
-                .push_back((due.tenant.clone(), VecDeque::from([due]))),
-        }
+    /// Whether a tenant has run out of waiting schedules although more are
+    /// due, so that its slots may be idle until the next poll.
+    pub fn has_run_dry(&self) -> bool {
+        self.cut_short
+            .iter()
+            .any(|tenant| !self.waiting.contains_key(tenant))
     }
 
-    /// Whether everything found has started although the last poll did not see
-    /// all that is due.
-    pub fn needs_poll(&self) -> bool {
-        self.has_full_page && self.waiting.is_empty()
+    /// To be called before each poll, which answers what `has_run_dry` asked.
+    pub fn prepare_for_poll(&mut self) {
+        self.cut_short
+            .retain(|tenant| self.waiting.contains_key(tenant));
+        self.not_now.forget_old(Instant::now());
     }
 
-    /// The next schedule to deliver, from the next tenant that is below its
-    /// limit.
+    /// The next schedule to deliver. Tenants below their limit take turns.
     pub fn next_to_deliver(&mut self) -> Option<Started> {
-        for _ in 0..self.waiting.len() {
-            let (tenant, mut schedules) = self.waiting.pop_front()?;
-            let slot = self.tenants.try_take(&tenant);
-            if slot.is_none() {
-                self.turned_away.insert(tenant.clone());
-            }
-            let due = slot.is_some().then(|| schedules.pop_front()).flatten();
-            if !schedules.is_empty() {
-                self.waiting.push_back((tenant, schedules));
-            }
-            if let Some(due) = due {
-                return Some(self.start(due, slot));
-            }
+        let after = self
+            .last_served
+            .as_ref()
+            .map_or(Bound::Unbounded, Bound::Excluded);
+        let later = self.waiting.range::<Name, _>((after, Bound::Unbounded));
+        // Going through all of them, and not only up to the last one served,
+        // is simpler. The ones after it have just been found to be full.
+        let (tenant, slot) = later
+            .chain(&self.waiting)
+            .find_map(|(tenant, _)| Some((tenant.clone(), self.tenants.try_take(tenant)?)))?;
+
+        let schedules = self.waiting.get_mut(&tenant)?;
+        let due = schedules.pop_first()?;
+        if schedules.is_empty() {
+            self.waiting.remove(&tenant);
         }
-        None
-    }
-
-    pub fn next_to_postpone(&mut self) -> Option<Started> {
-        let due = self.to_postpone.pop_front()?;
-        Some(self.start(due, None))
-    }
-
-    fn start(&self, due: DueSchedule, slot: Option<TenantSlot>) -> Started {
-        Started {
-            _key: self.in_progress.add(due.key.clone()),
+        self.last_served = Some(tenant);
+        self.not_now.lock().insert(due.clone(), None);
+        Some(Started {
             due,
+            not_now: self.not_now.clone(),
+            until: None,
             _slot: slot,
-        }
+        })
     }
 }
 
-/// The schedules that this worker is working on. Starting one twice would be
-/// harmless and wasteful, above all when the store is slow and each schedule
-/// stays in progress for several polls.
-#[derive(Clone, Default)]
-struct InProgress(Arc<Mutex<HashSet<Key>>>);
-
-struct InProgressKey {
-    key: Key,
-    all: InProgress,
-}
-
-impl InProgress {
-    fn contains(&self, key: &Key) -> bool {
-        self.lock().contains(key)
+impl Started {
+    /// Ends the work on an entry that is out of date from now on.
+    pub fn settled(self) {
+        self.leave_alone_for(SETTLED_PAUSE);
     }
 
-    fn add(&self, key: Key) -> InProgressKey {
-        self.lock().insert(key.clone());
-        InProgressKey {
-            key,
-            all: self.clone(),
-        }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, HashSet<Key>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Ends the work and ignores this entry for a while. If the schedule comes
+    /// due at another time, that is another entry, which is not affected.
+    pub fn leave_alone_for(mut self, pause: Duration) {
+        self.until = Some(Instant::now() + pause);
     }
 }
 
-impl Drop for InProgressKey {
+impl Drop for Started {
     fn drop(&mut self) {
-        self.all.lock().remove(&self.key);
+        let mut entries = self.not_now.lock();
+        if self.until.is_some() && entries.len() <= MAX_REMEMBERED {
+            entries.insert(self.due.clone(), self.until);
+        } else {
+            entries.remove(&self.due);
+        }
+    }
+}
+
+/// Entries of the due index that must not start now: those being worked on,
+/// which have no time, and those to be left alone until some time.
+#[derive(Clone, Default)]
+struct NotNow(Arc<Mutex<HashMap<DueSchedule, Option<Instant>>>>);
+
+impl NotNow {
+    fn contains(&self, due: &DueSchedule, now: Instant) -> bool {
+        match self.lock().get(due) {
+            Some(until) => until.is_none_or(|until| now < until),
+            None => false,
+        }
+    }
+
+    fn forget_old(&self, now: Instant) {
+        self.lock()
+            .retain(|_, until| until.is_none_or(|until| now < until));
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<DueSchedule, Option<Instant>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use kv::Key;
+    use proptest::prelude::*;
+
     use super::*;
     use crate::test_support::{name, seconds};
 
     fn due(tenant: &str, id: u32) -> DueSchedule {
         DueSchedule {
+            due_at: seconds(id.into()),
             key: Key::new(format!("schedule#{tenant}#{id}"), "schedule"),
             tenant: name(tenant),
-            due_at: seconds(0),
         }
     }
 
-    fn page(is_full: bool, schedules: &[(&str, u32)]) -> Vec<DuePage> {
-        let schedules = schedules.iter().map(|(tenant, id)| due(tenant, *id));
-        vec![DuePage {
-            schedules: schedules.collect(),
-            is_full,
-        }]
+    fn all(found: &[(&str, u32)]) -> Vec<DueSchedule> {
+        found.iter().map(|(tenant, id)| due(tenant, *id)).collect()
     }
 
     fn start_all(backlog: &mut Backlog) -> Vec<Started> {
         std::iter::from_fn(|| backlog.next_to_deliver()).collect()
     }
 
-    fn keys(started: &[Started]) -> Vec<&str> {
-        started
-            .iter()
-            .map(|started| started.due.key.partition.as_str())
-            .collect()
+    fn started(started: &[Started]) -> Vec<DueSchedule> {
+        started.iter().map(|started| started.due.clone()).collect()
     }
 
     #[test]
     fn tenants_take_turns() {
         let mut backlog = Backlog::new(10);
-        backlog.replace(page(false, &[("a", 1), ("a", 2), ("a", 3), ("b", 1)]));
+        backlog.add(all(&[("a", 1), ("a", 2), ("a", 3), ("b", 4)]));
         assert_eq!(
-            keys(&start_all(&mut backlog)),
-            [
-                "schedule#a#1",
-                "schedule#b#1",
-                "schedule#a#2",
-                "schedule#a#3"
-            ]
+            started(&start_all(&mut backlog)),
+            all(&[("a", 1), ("b", 4), ("a", 2), ("a", 3)])
         );
     }
 
     #[test]
     fn a_tenant_at_its_limit_waits_and_then_continues() {
         let mut backlog = Backlog::new(1);
-        backlog.replace(page(false, &[("a", 1), ("a", 2), ("b", 1)]));
+        backlog.add(all(&[("a", 1), ("a", 2), ("b", 1)]));
         let first = start_all(&mut backlog);
-        assert_eq!(keys(&first), ["schedule#a#1", "schedule#b#1"]);
-        assert!(backlog.next_to_deliver().is_none());
+        assert_eq!(started(&first), all(&[("a", 1), ("b", 1)]));
         drop(first);
-        assert_eq!(keys(&start_all(&mut backlog)), ["schedule#a#2"]);
+        assert_eq!(started(&start_all(&mut backlog)), all(&[("a", 2)]));
     }
 
     #[test]
     fn what_is_in_progress_does_not_start_again() {
         let mut backlog = Backlog::new(10);
-        backlog.replace(page(false, &[("a", 1)]));
+        let found = all(&[("a", 1)]);
+        backlog.add(found.clone());
         let first = start_all(&mut backlog);
-        backlog.replace(page(false, &[("a", 1)]));
+        backlog.add(found.clone());
         assert!(start_all(&mut backlog).is_empty());
+        // The work ended without a result, for example in a panic.
         drop(first);
-        backlog.replace(page(false, &[("a", 1)]));
+        backlog.add(found);
         assert_eq!(start_all(&mut backlog).len(), 1);
     }
 
-    #[test]
-    fn schedules_are_postponed_only_when_they_hide_others() {
-        let found = [("a", 1), ("a", 2)];
-        for is_full in [false, true] {
-            let mut backlog = Backlog::new(1);
-            backlog.replace(page(is_full, &found));
-            let _first = start_all(&mut backlog);
-            // Just found, so it may still get its turn.
-            assert!(backlog.next_to_postpone().is_none());
-            backlog.replace(page(is_full, &found));
-            assert_eq!(backlog.next_to_postpone().is_some(), is_full);
-        }
+    /// An index that is slow to drop finished schedules must not crowd out
+    /// the others, and a retry must not have to wait for it.
+    #[tokio::test(start_paused = true)]
+    async fn a_settled_entry_is_ignored_until_the_index_has_dropped_it() {
+        let mut backlog = Backlog::new(10);
+        let first = due("a", 1);
+        backlog.add([first.clone()]);
+        backlog.next_to_deliver().unwrap().settled();
+        backlog.add([first.clone()]);
+        assert!(start_all(&mut backlog).is_empty());
+
+        let retry = DueSchedule {
+            due_at: seconds(2),
+            ..first.clone()
+        };
+        backlog.add([first, retry.clone()]);
+        assert_eq!(started(&start_all(&mut backlog)), [retry]);
+
+        tokio::time::sleep(SETTLED_PAUSE).await;
+        backlog.prepare_for_poll();
+        assert!(backlog.not_now.lock().is_empty());
     }
 
     #[test]
-    fn another_poll_is_needed_once_a_full_page_has_started() {
+    fn a_tenant_keeps_its_oldest_schedules_and_asks_for_more() {
         let mut backlog = Backlog::new(1);
-        backlog.replace(page(true, &[("a", 1), ("a", 2)]));
-        let first = start_all(&mut backlog);
-        assert!(!backlog.needs_poll());
-        drop(first);
-        let _second = start_all(&mut backlog);
-        assert!(backlog.needs_poll());
-        backlog.replace(page(false, &[]));
-        assert!(!backlog.needs_poll());
+        backlog.add((0..30).rev().map(|id| due("a", id)));
+        assert_eq!(backlog.waiting[&name("a")].len(), WAITING_PER_SLOT);
+        for id in 0..WAITING_PER_SLOT as u32 {
+            assert!(!backlog.has_run_dry());
+            assert_eq!(backlog.next_to_deliver().unwrap().due, due("a", id));
+        }
+        assert!(backlog.has_run_dry());
+        // If the poll finds nothing more, there is no reason for another.
+        backlog.prepare_for_poll();
+        assert!(!backlog.has_run_dry());
+    }
+
+    proptest! {
+        /// Whatever polls add and whenever deliveries end:
+        /// - a slot stays free only if no waiting tenant is below its limit,
+        ///   and a tenant at its limit gets no slot;
+        /// - nobody is passed over: between two turns of one tenant, every
+        ///   other tenant that could have had a turn gets one.
+        #[test]
+        fn turns_are_fair(
+            steps in prop::collection::vec((0usize..5, 0usize..8, any::<bool>()), 1..200),
+        ) {
+            const LIMIT: usize = 2;
+            const SLOTS: usize = 5;
+            let tenants = ["a", "b", "c", "d", "e"];
+            let mut backlog = Backlog::new(LIMIT);
+            let mut running: Vec<Started> = Vec::new();
+            // For each tenant, who has had a turn while it could have had one.
+            let mut passed_by: HashMap<&str, Vec<Name>> = HashMap::new();
+            for (step, (tenant, ends, polls)) in steps.into_iter().enumerate() {
+                if polls {
+                    let id = step as u32 * 10;
+                    backlog.prepare_for_poll();
+                    backlog.add((0..3).map(|n| due(tenants[tenant], id + n)));
+                }
+                if !running.is_empty() {
+                    running.remove(ends % running.len());
+                }
+                while running.len() < SLOTS {
+                    let may_start: Vec<_> = tenants
+                        .into_iter()
+                        .filter(|tenant| {
+                            let tenant = name(tenant);
+                            let count = running.iter().filter(|s| s.due.tenant == tenant).count();
+                            backlog.waiting.contains_key(&tenant) && count < LIMIT
+                        })
+                        .collect();
+                    let Some(next) = backlog.next_to_deliver() else {
+                        prop_assert!(may_start.is_empty(), "idle: {may_start:?}");
+                        break;
+                    };
+                    let served = next.due.tenant.clone();
+                    prop_assert!(may_start.contains(&served.as_str()));
+                    for tenant in tenants {
+                        let others = passed_by.entry(tenant).or_default();
+                        if served == name(tenant) || !may_start.contains(&tenant) {
+                            others.clear();
+                        } else {
+                            prop_assert!(!others.contains(&served), "{tenant} was passed over");
+                            others.push(served.clone());
+                        }
+                    }
+                    running.push(next);
+                }
+            }
+        }
     }
 }

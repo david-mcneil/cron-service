@@ -115,8 +115,11 @@ impl Server {
         let api = tokio::spawn(connections::serve(
             listener,
             router,
-            config.api.max_connections,
-            connections::HEADER_TIMEOUT,
+            connections::Limits {
+                max_connections: config.api.max_connections,
+                header_timeout: connections::HEADER_TIMEOUT,
+                write_timeout: connections::WRITE_TIMEOUT,
+            },
             stop.clone(),
         ));
         Ok(Self {

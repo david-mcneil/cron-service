@@ -6,7 +6,7 @@ use kv::KvError;
 use super::backlog::Started;
 use crate::clock::Clock;
 use crate::delivery::{Deliver, DeliveryError};
-use crate::domain::{Event, Schedule, State, Timestamp, postpone_delay, retry_delay};
+use crate::domain::{Event, Schedule, State, Timestamp, retry_delay};
 use crate::metrics::Metrics;
 use crate::random::Random;
 use crate::repository::{DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule};
@@ -14,6 +14,10 @@ use crate::repository::{DueSchedule, RepositoryError, ScheduleRepository, Stored
 /// How often the outcome of a delivery is written before giving up. Losing it
 /// means that the event is delivered again.
 const RECORD_ATTEMPTS: u32 = 3;
+
+/// How long to leave a schedule alone that cannot be read. It takes a person
+/// or another release to change that.
+const UNREADABLE_PAUSE: Duration = Duration::from_secs(10 * 60);
 
 /// Does the work on one schedule at a time. Who gets a turn, and how many run
 /// at once, is up to the dispatcher.
@@ -25,29 +29,55 @@ pub struct Worker {
     pub metrics: Metrics,
     pub delivery_timeout: Duration,
     pub claim_length: Duration,
+    /// How long a slot stays occupied after the store has failed.
+    pub failure_pause: Duration,
+}
+
+/// What became of an entry of the due index.
+enum Outcome {
+    /// It is out of date now. If the schedule needs more work, the index lists
+    /// it with another due time.
+    Settled,
+    /// Nothing has changed, so it has to be handled again.
+    Unchanged,
 }
 
 impl Worker {
     /// Takes one due schedule through one delivery attempt. This takes all of
     /// `started`, whose limits stay in use until it is dropped at the end.
+    ///
+    /// After a failure of the store, that is a little later. Each slot then
+    /// makes only a few calls per pause, so the load on a store in trouble does
+    /// not depend on how much is due.
     pub async fn handle(&self, started: Started) {
         self.metrics.in_flight.inc();
         // Also runs if the task is aborted or panics.
         let _in_flight = OnDrop(|| self.metrics.in_flight.dec());
-        log_failure(self.try_handle(&started.due).await);
+        match self.try_handle(&started.due).await {
+            // After a conflict, another worker or a caller has changed it.
+            Ok(Outcome::Settled) | Err(RepositoryError::Store(KvError::Conflict)) => {
+                started.settled();
+            }
+            Ok(Outcome::Unchanged) => {}
+            Err(error @ RepositoryError::Unreadable { .. }) => {
+                tracing::error!(%error, "skipped a due schedule");
+                started.leave_alone_for(UNREADABLE_PAUSE);
+            }
+            // The schedule is still in the due index, or will be once the claim
+            // runs out, so a later poll finds it again.
+            Err(error @ RepositoryError::Store(_)) => {
+                tracing::warn!(%error, "could not handle a due schedule");
+                tokio::time::sleep(self.random.around(self.failure_pause)).await;
+            }
+        }
     }
 
-    /// Makes a schedule due later, because its tenant has no capacity left.
-    pub async fn postpone(&self, started: Started) {
-        log_failure(self.try_postpone(&started.due).await);
-    }
-
-    async fn try_handle(&self, due: &DueSchedule) -> Result<(), RepositoryError> {
-        let Some(found) = self.schedules.load_due(due, self.clock.now()).await? else {
-            return Ok(());
+    async fn try_handle(&self, due: &DueSchedule) -> Result<Outcome, RepositoryError> {
+        let Some(found) = self.schedules.load_due(due).await? else {
+            return Ok(Outcome::Settled);
         };
         let Some((claimed, claimed_until)) = self.claim(due, &found).await? else {
-            return Ok(());
+            return Ok(Outcome::Settled);
         };
 
         // The claim may have taken long to write. An attempt that could
@@ -58,7 +88,7 @@ impl Worker {
             // The target was not called, so the attempt should not count. This
             // puts back the schedule as it was before the claim.
             self.schedules.update(&claimed, found.schedule).await?;
-            return Ok(());
+            return Ok(Outcome::Unchanged);
         }
         if claimed.schedule.attempts == 1 {
             self.observe_start(&claimed.schedule, now);
@@ -72,7 +102,8 @@ impl Worker {
             let message = "the target did not answer in time".to_owned();
             Err(DeliveryError::Temporary(message))
         });
-        self.record(claimed, claimed_until, result).await
+        self.record(claimed, claimed_until, result).await?;
+        Ok(Outcome::Settled)
     }
 
     /// Claims the schedule for one attempt. Returns `None` if there is nothing
@@ -96,7 +127,7 @@ impl Worker {
             Err(RepositoryError::Store(KvError::Unavailable(reason))) => {
                 // The claim may have been stored. Walking away from it would
                 // use up an attempt without calling the target.
-                let current = self.schedules.load_due(due, self.clock.now()).await?;
+                let current = self.schedules.load_due(due).await?;
                 current
                     .filter(|current| has_claim(&current.schedule, &claim_id))
                     .ok_or(KvError::Unavailable(reason))?
@@ -122,20 +153,6 @@ impl Worker {
 
     fn observe_start(&self, schedule: &Schedule, now: Timestamp) {
         self.metrics.start_delay(now.since(schedule.fire_at));
-    }
-
-    async fn try_postpone(&self, due: &DueSchedule) -> Result<(), RepositoryError> {
-        let Some(found) = self.schedules.load_due(due, self.clock.now()).await? else {
-            return Ok(());
-        };
-        let now = self.clock.now();
-        let lateness = now.since(found.schedule.fire_at);
-        let until = now.plus(postpone_delay(lateness, self.random.fraction()));
-        if let Ok(next) = found.schedule.apply(Event::Postpone { until }, now) {
-            self.schedules.update(&found, next).await?;
-            self.metrics.postponed.inc();
-        }
-        Ok(())
     }
 
     /// Stores how an attempt went.
@@ -197,17 +214,6 @@ impl Worker {
 
 fn has_claim(schedule: &Schedule, id: &str) -> bool {
     matches!(&schedule.state, State::Delivering { claim_id, .. } if claim_id == id)
-}
-
-fn log_failure(result: Result<(), RepositoryError>) {
-    match result {
-        Ok(()) => {}
-        // Another worker got there first.
-        Err(RepositoryError::Store(KvError::Conflict)) => {}
-        // The schedule is still in the due index, or will be once the claim
-        // runs out, so a later poll finds it again.
-        Err(error) => tracing::warn!(%error, "could not handle a due schedule"),
-    }
 }
 
 struct OnDrop<F: Fn()>(F);

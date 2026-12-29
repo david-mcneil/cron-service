@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use aws_sdk_dynamodb::types::AttributeValue;
-use kv::{Attributes, IndexEntry, Key, KvError, StoredItem, Value, Version};
+use kv::{Attributes, Cursor, IndexEntry, Key, KvError, StoredItem, Value, Version};
 
 use crate::{PARTITION, SORT, VERSION, string};
 
@@ -29,18 +29,20 @@ pub fn to_dynamodb(key: &Key, attributes: &Attributes, version: &Version) -> Ite
 
 /// Something other than this adapter may have written to the table. What it
 /// cannot represent is left out, so that one such item does not make every
-/// query that includes it fail. The caller finds the attribute missing.
+/// query that includes it fail. `is_complete` tells the caller about it.
 pub fn from_dynamodb(mut item: Item) -> Result<StoredItem, KvError> {
     let key = take_key(&mut item)?;
     // No write uses an empty version, so an item without one can be read but
     // not replaced.
     let version = Version::new(take_string(&mut item, VERSION).unwrap_or_default());
-    let attributes = item
+    let count = item.len();
+    let attributes: Attributes = item
         .into_iter()
         .filter_map(|(name, value)| Some((name, from_attribute(value)?)))
         .collect();
     Ok(StoredItem {
         key,
+        is_complete: attributes.len() == count,
         attributes,
         version,
     })
@@ -55,10 +57,23 @@ pub fn take_key(item: &mut Item) -> Result<Key, KvError> {
 
 pub fn take_entry(mut item: Item, sort_attribute: &str) -> Result<IndexEntry, KvError> {
     let sort = item.remove(sort_attribute).and_then(from_attribute);
-    Ok(IndexEntry {
-        key: take_key(&mut item)?,
-        sort: sort.ok_or_else(|| unreadable(sort_attribute))?,
-    })
+    let key = take_key(&mut item)?;
+    match sort {
+        Some(sort) => Ok(IndexEntry { key, sort }),
+        None => Err(KvError::Invalid(format!(
+            "the attribute {sort_attribute:?} of {key:?} cannot be read"
+        ))),
+    }
+}
+
+/// Keeps the sort value as text, so that a page can end at an entry whose
+/// value is not one that [`Value`] can hold.
+pub fn take_index_cursor(mut item: Item, sort_attribute: &str) -> Result<Cursor, KvError> {
+    let sort = match item.remove(sort_attribute) {
+        Some(AttributeValue::S(text) | AttributeValue::N(text)) => text,
+        _ => return Err(unreadable(sort_attribute)),
+    };
+    Ok(Cursor::in_index(&sort, &take_key(&mut item)?))
 }
 
 pub fn take_string(item: &mut Item, name: &str) -> Result<String, KvError> {
@@ -98,7 +113,8 @@ mod tests {
             StoredItem {
                 key,
                 attributes,
-                version
+                version,
+                is_complete: true,
             }
         );
     }
@@ -113,6 +129,7 @@ mod tests {
 
         let read = from_dynamodb(item).unwrap();
         assert_eq!(read.attributes, attributes);
+        assert!(!read.is_complete);
         assert_eq!(read.version, Version::new(""));
     }
 
@@ -127,5 +144,15 @@ mod tests {
             Ok(IndexEntry { key, sort })
         );
         assert!(take_entry(item, "other").is_err());
+    }
+
+    #[test]
+    fn a_page_can_end_at_an_entry_that_cannot_be_read() {
+        let key = Key::new("p", "s");
+        let mut item = to_dynamodb(&key, &Attributes::new(), &Version::new("v"));
+        item.insert("rank".to_owned(), AttributeValue::N("1.5".to_owned()));
+        assert!(take_entry(item.clone(), "rank").is_err());
+        let cursor = take_index_cursor(item, "rank").unwrap();
+        assert_eq!(cursor.index_position(), Ok(("1.5", key)));
     }
 }
