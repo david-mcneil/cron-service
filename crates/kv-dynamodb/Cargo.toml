@@ -1,0 +1,21 @@
+[package]
+name = "kv-dynamodb"
+description = "The kv interface on Amazon DynamoDB"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+aws-config = "1"
+aws-sdk-dynamodb = "1"
+kv = { path = "../kv" }
+tokio.workspace = true
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+kv = { path = "../kv", features = ["conformance"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,213 @@
+//! The [`kv`] interface on Amazon DynamoDB.
+//!
+//! Each item is stored with its attributes as DynamoDB attributes of the same
+//! name, so that indexes can use them. The adapter's own attributes start with
+//! an underscore to keep them apart.
+
+mod convert;
+mod table;
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use aws_config::BehaviorVersion;
+use aws_config::retry::RetryConfig;
+use aws_config::timeout::TimeoutConfig;
+use aws_sdk_dynamodb::Client;
+use aws_sdk_dynamodb::error::{ProvideErrorMetadata, SdkError};
+use aws_sdk_dynamodb::types::AttributeValue;
+use kv::{
+    Attributes, Condition, Cursor, IndexQuery, Key, KvError, KvStore, Page, PartitionQuery,
+    StoredItem, TableSchema, Version,
+};
+use uuid::Uuid;
+
+const PARTITION: &str = "_pk";
+const SORT: &str = "_sk";
+/// DynamoDB has no item version of its own, so the adapter writes one.
+const VERSION: &str = "_version";
+
+pub struct DynamoDbStore {
+    client: Client,
+    schema: TableSchema,
+}
+
+impl DynamoDbStore {
+    /// Connects with the credentials and region found in the environment.
+    /// `endpoint` replaces the AWS endpoint, for DynamoDB Local.
+    pub async fn connect(
+        schema: TableSchema,
+        endpoint: Option<&str>,
+        call_timeout: Duration,
+    ) -> Self {
+        let mut loader = aws_config::defaults(BehaviorVersion::latest())
+            // Callers decide whether to retry. Retrying here as well would
+            // multiply the load on a store that is already struggling.
+            .retry_config(RetryConfig::disabled())
+            .timeout_config(
+                TimeoutConfig::builder()
+                    .operation_timeout(call_timeout)
+                    .build(),
+            );
+        if let Some(endpoint) = endpoint {
+            loader = loader.endpoint_url(endpoint);
+        }
+        Self {
+            client: Client::new(&loader.load().await),
+            schema,
+        }
+    }
+}
+
+#[async_trait]
+impl KvStore for DynamoDbStore {
+    async fn get(&self, key: &Key) -> Result<Option<StoredItem>, KvError> {
+        self.schema.check_key(key)?;
+        let output = self
+            .client
+            .get_item()
+            .table_name(&self.schema.name)
+            .key(PARTITION, string(&key.partition))
+            .key(SORT, string(&key.sort))
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(to_kv_error)?;
+        output.item.map(convert::from_dynamodb).transpose()
+    }
+
+    async fn query(&self, query: &PartitionQuery) -> Result<Page, KvError> {
+        query.check()?;
+        let start = query.cursor.as_ref().map(|cursor| {
+            // The start key is the last key read, so the sort key is enough to
+            // rebuild it.
+            [
+                (PARTITION.to_owned(), string(&query.partition)),
+                (SORT.to_owned(), string(cursor.as_str())),
+            ]
+            .into()
+        });
+        let output = self
+            .client
+            .query()
+            .table_name(&self.schema.name)
+            .key_condition_expression("#partition = :partition")
+            .expression_attribute_names("#partition", PARTITION)
+            .expression_attribute_values(":partition", string(&query.partition))
+            .set_exclusive_start_key(start)
+            .limit(to_limit(query.limit)?)
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(to_kv_error)?;
+        let cursor = output
+            .last_evaluated_key
+            .map(|mut key| convert::take_string(&mut key, SORT).map(Cursor::new))
+            .transpose()?;
+        let items = output
+            .items
+            .unwrap_or_default()
+            .into_iter()
+            .map(convert::from_dynamodb)
+            .collect::<Result<_, _>>()?;
+        Ok(Page { items, cursor })
+    }
+
+    async fn query_index(&self, query: &IndexQuery) -> Result<Vec<Key>, KvError> {
+        let index = self.schema.check_index_query(query)?;
+        let output = self
+            .client
+            .query()
+            .table_name(&self.schema.name)
+            .index_name(&index.name)
+            .key_condition_expression("#partition = :partition AND #sort <= :up_to")
+            .expression_attribute_names("#partition", &index.partition_attribute)
+            .expression_attribute_names("#sort", &index.sort_attribute)
+            .expression_attribute_values(":partition", convert::to_attribute(&query.partition))
+            .expression_attribute_values(":up_to", convert::to_attribute(&query.up_to))
+            .limit(to_limit(query.limit)?)
+            .send()
+            .await
+            .map_err(to_kv_error)?;
+        output
+            .items
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut item| convert::take_key(&mut item))
+            .collect()
+    }
+
+    async fn put(
+        &self,
+        key: &Key,
+        attributes: Attributes,
+        condition: Condition,
+    ) -> Result<Version, KvError> {
+        self.schema.check_put(key, &attributes)?;
+        // A random version is never reused, even after a delete, so a version
+        // read before an item was deleted cannot match its replacement.
+        let version = Version::new(Uuid::new_v4().to_string());
+        let mut request = self
+            .client
+            .put_item()
+            .table_name(&self.schema.name)
+            .set_item(Some(convert::to_dynamodb(key, &attributes, &version)));
+        request = match condition {
+            Condition::Absent => request
+                .condition_expression("attribute_not_exists(#partition)")
+                .expression_attribute_names("#partition", PARTITION),
+            Condition::Unchanged(expected) => request
+                .condition_expression("#version = :expected")
+                .expression_attribute_names("#version", VERSION)
+                .expression_attribute_values(":expected", string(expected.as_str())),
+        };
+        request.send().await.map_err(to_kv_error)?;
+        Ok(version)
+    }
+
+    async fn delete(&self, key: &Key, version: &Version) -> Result<(), KvError> {
+        self.schema.check_key(key)?;
+        self.client
+            .delete_item()
+            .table_name(&self.schema.name)
+            .key(PARTITION, string(&key.partition))
+            .key(SORT, string(&key.sort))
+            .condition_expression("#version = :expected")
+            .expression_attribute_names("#version", VERSION)
+            .expression_attribute_values(":expected", string(version.as_str()))
+            .send()
+            .await
+            .map_err(to_kv_error)?;
+        Ok(())
+    }
+}
+
+fn string(text: &str) -> AttributeValue {
+    AttributeValue::S(text.to_owned())
+}
+
+fn to_limit(limit: usize) -> Result<i32, KvError> {
+    i32::try_from(limit).map_err(|_| KvError::Invalid("the limit is too large".to_owned()))
+}
+
+fn to_kv_error<E>(error: SdkError<E>) -> KvError
+where
+    E: ProvideErrorMetadata + std::error::Error + 'static,
+{
+    let service_error = error.as_service_error();
+    let code = service_error.and_then(ProvideErrorMetadata::code);
+    let message = service_error.and_then(ProvideErrorMetadata::message);
+    let description = match (code, message) {
+        (Some(code), Some(message)) => format!("{code}: {message}"),
+        (Some(code), None) => code.to_owned(),
+        // Not an answer from DynamoDB, for example a timeout.
+        _ => error.to_string(),
+    };
+    match code {
+        Some("ConditionalCheckFailedException") => KvError::Conflict,
+        Some("ValidationException") => KvError::Invalid(description),
+        // Everything else might work later, including throttling, timeouts
+        // and a table or permission that an operator still has to fix.
+        _ => KvError::Unavailable(description),
+    }
+}

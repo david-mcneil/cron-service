@@ -1,0 +1,96 @@
+//! Runs the service on DynamoDB Local. `scripts/test-dynamodb.sh` starts it
+//! and runs these tests, which are ignored otherwise.
+
+#![cfg(feature = "dynamodb")]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::time::{Duration, SystemTime};
+
+use axum::Router;
+use axum::http::HeaderMap;
+use axum::routing::post;
+use chrono::{DateTime, Utc};
+use cron_service::{Config, Server};
+use reqwest::Client;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+
+fn config(table: &str) -> Config {
+    let endpoint = std::env::var("DYNAMODB_ENDPOINT")
+        .expect("DYNAMODB_ENDPOINT must be set to the address of DynamoDB Local");
+    Config::parse(&format!(
+        r#"
+        listen = "127.0.0.1:0"
+        [[api_keys]]
+        tenant = "acme"
+        sha256 = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b"
+        [store]
+        kind = "dynamodb"
+        table = "{table}"
+        endpoint = "{endpoint}"
+        create_table = true
+        [delivery]
+        allow_any_address = true
+        "#
+    ))
+    .unwrap()
+}
+
+/// Two servers share a table. The one that accepted the schedule goes away,
+/// and the other one delivers it.
+#[tokio::test]
+#[ignore = "needs DynamoDB Local"]
+async fn a_schedule_outlives_the_server_that_accepted_it() {
+    let (sender, mut received) = mpsc::channel(10);
+    let hook = Router::new().route(
+        "/hook",
+        post(async move |headers: HeaderMap, body: String| {
+            let id = headers["idempotency-key"].to_str().unwrap().to_owned();
+            sender.send((id, body)).await.unwrap();
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook_url = format!("http://{}/hook", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, hook).await });
+
+    let nanos = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let table = format!("cron-service-{nanos}");
+    let first = Server::start(config(&table)).await.unwrap();
+    let second = Server::start(config(&table)).await.unwrap();
+
+    let time: DateTime<Utc> = (SystemTime::now() + Duration::from_secs(3)).into();
+    let client = Client::builder().no_proxy().build().unwrap();
+    let created: Value = client
+        .post(format!("http://{}/schedules/a", first.address()))
+        .bearer_auth("secret")
+        .json(&json!({
+            "ScheduleExpression": time.format("at(%Y-%m-%dT%H:%M:%S)").to_string(),
+            "FlexibleTimeWindow": { "Mode": "OFF" },
+            "Target": { "Url": hook_url, "Input": "hello" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created["State"], "SCHEDULED");
+    first.stop().await;
+
+    let delivery = tokio::time::timeout(Duration::from_secs(30), received.recv());
+    let (event_id, body) = delivery.await.unwrap().unwrap();
+    assert_eq!(event_id, created["EventId"].as_str().unwrap());
+    assert_eq!(body, "hello");
+
+    let url = format!("http://{}/schedules/a", second.address());
+    for _ in 0..50 {
+        let request = client.get(&url).bearer_auth("secret");
+        let schedule: Value = request.send().await.unwrap().json().await.unwrap();
+        if schedule["State"] == "DELIVERED" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the outcome was not stored");
+}

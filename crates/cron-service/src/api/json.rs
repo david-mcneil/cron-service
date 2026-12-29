@@ -1,0 +1,415 @@
+//! The JSON that the API accepts and returns, and its conversion to and from
+//! the domain's types.
+//!
+//! The names follow EventBridge Scheduler's `CreateSchedule`. A field or value
+//! that this service does not support is an error. Ignoring it could deliver
+//! an event at a time the caller did not mean.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use super::error::ApiError;
+use crate::delivery::TargetPolicy;
+use crate::domain::{Request, RetryPolicy, Schedule, State, Target, Timestamp, Window};
+
+const MAX_INPUT_BYTES: usize = 64 * 1024;
+const MAX_TOKEN_LENGTH: usize = 64;
+
+const DEFAULT_RETRIES: u32 = 4;
+const MAX_RETRIES: u32 = 20;
+const DEFAULT_MAX_AGE_SECONDS: u32 = 60 * 60;
+const MAX_AGE_SECONDS: std::ops::RangeInclusive<u32> = 60..=24 * 60 * 60;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct CreateScheduleBody {
+    schedule_expression: String,
+    schedule_expression_timezone: Option<String>,
+    flexible_time_window: FlexibleTimeWindow,
+    target: TargetBody,
+    client_token: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct FlexibleTimeWindow {
+    mode: WindowMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    maximum_window_in_minutes: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum WindowMode {
+    Off,
+    Flexible,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct TargetBody {
+    url: String,
+    #[serde(default)]
+    input: String,
+    #[serde(default)]
+    retry_policy: RetryPolicyBody,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default, deny_unknown_fields)]
+struct RetryPolicyBody {
+    maximum_retry_attempts: u32,
+    maximum_event_age_in_seconds: u32,
+}
+
+impl Default for RetryPolicyBody {
+    fn default() -> Self {
+        Self {
+            maximum_retry_attempts: DEFAULT_RETRIES,
+            maximum_event_age_in_seconds: DEFAULT_MAX_AGE_SECONDS,
+        }
+    }
+}
+
+impl CreateScheduleBody {
+    pub fn parse(body: &[u8]) -> Result<Self, ApiError> {
+        serde_json::from_slice(body).map_err(|error| invalid(error.to_string()))
+    }
+
+    /// Returns the request and the client token.
+    pub fn into_request(self, policy: TargetPolicy) -> Result<(Request, Option<String>), ApiError> {
+        if self
+            .schedule_expression_timezone
+            .is_some_and(|zone| zone != "UTC")
+        {
+            return Err(invalid("ScheduleExpressionTimezone must be UTC"));
+        }
+        if let Some(token) = &self.client_token {
+            check_token(token)?;
+        }
+        let start = parse_expression(&self.schedule_expression)?;
+        let window = Window::new(start, self.flexible_time_window.length()?)
+            .map_err(|error| invalid(error.to_string()))?;
+        let request = Request {
+            window,
+            retry: self.target.retry_policy.parse()?,
+            target: self.target.parse(policy)?,
+        };
+        Ok((request, self.client_token))
+    }
+}
+
+/// Reads `at(2027-01-05T13:00:00)`.
+fn parse_expression(expression: &str) -> Result<Timestamp, ApiError> {
+    expression
+        .strip_prefix("at(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(Timestamp::parse_utc)
+        .ok_or_else(|| {
+            invalid(
+                "ScheduleExpression must have the form at(yyyy-mm-ddThh:mm:ss); \
+                 rate and cron expressions are not supported",
+            )
+        })
+}
+
+fn check_token(token: &str) -> Result<(), ApiError> {
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"-_".contains(&byte);
+    if (1..=MAX_TOKEN_LENGTH).contains(&token.len()) && token.bytes().all(allowed) {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "ClientToken must be 1 to {MAX_TOKEN_LENGTH} letters, digits, hyphens or underscores"
+        )))
+    }
+}
+
+impl FlexibleTimeWindow {
+    fn length(&self) -> Result<Duration, ApiError> {
+        match (self.mode, self.maximum_window_in_minutes) {
+            (WindowMode::Off, None) => Ok(Duration::ZERO),
+            (WindowMode::Off, Some(_)) => Err(invalid(
+                "MaximumWindowInMinutes is only allowed when Mode is FLEXIBLE",
+            )),
+            (WindowMode::Flexible, Some(minutes @ 1..=1440)) => {
+                Ok(Duration::from_secs(u64::from(minutes) * 60))
+            }
+            (WindowMode::Flexible, _) => Err(invalid(
+                "MaximumWindowInMinutes must be between 1 and 1440 when Mode is FLEXIBLE",
+            )),
+        }
+    }
+
+    fn from_length(length: Duration) -> Self {
+        let minutes = (length.as_secs() / 60) as u32;
+        if minutes == 0 {
+            Self {
+                mode: WindowMode::Off,
+                maximum_window_in_minutes: None,
+            }
+        } else {
+            Self {
+                mode: WindowMode::Flexible,
+                maximum_window_in_minutes: Some(minutes),
+            }
+        }
+    }
+}
+
+impl TargetBody {
+    fn parse(self, policy: TargetPolicy) -> Result<Target, ApiError> {
+        if self.input.len() > MAX_INPUT_BYTES {
+            return Err(invalid(format!(
+                "Target.Input is longer than {MAX_INPUT_BYTES} bytes"
+            )));
+        }
+        let url: Url = self
+            .url
+            .parse()
+            .map_err(|_| invalid("Target.Url is not a valid URL"))?;
+        policy
+            .check_url(&url)
+            .map_err(|error| invalid(error.to_string()))?;
+        Ok(Target {
+            url,
+            input: self.input,
+        })
+    }
+}
+
+impl RetryPolicyBody {
+    fn parse(&self) -> Result<RetryPolicy, ApiError> {
+        if self.maximum_retry_attempts > MAX_RETRIES {
+            return Err(invalid(format!(
+                "MaximumRetryAttempts must be at most {MAX_RETRIES}"
+            )));
+        }
+        if !MAX_AGE_SECONDS.contains(&self.maximum_event_age_in_seconds) {
+            return Err(invalid(format!(
+                "MaximumEventAgeInSeconds must be between {} and {}",
+                MAX_AGE_SECONDS.start(),
+                MAX_AGE_SECONDS.end()
+            )));
+        }
+        Ok(RetryPolicy {
+            max_retries: self.maximum_retry_attempts,
+            max_age_seconds: self.maximum_event_age_in_seconds,
+        })
+    }
+}
+
+fn invalid(message: impl Into<String>) -> ApiError {
+    ApiError::Validation(message.into())
+}
+
+/// A schedule as the API returns it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ScheduleBody {
+    name: String,
+    state: &'static str,
+    schedule_expression: String,
+    flexible_time_window: FlexibleTimeWindow,
+    target: TargetBody,
+    /// Identifies the event. Its receiver sees it as the idempotency key.
+    event_id: String,
+    creation_time: String,
+    /// The moment picked within the window.
+    fire_time: String,
+    attempts: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_attempt_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finish_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error: Option<String>,
+}
+
+impl From<Schedule> for ScheduleBody {
+    fn from(schedule: Schedule) -> Self {
+        let Request {
+            window,
+            target,
+            retry,
+        } = schedule.request;
+        let next_attempt = match schedule.state {
+            State::Scheduled { due_at } => Some(due_at),
+            _ => None,
+        };
+        let state = match schedule.state {
+            State::Scheduled { .. } => "SCHEDULED",
+            State::Delivering { .. } => "DELIVERING",
+            State::Delivered { .. } => "DELIVERED",
+            State::Failed { .. } => "FAILED",
+            State::Cancelled { .. } => "CANCELLED",
+        };
+        let finish_time = match schedule.state {
+            State::Delivered { at } | State::Failed { at } | State::Cancelled { at } => {
+                Some(at.to_string())
+            }
+            State::Scheduled { .. } | State::Delivering { .. } => None,
+        };
+        Self {
+            name: schedule.name.into(),
+            state,
+            schedule_expression: format!("at({})", window.start().format_utc()),
+            flexible_time_window: FlexibleTimeWindow::from_length(window.length()),
+            target: TargetBody {
+                url: target.url.into(),
+                input: target.input,
+                retry_policy: RetryPolicyBody {
+                    maximum_retry_attempts: retry.max_retries,
+                    maximum_event_age_in_seconds: retry.max_age_seconds,
+                },
+            },
+            event_id: schedule.event_id,
+            creation_time: schedule.created_at.to_string(),
+            fire_time: schedule.fire_at.to_string(),
+            attempts: schedule.attempts,
+            next_attempt_time: next_attempt.map(|at| at.to_string()),
+            finish_time,
+            last_error: schedule.last_error,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::test_support::{test_request, test_schedule};
+
+    fn valid() -> Value {
+        json!({
+            "ScheduleExpression": "at(1970-01-01T00:16:40)",
+            "FlexibleTimeWindow": { "Mode": "FLEXIBLE", "MaximumWindowInMinutes": 1 },
+            "Target": {
+                "Url": "https://example.com/hook",
+                "Input": "{}",
+                "RetryPolicy": {
+                    "MaximumRetryAttempts": 2,
+                    "MaximumEventAgeInSeconds": 3600
+                }
+            },
+            "ClientToken": "token"
+        })
+    }
+
+    fn parse(body: &Value) -> Result<(Request, Option<String>), String> {
+        CreateScheduleBody::parse(body.to_string().as_bytes())
+            .and_then(|body| body.into_request(TargetPolicy::Public))
+            .map_err(|error| match error {
+                ApiError::Validation(message) => message,
+                other => panic!("unexpected error {other:?}"),
+            })
+    }
+
+    /// Changes one field, given as a JSON pointer, and returns the error.
+    fn error_with(pointer: &str, value: Value) -> String {
+        let mut body = valid();
+        *body.pointer_mut(pointer).unwrap() = value;
+        parse(&body).unwrap_err()
+    }
+
+    #[test]
+    fn parses_a_complete_request() {
+        let (request, token) = parse(&valid()).unwrap();
+        assert_eq!(request, test_request(Timestamp::from_millis(1_000_000)));
+        assert_eq!(token.as_deref(), Some("token"));
+    }
+
+    #[test]
+    fn optional_fields_have_defaults() {
+        let body = json!({
+            "ScheduleExpression": "at(2027-01-05T13:00:00)",
+            "FlexibleTimeWindow": { "Mode": "OFF" },
+            "Target": { "Url": "https://example.com/" }
+        });
+        let (request, token) = parse(&body).unwrap();
+        assert_eq!(request.window.length(), Duration::ZERO);
+        assert_eq!(request.target.input, "");
+        assert_eq!(request.retry.max_retries, DEFAULT_RETRIES);
+        assert_eq!(request.retry.max_age_seconds, DEFAULT_MAX_AGE_SECONDS);
+        assert_eq!(token, None);
+    }
+
+    #[test]
+    fn unsupported_expressions_are_errors() {
+        for expression in [
+            "rate(5 minutes)",
+            "cron(0 12 * * ? *)",
+            "at(tomorrow)",
+            "at(2027-01-05T13:00:00Z)",
+            "2027-01-05T13:00:00",
+        ] {
+            let message = error_with("/ScheduleExpression", expression.into());
+            assert!(message.contains("must have the form"), "{message}");
+        }
+    }
+
+    #[test]
+    fn unknown_fields_are_errors() {
+        let mut body = valid();
+        body["EndDate"] = json!("2027-01-05");
+        assert!(parse(&body).unwrap_err().contains("EndDate"));
+        let mut body = valid();
+        body["Target"]["RoleArn"] = json!("arn:aws:iam::1:role/r");
+        assert!(parse(&body).unwrap_err().contains("RoleArn"));
+    }
+
+    #[test]
+    fn only_utc_is_supported() {
+        let mut body = valid();
+        body["ScheduleExpressionTimezone"] = json!("UTC");
+        assert!(parse(&body).is_ok());
+        body["ScheduleExpressionTimezone"] = json!("Europe/Paris");
+        assert!(parse(&body).unwrap_err().contains("UTC"));
+    }
+
+    #[test]
+    fn the_window_length_must_fit_the_mode() {
+        let window = "/FlexibleTimeWindow";
+        for value in [
+            json!({ "Mode": "OFF", "MaximumWindowInMinutes": 5 }),
+            json!({ "Mode": "FLEXIBLE" }),
+            json!({ "Mode": "FLEXIBLE", "MaximumWindowInMinutes": 0 }),
+            json!({ "Mode": "FLEXIBLE", "MaximumWindowInMinutes": 1441 }),
+        ] {
+            let message = error_with(window, value);
+            assert!(message.contains("MaximumWindowInMinutes"), "{message}");
+        }
+    }
+
+    #[test]
+    fn values_out_of_range_are_errors() {
+        let retry = "/Target/RetryPolicy";
+        let attempts = format!("{retry}/MaximumRetryAttempts");
+        let age = format!("{retry}/MaximumEventAgeInSeconds");
+        assert!(error_with(&attempts, json!(21)).contains("MaximumRetryAttempts"));
+        assert!(error_with(&age, json!(59)).contains("MaximumEventAgeInSeconds"));
+        assert!(error_with(&age, json!(86_401)).contains("MaximumEventAgeInSeconds"));
+        let input = "x".repeat(MAX_INPUT_BYTES + 1);
+        assert!(error_with("/Target/Input", json!(input)).contains("Input"));
+        assert!(error_with("/ClientToken", json!("a b")).contains("ClientToken"));
+        assert!(error_with("/ClientToken", json!("")).contains("ClientToken"));
+        assert!(error_with("/Target/Url", json!("nonsense")).contains("Url"));
+        assert!(error_with("/Target/Url", json!("https://10.0.0.1/")).contains("public"));
+    }
+
+    #[test]
+    fn a_schedule_is_returned_in_the_form_it_was_created_in() {
+        let body = serde_json::to_value(ScheduleBody::from(test_schedule("a"))).unwrap();
+        let request = valid();
+        for field in ["ScheduleExpression", "FlexibleTimeWindow", "Target"] {
+            assert_eq!(body[field], request[field]);
+        }
+        assert_eq!(body["Name"], "a");
+        assert_eq!(body["State"], "SCHEDULED");
+        assert_eq!(body["FireTime"], "1970-01-01T00:16:40.000Z");
+        assert_eq!(body["NextAttemptTime"], "1970-01-01T00:16:40.000Z");
+        assert_eq!(body.get("FinishTime"), None);
+    }
+}

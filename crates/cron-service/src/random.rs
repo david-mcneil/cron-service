@@ -1,0 +1,71 @@
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use rand::rngs::StdRng;
+use rand::seq::SliceRandom;
+use rand::{Rng, SeedableRng};
+
+/// The service's only source of randomness. A test that seeds it gets the same
+/// choices on every run.
+pub struct Random(Mutex<StdRng>);
+
+impl Random {
+    pub fn from_system() -> Self {
+        Self(Mutex::new(StdRng::from_os_rng()))
+    }
+
+    #[cfg(test)]
+    pub fn from_seed(seed: u64) -> Self {
+        Self(Mutex::new(StdRng::seed_from_u64(seed)))
+    }
+
+    /// A number from 0 up to, but not including, 1.
+    pub fn fraction(&self) -> f64 {
+        self.rng().random()
+    }
+
+    /// 128 random bits as 32 hexadecimal digits.
+    pub fn id(&self) -> String {
+        format!("{:032x}", self.rng().random::<u128>())
+    }
+
+    /// Up to 10% more or less than `interval`, so that processes started
+    /// together do not keep acting at the same moment.
+    pub fn around(&self, interval: Duration) -> Duration {
+        interval.mul_f64(0.9 + 0.2 * self.fraction())
+    }
+
+    pub fn shuffle<T>(&self, items: &mut [T]) {
+        items.shuffle(&mut *self.rng());
+    }
+
+    fn rng(&self) -> MutexGuard<'_, StdRng> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_seed_repeats_its_choices() {
+        let (a, b) = (Random::from_seed(7), Random::from_seed(7));
+        assert_eq!(a.id(), b.id());
+        assert_eq!(a.fraction(), b.fraction());
+    }
+
+    #[test]
+    fn around_stays_within_ten_percent() {
+        let random = Random::from_seed(1);
+        for _ in 0..1000 {
+            let pause = random.around(Duration::from_millis(1000));
+            assert!((900..=1100).contains(&pause.as_millis()), "{pause:?}");
+        }
+    }
+
+    #[test]
+    fn ids_have_a_fixed_length() {
+        assert_eq!(Random::from_seed(1).id().len(), 32);
+    }
+}

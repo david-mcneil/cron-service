@@ -1,0 +1,23 @@
+[package]
+name = "kv"
+description = "A key-value store interface that behaves the same on every cloud"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Tests that every store must pass. Used by the test targets of each store.
+conformance = ["dep:tokio"]
+
+[dependencies]
+async-trait.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio.workspace = true
+kv = { path = ".", features = ["conformance"] }
+
+[lints]
+workspace = true

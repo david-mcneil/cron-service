@@ -1,0 +1,305 @@
+#![allow(clippy::unwrap_used)] // A failed check should panic.
+
+//! Tests that define what a [`KvStore`] must do.
+//!
+//! Every store runs [`check_all`] from its own tests, on a table created from
+//! [`schema`]. Each check uses its own partitions, so they can share a table.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use crate::{
+    Attributes, Condition, IndexQuery, IndexSchema, Key, KvError, KvStore, PartitionQuery,
+    TableSchema, Value, ValueType,
+};
+
+/// How long an index may take to show a write before a check fails.
+const INDEX_DEADLINE: Duration = Duration::from_secs(10);
+
+pub fn schema(table_name: &str) -> TableSchema {
+    TableSchema {
+        name: table_name.to_owned(),
+        attributes: BTreeMap::from([
+            ("group".to_owned(), ValueType::String),
+            ("rank".to_owned(), ValueType::Integer),
+            ("note".to_owned(), ValueType::String),
+            ("expiresAt".to_owned(), ValueType::Integer),
+        ]),
+        indexes: vec![IndexSchema {
+            name: "by-rank".to_owned(),
+            partition_attribute: "group".to_owned(),
+            sort_attribute: "rank".to_owned(),
+        }],
+        expiry_attribute: Some("expiresAt".to_owned()),
+    }
+}
+
+/// Runs every check. Panics at the first one that fails.
+pub async fn check_all(store: &dyn KvStore) {
+    reads_back_what_was_written(store).await;
+    creates_only_when_absent(store).await;
+    replaces_only_when_unchanged(store).await;
+    replacing_an_item_drops_its_old_attributes(store).await;
+    deletes_only_when_unchanged(store).await;
+    a_version_does_not_match_a_recreated_item(store).await;
+    only_one_of_many_concurrent_writers_succeeds(store).await;
+    pages_through_a_partition_in_byte_order(store).await;
+    index_returns_matching_items_in_order(store).await;
+    index_holds_only_items_with_both_attributes(store).await;
+    invalid_requests_are_rejected(store).await;
+}
+
+fn attributes<const N: usize>(pairs: [(&str, Value); N]) -> Attributes {
+    pairs
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
+}
+
+fn note(text: &str) -> Attributes {
+    attributes([("note", text.into())])
+}
+
+async fn reads_back_what_was_written(store: &dyn KvStore) {
+    let key = Key::new("read-back", "a");
+    assert_eq!(store.get(&key).await, Ok(None));
+
+    let written = attributes([
+        ("note", "héllo \"world\"".into()),
+        ("rank", (-7).into()),
+        ("group", "g".into()),
+    ]);
+    let version = store
+        .put(&key, written.clone(), Condition::Absent)
+        .await
+        .unwrap();
+
+    let item = store.get(&key).await.unwrap().unwrap();
+    assert_eq!(item.key, key);
+    assert_eq!(item.attributes, written);
+    assert_eq!(item.version, version);
+}
+
+async fn creates_only_when_absent(store: &dyn KvStore) {
+    let key = Key::new("create", "a");
+    store
+        .put(&key, note("first"), Condition::Absent)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.put(&key, note("second"), Condition::Absent).await,
+        Err(KvError::Conflict)
+    );
+    let item = store.get(&key).await.unwrap().unwrap();
+    assert_eq!(item.attributes, note("first"));
+}
+
+async fn replaces_only_when_unchanged(store: &dyn KvStore) {
+    let key = Key::new("replace", "a");
+    let first = store.put(&key, note("1"), Condition::Absent).await.unwrap();
+    let second = store
+        .put(&key, note("2"), Condition::Unchanged(first.clone()))
+        .await
+        .unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        store
+            .put(&key, note("3"), Condition::Unchanged(first))
+            .await,
+        Err(KvError::Conflict)
+    );
+    let item = store.get(&key).await.unwrap().unwrap();
+    assert_eq!(item.attributes, note("2"));
+}
+
+async fn replacing_an_item_drops_its_old_attributes(store: &dyn KvStore) {
+    let key = Key::new("replace-all", "a");
+    let version = store
+        .put(&key, attributes([("rank", 1.into())]), Condition::Absent)
+        .await
+        .unwrap();
+    store
+        .put(&key, note("only this"), Condition::Unchanged(version))
+        .await
+        .unwrap();
+    let item = store.get(&key).await.unwrap().unwrap();
+    assert_eq!(item.attributes, note("only this"));
+}
+
+async fn deletes_only_when_unchanged(store: &dyn KvStore) {
+    let key = Key::new("delete", "a");
+    let first = store.put(&key, note("1"), Condition::Absent).await.unwrap();
+    let second = store
+        .put(&key, note("2"), Condition::Unchanged(first.clone()))
+        .await
+        .unwrap();
+    assert_eq!(store.delete(&key, &first).await, Err(KvError::Conflict));
+    assert_eq!(store.delete(&key, &second).await, Ok(()));
+    assert_eq!(store.get(&key).await, Ok(None));
+    assert_eq!(store.delete(&key, &second).await, Err(KvError::Conflict));
+}
+
+async fn a_version_does_not_match_a_recreated_item(store: &dyn KvStore) {
+    let key = Key::new("recreate", "a");
+    let old = store.put(&key, note("1"), Condition::Absent).await.unwrap();
+    store.delete(&key, &old).await.unwrap();
+    assert_eq!(
+        store
+            .put(&key, note("2"), Condition::Unchanged(old.clone()))
+            .await,
+        Err(KvError::Conflict)
+    );
+    store.put(&key, note("1"), Condition::Absent).await.unwrap();
+    assert_eq!(store.delete(&key, &old).await, Err(KvError::Conflict));
+}
+
+async fn only_one_of_many_concurrent_writers_succeeds(store: &dyn KvStore) {
+    let key = Key::new("race", "a");
+    let version = store.put(&key, note("0"), Condition::Absent).await.unwrap();
+    let write =
+        |text: &'static str| store.put(&key, note(text), Condition::Unchanged(version.clone()));
+    let (a, b, c, d) = tokio::join!(write("a"), write("b"), write("c"), write("d"));
+    let results = [a, b, c, d];
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(
+        results
+            .iter()
+            .all(|result| matches!(result, Ok(_) | Err(KvError::Conflict)))
+    );
+}
+
+async fn pages_through_a_partition_in_byte_order(store: &dyn KvStore) {
+    // "Z" sorts before "a" by bytes, and after it in most languages.
+    let sorted = ["10", "9", "Z", "a", "b"];
+    for sort in ["b", "9", "a", "10", "Z"] {
+        let key = Key::new("pages", sort);
+        store
+            .put(&key, note(sort), Condition::Absent)
+            .await
+            .unwrap();
+    }
+    // A neighbouring partition, which must not leak into the results.
+    store
+        .put(&Key::new("pages2", "a"), note("x"), Condition::Absent)
+        .await
+        .unwrap();
+
+    let mut query = PartitionQuery {
+        partition: "pages".to_owned(),
+        limit: 2,
+        cursor: None,
+    };
+    let mut found = Vec::new();
+    loop {
+        let page = store.query(&query).await.unwrap();
+        assert!(page.items.len() <= 2);
+        found.extend(page.items.into_iter().map(|item| item.key.sort));
+        match page.cursor {
+            Some(cursor) => query.cursor = Some(cursor),
+            None => break,
+        }
+    }
+    assert_eq!(found, sorted);
+}
+
+/// Queries an index until it returns `expected`, since an index may lag.
+async fn wait_for_index(store: &dyn KvStore, query: &IndexQuery, expected: &[Key]) {
+    let deadline = tokio::time::Instant::now() + INDEX_DEADLINE;
+    loop {
+        let found = store.query_index(query).await.unwrap();
+        if found == expected {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the index returned {found:?} instead of {expected:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn index_query(group: &str, up_to: i64, limit: usize) -> IndexQuery {
+    IndexQuery {
+        index: "by-rank".to_owned(),
+        partition: group.into(),
+        up_to: up_to.into(),
+        limit,
+    }
+}
+
+async fn index_returns_matching_items_in_order(store: &dyn KvStore) {
+    let key = |name: &str| Key::new(format!("index-order-{name}"), "a");
+    for (name, group, rank) in [
+        ("ten", "order", 10),
+        ("two", "order", 2),
+        ("three", "order", 3),
+        ("other", "order2", 1),
+    ] {
+        store
+            .put(
+                &key(name),
+                attributes([("group", group.into()), ("rank", rank.into())]),
+                Condition::Absent,
+            )
+            .await
+            .unwrap();
+    }
+    let all = [key("two"), key("three"), key("ten")];
+    wait_for_index(store, &index_query("order", 100, 10), &all).await;
+    wait_for_index(store, &index_query("order", 100, 2), &all[..2]).await;
+    // The bound is inclusive.
+    wait_for_index(store, &index_query("order", 3, 10), &all[..2]).await;
+    wait_for_index(store, &index_query("order", 1, 10), &[]).await;
+}
+
+async fn index_holds_only_items_with_both_attributes(store: &dyn KvStore) {
+    let member = attributes([("group", "sparse".into()), ("rank", 1.into())]);
+    let key = Key::new("sparse", "a");
+    let query = index_query("sparse", 100, 10);
+
+    let version = store
+        .put(&key, member.clone(), Condition::Absent)
+        .await
+        .unwrap();
+    wait_for_index(store, &query, std::slice::from_ref(&key)).await;
+
+    // Removing one of the two attributes takes the item out of the index.
+    let without_rank = attributes([("group", "sparse".into())]);
+    let version = store
+        .put(&key, without_rank, Condition::Unchanged(version))
+        .await
+        .unwrap();
+    wait_for_index(store, &query, &[]).await;
+
+    let version = store
+        .put(&key, member, Condition::Unchanged(version))
+        .await
+        .unwrap();
+    wait_for_index(store, &query, std::slice::from_ref(&key)).await;
+
+    store.delete(&key, &version).await.unwrap();
+    wait_for_index(store, &query, &[]).await;
+}
+
+async fn invalid_requests_are_rejected(store: &dyn KvStore) {
+    fn assert_invalid<T: std::fmt::Debug>(result: Result<T, KvError>) {
+        assert!(matches!(result, Err(KvError::Invalid(_))), "{result:?}");
+    }
+    let key = Key::new("invalid", "a");
+    let bad_key = Key::new("invalid", "a/b");
+    assert_invalid(store.get(&bad_key).await);
+    assert_invalid(store.put(&bad_key, note("x"), Condition::Absent).await);
+    let undeclared = attributes([("color", "red".into())]);
+    assert_invalid(store.put(&key, undeclared, Condition::Absent).await);
+    assert_invalid(store.query_index(&index_query("g", 1, 0)).await);
+    assert_invalid(
+        store
+            .query(&PartitionQuery {
+                partition: "invalid".to_owned(),
+                limit: 0,
+                cursor: None,
+            })
+            .await,
+    );
+    assert_eq!(store.get(&key).await, Ok(None));
+}

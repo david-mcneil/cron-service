@@ -1,0 +1,264 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+
+use crate::{
+    Attributes, Condition, Cursor, IndexQuery, Key, KvError, KvStore, Page, PartitionQuery,
+    StoredItem, TableSchema, Value, Version,
+};
+
+type Now = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+
+/// A store that keeps everything in this process's memory. Its contents are
+/// lost when the process stops, so it is for development and tests.
+///
+/// It enforces the same rules as the other stores, and its indexes can be
+/// made to lag behind writes the way DynamoDB's do.
+pub struct MemoryStore {
+    schema: TableSchema,
+    now: Now,
+    index_lag: Duration,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    items: BTreeMap<Key, (Attributes, Version)>,
+    last_version: u64,
+    /// One entry per index in the schema, by name.
+    indexes: HashMap<String, Index>,
+    /// Index changes that queries cannot see yet, oldest first.
+    pending: VecDeque<IndexChange>,
+    /// Items with an expiry time, soonest first.
+    expiries: BTreeSet<(i64, Key)>,
+}
+
+type IndexPosition = (Value, Value);
+
+#[derive(Default)]
+struct Index {
+    /// For each partition value, its items in sort order.
+    partitions: BTreeMap<Value, BTreeSet<(Value, Key)>>,
+    /// Where each item currently is, to remove it when it moves.
+    positions: HashMap<Key, IndexPosition>,
+}
+
+struct IndexChange {
+    visible_at: SystemTime,
+    index: String,
+    key: Key,
+    /// `None` removes the item from the index.
+    position: Option<IndexPosition>,
+}
+
+impl MemoryStore {
+    pub fn new(schema: TableSchema) -> Self {
+        Self {
+            schema,
+            now: Arc::new(SystemTime::now),
+            index_lag: Duration::ZERO,
+            state: Mutex::default(),
+        }
+    }
+
+    /// Replaces the system clock, so tests can control index lag and expiry.
+    pub fn with_clock(mut self, now: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
+        self.now = Arc::new(now);
+        self
+    }
+
+    /// Hides each write from index queries until `lag` has passed.
+    pub fn with_index_lag(mut self, lag: Duration) -> Self {
+        self.index_lag = lag;
+        self
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // Every method validates before it modifies, so a panic elsewhere
+        // cannot leave the state half changed.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queues the index changes for a write that left `attributes` at `key`.
+    fn update_indexes(&self, state: &mut State, key: &Key, attributes: Option<&Attributes>) {
+        let visible_at = (self.now)() + self.index_lag;
+        for index in &self.schema.indexes {
+            let position = attributes.and_then(|attributes| {
+                let partition = attributes.get(&index.partition_attribute)?;
+                let sort = attributes.get(&index.sort_attribute)?;
+                Some((partition.clone(), sort.clone()))
+            });
+            state.pending.push_back(IndexChange {
+                visible_at,
+                index: index.name.clone(),
+                key: key.clone(),
+                position,
+            });
+        }
+        state.apply_visible_index_changes((self.now)());
+    }
+
+    fn expiry(&self, attributes: &Attributes) -> Option<i64> {
+        let name = self.schema.expiry_attribute.as_ref()?;
+        attributes.get(name)?.as_integer()
+    }
+
+    fn remove(&self, state: &mut State, key: &Key) {
+        if let Some((attributes, _)) = state.items.remove(key) {
+            if let Some(expiry) = self.expiry(&attributes) {
+                state.expiries.remove(&(expiry, key.clone()));
+            }
+            self.update_indexes(state, key, None);
+        }
+    }
+
+    /// Deletes a few expired items. Doing this on every write bounds the
+    /// memory used without a background task: each write adds at most one
+    /// item and removes up to two.
+    fn purge_expired(&self, state: &mut State) {
+        let now = (self.now)()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs() as i64);
+        for _ in 0..2 {
+            match state.expiries.first() {
+                Some((expiry, key)) if *expiry <= now => {
+                    let key = key.clone();
+                    self.remove(state, &key);
+                }
+                _ => break,
+            }
+        }
+    }
+}
+
+impl State {
+    fn check(&self, key: &Key, condition: &Condition) -> Result<(), KvError> {
+        let current = self.items.get(key).map(|(_, version)| version);
+        let holds = match condition {
+            Condition::Absent => current.is_none(),
+            Condition::Unchanged(version) => current == Some(version),
+        };
+        if holds {
+            Ok(())
+        } else {
+            Err(KvError::Conflict)
+        }
+    }
+
+    fn apply_visible_index_changes(&mut self, now: SystemTime) {
+        while let Some(change) = self.pending.pop_front_if(|change| change.visible_at <= now) {
+            let index = self.indexes.entry(change.index).or_default();
+            if let Some((partition, sort)) = index.positions.remove(&change.key)
+                && let Some(entries) = index.partitions.get_mut(&partition)
+            {
+                entries.remove(&(sort, change.key.clone()));
+                if entries.is_empty() {
+                    index.partitions.remove(&partition);
+                }
+            }
+            if let Some((partition, sort)) = change.position {
+                index
+                    .positions
+                    .insert(change.key.clone(), (partition.clone(), sort.clone()));
+                index
+                    .partitions
+                    .entry(partition)
+                    .or_default()
+                    .insert((sort, change.key));
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl KvStore for MemoryStore {
+    async fn get(&self, key: &Key) -> Result<Option<StoredItem>, KvError> {
+        self.schema.check_key(key)?;
+        let state = self.lock();
+        Ok(state.items.get(key).map(|entry| stored_item(key, entry)))
+    }
+
+    async fn query(&self, query: &PartitionQuery) -> Result<Page, KvError> {
+        query.check()?;
+        let state = self.lock();
+        let after = query.cursor.as_ref().map_or("", Cursor::as_str);
+        let mut items: Vec<_> = state
+            .items
+            .range(Key::new(&query.partition, after)..)
+            .take_while(|(key, _)| key.partition == query.partition)
+            .filter(|(key, _)| key.sort.as_str() > after)
+            .take(query.limit + 1)
+            .map(|(key, entry)| stored_item(key, entry))
+            .collect();
+        let has_more = items.len() > query.limit;
+        items.truncate(query.limit);
+        let cursor = items
+            .last()
+            .filter(|_| has_more)
+            .map(|last| Cursor::new(&last.key.sort));
+        Ok(Page { items, cursor })
+    }
+
+    async fn query_index(&self, query: &IndexQuery) -> Result<Vec<Key>, KvError> {
+        self.schema.check_index_query(query)?;
+        let mut state = self.lock();
+        state.apply_visible_index_changes((self.now)());
+        let Some(index) = state.indexes.get(&query.index) else {
+            return Ok(Vec::new());
+        };
+        Ok(index
+            .partitions
+            .get(&query.partition)
+            .into_iter()
+            .flatten()
+            .take_while(|(sort, _)| *sort <= query.up_to)
+            .take(query.limit)
+            .map(|(_, key)| key.clone())
+            .collect())
+    }
+
+    async fn put(
+        &self,
+        key: &Key,
+        attributes: Attributes,
+        condition: Condition,
+    ) -> Result<Version, KvError> {
+        self.schema.check_put(key, &attributes)?;
+        let mut state = self.lock();
+        state.check(key, &condition)?;
+
+        self.remove(&mut state, key);
+        self.update_indexes(&mut state, key, Some(&attributes));
+        if let Some(expiry) = self.expiry(&attributes) {
+            state.expiries.insert((expiry, key.clone()));
+        }
+        // Versions are never reused, even after a delete, so a version read
+        // before an item was deleted cannot match its replacement.
+        state.last_version += 1;
+        let version = Version::new(state.last_version.to_string());
+        state
+            .items
+            .insert(key.clone(), (attributes, version.clone()));
+
+        self.purge_expired(&mut state);
+        Ok(version)
+    }
+
+    async fn delete(&self, key: &Key, version: &Version) -> Result<(), KvError> {
+        self.schema.check_key(key)?;
+        let mut state = self.lock();
+        state.check(key, &Condition::Unchanged(version.clone()))?;
+        self.remove(&mut state, key);
+        Ok(())
+    }
+}
+
+fn stored_item(key: &Key, (attributes, version): &(Attributes, Version)) -> StoredItem {
+    StoredItem {
+        key: key.clone(),
+        attributes: attributes.clone(),
+        version: version.clone(),
+    }
+}

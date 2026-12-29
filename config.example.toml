@@ -1,0 +1,44 @@
+# Settings for `cron-service serve --config <file>`.
+#
+# Everything under [api], [delivery] and [dispatcher] is optional, and is shown
+# with its default. Each server applies these limits by itself, so the totals
+# for a fleet are the limit times the largest number of servers it can have.
+
+listen = "0.0.0.0:8080"
+
+# One entry per key. To make one:
+#   key=$(openssl rand -hex 32); echo "$key"; printf %s "$key" | sha256sum
+[[api_keys]]
+tenant = "acme"
+sha256 = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b" # "secret"
+
+# `kind = "memory"` needs nothing else, and loses everything on exit.
+[store]
+kind = "dynamodb" # Needs a build with --features dynamodb.
+table = "cron-service"
+create_table = false # Creates the table and its index if they are missing.
+call_timeout_ms = 2000
+# endpoint = "http://127.0.0.1:8000" # DynamoDB Local.
+
+[api]
+request_timeout_ms = 5000
+max_concurrent_requests = 500 # Requests beyond this get status 503.
+requests_per_second = 50.0 # For each tenant.
+burst = 100
+
+[delivery]
+timeout_ms = 10000
+allow_any_address = false # For development: allows http:// and private addresses.
+retention_days = 7 # How long a finished schedule can be read.
+
+[dispatcher]
+poll_interval_ms = 1000
+poll_limit = 100 # Schedules read per shard and poll.
+max_in_flight = 200
+max_in_flight_per_tenant = 50
+claim_ms = 30000 # Must outlast a delivery and two store calls.
+# There are 16 shards. With several workers, choose a number that still covers
+# all of them after losing one worker (or zone). Three workers: 16 / 2 = 8.
+max_shards = 16
+lease_ms = 15000 # The longest time a shard goes unpolled after a crash, plus a third.
+drain_timeout_ms = 15000

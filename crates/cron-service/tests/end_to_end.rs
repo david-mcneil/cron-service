@@ -1,0 +1,234 @@
+//! Drives a complete development server over HTTP, the way a caller would.
+
+#![allow(clippy::unwrap_used)]
+
+use std::time::{Duration, Instant, SystemTime};
+
+use chrono::{DateTime, Utc};
+use cron_service::{Server, dev};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
+use serde_json::{Value, json};
+
+struct TestServer {
+    server: Server,
+    url: String,
+    client: Client,
+}
+
+impl TestServer {
+    async fn start() -> Self {
+        let server = dev::start(0).await.unwrap();
+        Self {
+            url: format!("http://{}", server.address()),
+            client: Client::builder().no_proxy().build().unwrap(),
+            server,
+        }
+    }
+
+    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.client
+            .request(method, format!("{}{path}", self.url))
+            .bearer_auth(dev::API_KEY)
+    }
+
+    async fn create(&self, name: &str, body: &Value) -> Response {
+        self.request(Method::POST, &format!("/schedules/{name}"))
+            .json(body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn get(&self, name: &str) -> Value {
+        let path = format!("/schedules/{name}");
+        let response = self.request(Method::GET, &path).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.json().await.unwrap()
+    }
+
+    /// A request for delivery to the inbox after some seconds.
+    fn body(&self, delay_seconds: u64, inbox_path: &str) -> Value {
+        json!({
+            "ScheduleExpression": in_seconds(delay_seconds),
+            "FlexibleTimeWindow": { "Mode": "OFF" },
+            "Target": {
+                "Url": format!("{}/dev/inbox/{inbox_path}", self.url),
+                "Input": "{\"order\":42}"
+            },
+            "ClientToken": "token"
+        })
+    }
+
+    async fn inbox(&self) -> Vec<Value> {
+        let response = self
+            .request(Method::GET, "/dev/inbox")
+            .send()
+            .await
+            .unwrap();
+        response.json().await.unwrap()
+    }
+
+    async fn wait_for_state(&self, name: &str, state: &str) -> Value {
+        let started = Instant::now();
+        loop {
+            let schedule = self.get(name).await;
+            if schedule["State"] == state {
+                return schedule;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "still not {state}: {schedule}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+fn in_seconds(seconds: u64) -> String {
+    let time: DateTime<Utc> = (SystemTime::now() + Duration::from_secs(seconds)).into();
+    time.format("at(%Y-%m-%dT%H:%M:%S)").to_string()
+}
+
+#[tokio::test]
+async fn an_event_is_delivered_once_at_its_time() {
+    let server = TestServer::start().await;
+    let created = server.create("order-42", &server.body(3, "orders")).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: Value = created.json().await.unwrap();
+    assert_eq!(created["State"], "SCHEDULED");
+    assert_eq!(server.inbox().await, Vec::<Value>::new());
+
+    let delivered = server.wait_for_state("order-42", "DELIVERED").await;
+    assert_eq!(delivered["Attempts"], 1);
+    assert!(delivered["FinishTime"].as_str() >= created["FireTime"].as_str());
+
+    // Long enough for a second delivery to show up, if there were one.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let inbox = server.inbox().await;
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0]["Path"], "orders");
+    assert_eq!(inbox[0]["ScheduleName"], "order-42");
+    assert_eq!(inbox[0]["EventId"], created["EventId"]);
+    assert_eq!(inbox[0]["Body"], "{\"order\":42}");
+    server.server.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_delivery_is_retried_with_the_same_event_id() {
+    let server = TestServer::start().await;
+    let body = server.body(0, "orders?status=503&times=1");
+    assert!(server.create("a", &body).await.status().is_success());
+
+    let delivered = server.wait_for_state("a", "DELIVERED").await;
+    assert_eq!(delivered["Attempts"], 2);
+    let inbox = server.inbox().await;
+    assert_eq!(inbox.len(), 2);
+    assert_eq!([&inbox[0]["Status"], &inbox[1]["Status"]], [503, 200]);
+    assert_eq!(inbox[0]["EventId"], inbox[1]["EventId"]);
+}
+
+#[tokio::test]
+async fn a_refused_event_fails_without_a_retry() {
+    let server = TestServer::start().await;
+    let body = server.body(0, "orders?status=400");
+    assert!(server.create("a", &body).await.status().is_success());
+
+    let failed = server.wait_for_state("a", "FAILED").await;
+    assert_eq!(failed["Attempts"], 1);
+    assert_eq!(failed["LastError"], "the target answered with status 400");
+}
+
+#[tokio::test]
+async fn a_cancelled_event_is_not_delivered() {
+    let server = TestServer::start().await;
+    let body = server.body(3, "orders");
+    assert!(server.create("a", &body).await.status().is_success());
+    for _ in 0..2 {
+        let request = server.request(Method::DELETE, "/schedules/a");
+        let cancelled: Value = request.send().await.unwrap().json().await.unwrap();
+        assert_eq!(cancelled["State"], "CANCELLED");
+    }
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert_eq!(server.inbox().await, Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn a_repeated_create_call_is_recognised() {
+    let server = TestServer::start().await;
+    let mut body = server.body(600, "orders");
+    let first: Value = server.create("a", &body).await.json().await.unwrap();
+    let second: Value = server.create("a", &body).await.json().await.unwrap();
+    assert_eq!(first, second);
+
+    body["Target"]["Input"] = json!("something else");
+    let changed = server.create("a", &body).await;
+    assert_eq!(changed.status(), StatusCode::CONFLICT);
+    let error: Value = changed.json().await.unwrap();
+    assert_eq!(error["Code"], "ConflictException");
+}
+
+#[tokio::test]
+async fn bad_requests_get_a_clear_answer() {
+    let server = TestServer::start().await;
+    let status = async |request: RequestBuilder| request.send().await.unwrap().status();
+    let valid = server.body(600, "orders");
+
+    let mut cron = valid.clone();
+    cron["ScheduleExpression"] = json!("cron(0 12 * * ? *)");
+    let response = server.create("a", &cron).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error: Value = response.json().await.unwrap();
+    assert_eq!(error["Code"], "ValidationException");
+    assert!(error["Message"].as_str().unwrap().contains("at("));
+
+    let bad_name = server.create("a%23b", &valid).await;
+    assert_eq!(bad_name.status(), StatusCode::BAD_REQUEST);
+
+    let huge = server
+        .request(Method::POST, "/schedules/a")
+        .body("x".repeat(300 * 1024));
+    assert_eq!(status(huge).await, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let missing = server.request(Method::GET, "/schedules/missing");
+    assert_eq!(status(missing).await, StatusCode::NOT_FOUND);
+    let no_route = server.request(Method::GET, "/nothing");
+    assert_eq!(status(no_route).await, StatusCode::NOT_FOUND);
+    let no_method = server.request(Method::PATCH, "/schedules/a");
+    assert_eq!(status(no_method).await, StatusCode::METHOD_NOT_ALLOWED);
+
+    let url = format!("{}/schedules/a", server.url);
+    assert_eq!(
+        status(server.client.get(&url)).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        status(server.client.get(&url).bearer_auth("wrong")).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn health_and_metrics_need_no_key() {
+    let server = TestServer::start().await;
+    let get = async |path: &str| {
+        let url = format!("{}{path}", server.url);
+        server.client.get(url).send().await.unwrap()
+    };
+    assert_eq!(get("/health").await.status(), StatusCode::OK);
+    server.create("a", &server.body(0, "orders")).await;
+    server.wait_for_state("a", "DELIVERED").await;
+    let metrics = get("/metrics").await.text().await.unwrap();
+    assert!(metrics.contains(r#"cron_attempts_total{outcome="delivered"} 1"#));
+    assert!(metrics.contains("cron_shards_held 16"));
+}
+
+#[tokio::test]
+async fn a_server_can_be_stopped_with_deliveries_pending() {
+    let server = TestServer::start().await;
+    server.create("a", &server.body(600, "orders")).await;
+    let started = Instant::now();
+    server.server.stop().await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let url = format!("{}/health", server.url);
+    assert!(Client::new().get(url).send().await.is_err());
+}
