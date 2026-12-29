@@ -16,6 +16,9 @@
 //! read on through the index, past schedules that have to wait, so what waits
 //! hides nothing and never has to be written to.
 //!
+//! Polls also find what is due soon. The server then starts it at the right
+//! moment, and not when the next poll happens to come.
+//!
 //! An event can be delivered more than once, for example if a server stops
 //! after the target answered and before the outcome was stored.
 
@@ -52,6 +55,10 @@ use worker::Worker;
 /// than the last one returned.
 const CATCH_UP_FACTOR: u32 = 10;
 
+/// How far ahead polls look, in poll intervals. One interval is not enough,
+/// because polls vary in timing and take a while, and an index can lag.
+const LOOK_AHEAD: u32 = 2;
+
 /// Every limit is fixed by configuration. None of them adapts to what the
 /// dispatcher observes, so its worst-case load on the store is known.
 #[derive(Debug, Clone)]
@@ -84,7 +91,8 @@ pub struct Dependencies {
 }
 
 /// How far the polls of one shard have got. They go through it page by page,
-/// and start again at the front once they have reached the end of what is due.
+/// and start again at the front once they have reached the end of what they
+/// look for.
 #[derive(Default)]
 struct Position {
     /// Where the next poll starts, or `None` for the front.
@@ -181,10 +189,11 @@ impl Dispatcher {
         self.positions.retain(|shard, _| shards.contains(shard));
         self.backlog.prepare_for_poll();
         let now = self.clock.now();
+        let look_ahead = now.plus(self.settings.poll_interval * LOOK_AHEAD);
         let queries = shards.iter().map(|shard| {
             let cursor = self.positions.get(shard).and_then(|p| p.next.clone());
             self.schedules
-                .find_due(*shard, now, self.settings.poll_limit, cursor)
+                .find_due(*shard, look_ahead, self.settings.poll_limit, cursor)
         });
         let results = join_all(queries).await;
 
@@ -214,7 +223,8 @@ impl Dispatcher {
         failed
     }
 
-    /// Starts tasks as room becomes free, until it is time to poll again.
+    /// Starts tasks as schedules come due and room becomes free, until it is
+    /// time to poll again.
     ///
     /// The next poll comes sooner if there is more to find. Whether the work on
     /// what was found succeeds makes no difference, so failures never lead to
@@ -232,7 +242,12 @@ impl Dispatcher {
         // This is the only place that starts work, so nothing starts once the
         // server has been told to stop.
         while !stop.is_cancelled() {
-            self.start_tasks(tasks);
+            let now = self.clock.now();
+            self.start_tasks(now, tasks);
+            let next_due = self
+                .backlog
+                .next_due(now)
+                .map_or(usual, |due_at| Instant::now() + due_at.since(now));
             let more_to_find = is_between_pages || self.backlog.has_run_dry();
             let next_poll = if more_to_find && !poll_failed {
                 sooner
@@ -243,14 +258,15 @@ impl Dispatcher {
                 biased;
                 () = stop.cancelled() => {}
                 () = tokio::time::sleep_until(next_poll) => return,
+                () = tokio::time::sleep_until(next_due) => {}
                 Some(result) = tasks.join_next() => log_panic(result),
             }
         }
     }
 
-    fn start_tasks(&mut self, tasks: &mut JoinSet<()>) {
+    fn start_tasks(&mut self, now: Timestamp, tasks: &mut JoinSet<()>) {
         while let Ok(slot) = self.delivery_slots.clone().try_acquire_owned()
-            && let Some(started) = self.backlog.next_to_deliver()
+            && let Some(started) = self.backlog.next_to_deliver(now)
         {
             let worker = self.worker.clone();
             tasks.spawn(async move {

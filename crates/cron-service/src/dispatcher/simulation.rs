@@ -649,6 +649,29 @@ fn progress(world: &World, tenant: &str, from: Timestamp) -> (Duration, usize) {
     (last.since(from), of_tenant.count())
 }
 
+/// An event that a poll has found in advance starts when it is due, and not
+/// when the next poll comes.
+#[tokio::test(start_paused = true)]
+async fn events_start_on_time() {
+    let world = World::with_target(1, true, Duration::from_millis(100));
+    for time in 1000..1060 {
+        create_many(&world, &format!("tenant-{time}"), 1, time).await;
+    }
+    let _server = world.start_server(large_server());
+    sleep_until(&world, seconds(1070)).await;
+    let attempts = world.target.attempts.lock().unwrap();
+    assert_eq!(attempts.len(), 60);
+    for attempt in attempts.iter() {
+        let due_at = seconds(attempt.tenant.as_str()["tenant-".len()..].parse().unwrap());
+        let delay = attempt.started.since(due_at);
+        // Two store calls, to read the schedule and to claim it.
+        assert!(
+            attempt.started >= due_at && delay < Duration::from_millis(200),
+            "{attempt:?}"
+        );
+    }
+}
+
 /// Tenants with random backlogs and targets of random speed share a server.
 /// Each has to get through its backlog about as fast as its own limit allows,
 /// whatever the others do, and no event may be written to while it waits.

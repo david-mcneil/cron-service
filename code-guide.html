@@ -300,7 +300,10 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
     When it is time, which is every few seconds, renew this server’s shard leases, and take shards that are free or that a server with more than its share holds.
     A shard is one of 16 parts of the due index, and a lease is a claim on it that runs out unless renewed.<span class="where"><a href="crates/cron-service/src/dispatcher/shards.rs"><code>dispatcher/shards.rs · refresh_if_due</code></a></span>
   </li>
-  <li>Query each leased shard once for schedules that are due, starting where the last query ended.<span class="where"><a href="crates/cron-service/src/dispatcher/mod.rs"><code>dispatcher/mod.rs · Dispatcher::poll</code></a></span></li>
+  <li>
+    Query each leased shard once for schedules that are due now or within two poll intervals, starting where the last query ended.
+    One that is not due yet waits in memory and starts at its time.<span class="where"><a href="crates/cron-service/src/dispatcher/mod.rs"><code>dispatcher/mod.rs · Dispatcher::poll</code></a></span>
+  </li>
   <li>
     Keep what was found in memory, and start a task for the next schedule whenever a slot is free.
     Tenants take turns, and each has a limit.

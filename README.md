@@ -59,7 +59,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 ```
 
 - Times are in UTC. `rate(...)`, `cron(...)` and unknown fields are errors.
-- With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, it fires at the given time, plus up to about a second for polling.
+- With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, it fires at the given time. An event created, or due for a retry, less than about two seconds ahead can start up to about a second late, because a poll has to find it first.
 - An event that fires late because its create call arrived late still gets its full `MaximumEventAgeInSeconds`.
 - With `MaximumRetryAttempts` set to 0, an event is attempted at most once. If a server crashes just before it sends the event, the event fails without having been sent.
 - Repeating a create call with the same `ClientToken` returns the existing schedule. After a timeout or status 503, repeat the call.

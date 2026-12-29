@@ -191,13 +191,13 @@ impl ScheduleRepository {
         })
     }
 
-    /// Lists schedules in a shard that are probably due, longest due first,
-    /// starting after the page that `cursor` came from. The index can be out
+    /// Lists schedules in a shard that are probably due at `by`, longest due
+    /// first, starting after the page that `cursor` came from. The index can be out
     /// of date, so each one has to be loaded and checked.
     pub async fn find_due(
         &self,
         shard: u32,
-        now: Timestamp,
+        by: Timestamp,
         limit: usize,
         cursor: Option<Cursor>,
     ) -> Result<DuePage, RepositoryError> {
@@ -206,7 +206,7 @@ impl ScheduleRepository {
             .query_index(&IndexQuery {
                 index: DUE_INDEX.to_owned(),
                 partition: i64::from(shard).into(),
-                up_to: now.as_millis().into(),
+                up_to: by.as_millis().into(),
                 limit,
                 cursor,
             })

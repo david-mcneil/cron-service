@@ -347,10 +347,12 @@ ol.steps .where{display:block;font-size:.92rem}
         </td>
       </tr>
       <tr>
-        <td>Due events found</td>
+        <td>Events found</td>
         <td>
           At most 500 per shard and poll.
           The next poll continues where the last one ended, and comes ten times sooner while there is more to find.
+          Polls also find events that come due within the next two poll intervals, so that each can start at its time.
+          An event that is created later than that can start up to about a second late.
         </td>
         <td><code>poll_limit</code>, <code>poll_interval_ms</code></td>
       </tr>

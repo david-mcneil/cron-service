@@ -6,10 +6,10 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::tenant_slots::{TenantSlot, TenantSlots};
-use crate::domain::Name;
+use crate::domain::{Name, Timestamp};
 use crate::repository::DueSchedule;
 
-/// How many due schedules are kept for a tenant, for each delivery that it may
+/// How many schedules are kept for a tenant, for each delivery that it may
 /// have in flight. This many can start one after the other before a poll has
 /// to find more.
 const WAITING_PER_SLOT: usize = 10;
@@ -21,7 +21,8 @@ const SETTLED_PAUSE: Duration = Duration::from_secs(10);
 /// Bounds the memory used for entries to be left alone.
 const MAX_REMEMBERED: usize = 50_000;
 
-/// The due schedules that polls have found and that have not started yet.
+/// The schedules that polls have found and that have not started yet. They are
+/// due, or will be soon.
 ///
 /// Keeping them means that the next one can start as soon as another finishes,
 /// without asking the store again. The contents may be out of date and can be
@@ -34,7 +35,7 @@ pub struct Backlog {
     /// The schedules that have been due for longest, up to a fixed number for
     /// each tenant. No tenant has an empty set.
     waiting: BTreeMap<Name, BTreeSet<DueSchedule>>,
-    /// Tenants with more due schedules than could be kept.
+    /// Tenants with more schedules than could be kept.
     cut_short: BTreeSet<Name>,
     /// The turn goes to the next name after this one. Unlike a position in a
     /// list, that stays right whatever polls add in the meantime.
@@ -97,8 +98,20 @@ impl Backlog {
         self.not_now.forget_old(Instant::now());
     }
 
-    /// The next schedule to deliver. Tenants below their limit take turns.
-    pub fn next_to_deliver(&mut self) -> Option<Started> {
+    /// When the next schedule comes due that is not due at `now`.
+    pub fn next_due(&self, now: Timestamp) -> Option<Timestamp> {
+        // A tenant whose first one is already due waits for a slot, and what
+        // it has behind that one does not matter yet.
+        self.waiting
+            .values()
+            .filter_map(|schedules| Some(schedules.first()?.due_at))
+            .filter(|due_at| *due_at > now)
+            .min()
+    }
+
+    /// The next schedule to deliver at `now`. Tenants below their limit take
+    /// turns.
+    pub fn next_to_deliver(&mut self, now: Timestamp) -> Option<Started> {
         let after = self
             .last_served
             .as_ref()
@@ -108,6 +121,7 @@ impl Backlog {
         // is simpler. The ones after it have just been found to be full.
         let (tenant, slot) = later
             .chain(&self.waiting)
+            .filter(|(_, schedules)| schedules.first().is_some_and(|due| due.due_at <= now))
             .find_map(|(tenant, _)| Some((tenant.clone(), self.tenants.try_take(tenant)?)))?;
 
         let schedules = self.waiting.get_mut(&tenant)?;
@@ -181,6 +195,9 @@ mod tests {
     use super::*;
     use crate::test_support::{name, seconds};
 
+    /// When everything in these tests is due, unless they say otherwise.
+    const LATER: Timestamp = Timestamp::from_millis(i64::MAX);
+
     fn due(tenant: &str, id: u32) -> DueSchedule {
         DueSchedule {
             due_at: seconds(id.into()),
@@ -194,7 +211,7 @@ mod tests {
     }
 
     fn start_all(backlog: &mut Backlog) -> Vec<Started> {
-        std::iter::from_fn(|| backlog.next_to_deliver()).collect()
+        std::iter::from_fn(|| backlog.next_to_deliver(LATER)).collect()
     }
 
     fn started(started: &[Started]) -> Vec<DueSchedule> {
@@ -209,6 +226,24 @@ mod tests {
             started(&start_all(&mut backlog)),
             all(&[("a", 1), ("b", 4), ("a", 2), ("a", 3)])
         );
+    }
+
+    #[test]
+    fn nothing_starts_before_it_is_due() {
+        let mut backlog = Backlog::new(1);
+        backlog.add(all(&[("a", 1), ("a", 2), ("b", 3), ("c", 4)]));
+        assert!(backlog.next_to_deliver(seconds(0)).is_none());
+        assert_eq!(backlog.next_due(seconds(0)), Some(seconds(1)));
+
+        let first = backlog.next_to_deliver(seconds(1)).unwrap();
+        assert_eq!(first.due, due("a", 1));
+        // The second of "a" is due, but has to wait for the first to end. No
+        // passing of time changes that, so the next one to look at is "b".
+        assert!(backlog.next_to_deliver(seconds(2)).is_none());
+        assert_eq!(backlog.next_due(seconds(2)), Some(seconds(3)));
+        drop(first);
+        let second = backlog.next_to_deliver(seconds(2)).unwrap();
+        assert_eq!(second.due, due("a", 2));
     }
 
     #[test]
@@ -242,7 +277,7 @@ mod tests {
         let mut backlog = Backlog::new(10);
         let first = due("a", 1);
         backlog.add([first.clone()]);
-        backlog.next_to_deliver().unwrap().settled();
+        backlog.next_to_deliver(LATER).unwrap().settled();
         backlog.add([first.clone()]);
         assert!(start_all(&mut backlog).is_empty());
 
@@ -265,7 +300,7 @@ mod tests {
         assert_eq!(backlog.waiting[&name("a")].len(), WAITING_PER_SLOT);
         for id in 0..WAITING_PER_SLOT as u32 {
             assert!(!backlog.has_run_dry());
-            assert_eq!(backlog.next_to_deliver().unwrap().due, due("a", id));
+            assert_eq!(backlog.next_to_deliver(LATER).unwrap().due, due("a", id));
         }
         assert!(backlog.has_run_dry());
         // If the poll finds nothing more, there is no reason for another.
@@ -308,7 +343,7 @@ mod tests {
                             backlog.waiting.contains_key(&tenant) && count < LIMIT
                         })
                         .collect();
-                    let Some(next) = backlog.next_to_deliver() else {
+                    let Some(next) = backlog.next_to_deliver(LATER) else {
                         prop_assert!(may_start.is_empty(), "idle: {may_start:?}");
                         break;
                     };
