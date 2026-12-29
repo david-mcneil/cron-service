@@ -4,7 +4,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{CONTENT_TYPE, HeaderName};
-use reqwest::{Client, StatusCode, redirect, retry};
+use reqwest::{Client, Response, StatusCode, redirect, retry};
 use serde::de::IgnoredAny;
 
 use super::{Deliver, DeliveryError, TargetPolicy};
@@ -13,6 +13,11 @@ use crate::domain::Schedule;
 pub const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
 pub const SCHEDULE_NAME: HeaderName = HeaderName::from_static("x-schedule-name");
 pub const SCHEDULE_ATTEMPT: HeaderName = HeaderName::from_static("x-schedule-attempt");
+
+/// A connection can be used again only once the answer's body has been read.
+/// A target that sends more than this, or takes longer, costs a new connection.
+const MAX_IGNORED_BODY: usize = 64 * 1024;
+const MAX_IGNORED_BODY_TIME: Duration = Duration::from_secs(1);
 
 /// Idle connections kept per target host.
 const MAX_IDLE_CONNECTIONS: usize = 4;
@@ -63,9 +68,23 @@ impl Deliver for HttpTarget {
             .send()
             .await
             .map_err(|error| describe(&error))?;
-        // The body is not read: only the status matters, and a target could
-        // send a body without end.
-        classify(response.status())
+        let status = response.status();
+        // Only the status matters, so the outcome does not wait for the body.
+        tokio::spawn(tokio::time::timeout(
+            MAX_IGNORED_BODY_TIME,
+            discard_body(response),
+        ));
+        classify(status)
+    }
+}
+
+async fn discard_body(mut response: Response) {
+    let mut left = MAX_IGNORED_BODY;
+    while let Ok(Some(chunk)) = response.chunk().await {
+        match left.checked_sub(chunk.len()) {
+            Some(rest) => left = rest,
+            None => return,
+        }
     }
 }
 
@@ -181,6 +200,31 @@ mod tests {
         assert_eq!(headers["idempotency-key"], "event-a");
         assert_eq!(headers["x-schedule-name"], "a");
         assert_eq!(headers["x-schedule-attempt"], "2");
+    }
+
+    #[tokio::test]
+    async fn a_connection_is_reused_after_an_answer_with_a_body() {
+        use axum::extract::ConnectInfo;
+        use std::net::SocketAddr;
+
+        let (sender, mut received) = mpsc::channel(2);
+        let router = Router::new().route(
+            "/",
+            post(async move |ConnectInfo(from): ConnectInfo<SocketAddr>| {
+                sender.send(from).await.unwrap();
+                "x".repeat(10_000)
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let service = router.into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, service).await });
+
+        let target = local_target();
+        target.deliver(&schedule_to(&url)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        target.deliver(&schedule_to(&url)).await.unwrap();
+        assert_eq!(received.recv().await, received.recv().await);
     }
 
     #[tokio::test]

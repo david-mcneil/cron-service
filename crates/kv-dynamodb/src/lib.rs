@@ -14,11 +14,11 @@ use aws_config::BehaviorVersion;
 use aws_config::retry::RetryConfig;
 use aws_config::timeout::TimeoutConfig;
 use aws_sdk_dynamodb::Client;
-use aws_sdk_dynamodb::error::{ProvideErrorMetadata, SdkError};
+use aws_sdk_dynamodb::error::{DisplayErrorContext, ProvideErrorMetadata, SdkError};
 use aws_sdk_dynamodb::types::AttributeValue;
 use kv::{
-    Attributes, Condition, Cursor, IndexQuery, Key, KvError, KvStore, Page, PartitionQuery,
-    StoredItem, TableSchema, Version,
+    Attributes, Condition, Cursor, IndexEntry, IndexQuery, Key, KvError, KvStore, Page,
+    PartitionQuery, StoredItem, TableSchema, Version,
 };
 use uuid::Uuid;
 
@@ -113,7 +113,7 @@ impl KvStore for DynamoDbStore {
         Ok(Page { items, cursor })
     }
 
-    async fn query_index(&self, query: &IndexQuery) -> Result<Vec<Key>, KvError> {
+    async fn query_index(&self, query: &IndexQuery) -> Result<Vec<IndexEntry>, KvError> {
         let index = self.schema.check_index_query(query)?;
         let output = self
             .client
@@ -133,7 +133,7 @@ impl KvStore for DynamoDbStore {
             .items
             .unwrap_or_default()
             .into_iter()
-            .map(|mut item| convert::take_key(&mut item))
+            .map(|item| convert::take_entry(item, &index.sort_attribute))
             .collect()
     }
 
@@ -200,8 +200,9 @@ where
     let description = match (code, message) {
         (Some(code), Some(message)) => format!("{code}: {message}"),
         (Some(code), None) => code.to_owned(),
-        // Not an answer from DynamoDB, for example a timeout.
-        _ => error.to_string(),
+        // Not an answer from DynamoDB, for example a timeout. The error's own
+        // text leaves out the cause.
+        _ => DisplayErrorContext(&error).to_string(),
     };
     match code {
         Some("ConditionalCheckFailedException") => KvError::Conflict,

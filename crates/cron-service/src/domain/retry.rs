@@ -10,6 +10,7 @@ const LONGEST_POSTPONEMENT: Duration = Duration::from_secs(5 * 60);
 
 /// When to give up on an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetryPolicy {
     /// How many attempts may follow the first one.
     pub max_retries: u32,

@@ -313,7 +313,12 @@ mod tests {
         fixture.create(1000, None).await.unwrap();
         fixture.clock.set(seconds(1100));
         let until = seconds(1200);
-        fixture.apply(Event::Claim { until }).await;
+        fixture
+            .apply(Event::Claim {
+                until,
+                claim_id: "claim".into(),
+            })
+            .await;
         assert_eq!(
             fixture.cancel().await,
             Err(ServiceError::CannotCancel(Refusal::DeliveryInProgress))

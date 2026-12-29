@@ -8,10 +8,15 @@ cargo build --quiet
 address_file=$(mktemp)
 RUST_LOG=warn ./target/debug/cron-service dev --port 0 >"$address_file" &
 trap 'kill $!; rm -f "$address_file"' EXIT
-until [ -s "$address_file" ]; do sleep 0.1; done
+for _ in $(seq 100); do
+    [ -s "$address_file" ] && break
+    kill -0 $! 2>/dev/null || { echo "The server stopped." >&2; exit 1; }
+    sleep 0.1
+done
+[ -s "$address_file" ] || { echo "The server did not start in time." >&2; exit 1; }
 url=$(cat "$address_file")
 
-call() { curl --silent --show-error --noproxy '*' -H 'Authorization: Bearer dev' "$@"; echo; }
+call() { curl --fail-with-body --max-time 10 --silent --show-error --noproxy '*' -H 'Authorization: Bearer dev' "$@" && echo; }
 
 # GNU date, then BSD date.
 time=$(date -u -d '+3 seconds' +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -v+3S +%Y-%m-%dT%H:%M:%S)
@@ -30,8 +35,13 @@ call "$url/schedules/hello" -d @- <<JSON
 JSON
 
 echo "--- Wait for its delivery."
-until call "$url/schedules/hello" | grep -q '"State":"DELIVERED"'; do sleep 0.2; done
-call "$url/schedules/hello"
+for _ in $(seq 150); do
+    schedule=$(call "$url/schedules/hello")
+    case $schedule in *'"State":"DELIVERED"'* | *'"State":"FAILED"'*) break ;; esac
+    sleep 0.2
+done
+echo "$schedule"
+case $schedule in *'"State":"DELIVERED"'*) ;; *) echo "It was not delivered." >&2; exit 1 ;; esac
 
 echo "--- What the target received."
 call "$url/dev/inbox"

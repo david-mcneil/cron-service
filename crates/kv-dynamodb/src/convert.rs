@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use aws_sdk_dynamodb::types::AttributeValue;
-use kv::{Attributes, Key, KvError, StoredItem, Value, Version};
+use kv::{Attributes, IndexEntry, Key, KvError, StoredItem, Value, Version};
 
 use crate::{PARTITION, SORT, VERSION, string};
 
@@ -27,16 +27,18 @@ pub fn to_dynamodb(key: &Key, attributes: &Attributes, version: &Version) -> Ite
     item
 }
 
+/// Something other than this adapter may have written to the table. What it
+/// cannot represent is left out, so that one such item does not make every
+/// query that includes it fail. The caller finds the attribute missing.
 pub fn from_dynamodb(mut item: Item) -> Result<StoredItem, KvError> {
     let key = take_key(&mut item)?;
-    let version = Version::new(take_string(&mut item, VERSION)?);
+    // No write uses an empty version, so an item without one can be read but
+    // not replaced.
+    let version = Version::new(take_string(&mut item, VERSION).unwrap_or_default());
     let attributes = item
         .into_iter()
-        .map(|(name, value)| {
-            let value = from_attribute(&name, value)?;
-            Ok((name, value))
-        })
-        .collect::<Result<_, KvError>>()?;
+        .filter_map(|(name, value)| Some((name, from_attribute(value)?)))
+        .collect();
     Ok(StoredItem {
         key,
         attributes,
@@ -51,6 +53,14 @@ pub fn take_key(item: &mut Item) -> Result<Key, KvError> {
     })
 }
 
+pub fn take_entry(mut item: Item, sort_attribute: &str) -> Result<IndexEntry, KvError> {
+    let sort = item.remove(sort_attribute).and_then(from_attribute);
+    Ok(IndexEntry {
+        key: take_key(&mut item)?,
+        sort: sort.ok_or_else(|| unreadable(sort_attribute))?,
+    })
+}
+
 pub fn take_string(item: &mut Item, name: &str) -> Result<String, KvError> {
     match item.remove(name) {
         Some(AttributeValue::S(text)) => Ok(text),
@@ -58,18 +68,14 @@ pub fn take_string(item: &mut Item, name: &str) -> Result<String, KvError> {
     }
 }
 
-fn from_attribute(name: &str, value: AttributeValue) -> Result<Value, KvError> {
+fn from_attribute(value: AttributeValue) -> Option<Value> {
     match value {
-        AttributeValue::S(text) => Ok(Value::String(text)),
-        AttributeValue::N(digits) => digits
-            .parse()
-            .map(Value::Integer)
-            .map_err(|_| unreadable(name)),
-        _ => Err(unreadable(name)),
+        AttributeValue::S(text) => Some(Value::String(text)),
+        AttributeValue::N(digits) => digits.parse().map(Value::Integer).ok(),
+        _ => None,
     }
 }
 
-/// The table holds something this adapter did not write.
 fn unreadable(name: &str) -> KvError {
     KvError::Invalid(format!("the stored attribute {name:?} cannot be read"))
 }
@@ -98,19 +104,28 @@ mod tests {
     }
 
     #[test]
-    fn unexpected_attributes_are_errors() {
-        let base = to_dynamodb(&Key::new("p", "s"), &Attributes::new(), &Version::new("v"));
+    fn what_cannot_be_represented_is_left_out() {
+        let attributes = Attributes::from([("name".to_owned(), "x".into())]);
+        let mut item = to_dynamodb(&Key::new("p", "s"), &attributes, &Version::new("v"));
+        item.insert("fraction".to_owned(), AttributeValue::N("1.5".to_owned()));
+        item.insert("boolean".to_owned(), AttributeValue::Bool(true));
+        item.remove(VERSION);
 
-        let mut fraction = base.clone();
-        fraction.insert("n".to_owned(), AttributeValue::N("1.5".to_owned()));
-        assert!(from_dynamodb(fraction).is_err());
+        let read = from_dynamodb(item).unwrap();
+        assert_eq!(read.attributes, attributes);
+        assert_eq!(read.version, Version::new(""));
+    }
 
-        let mut boolean = base.clone();
-        boolean.insert("b".to_owned(), AttributeValue::Bool(true));
-        assert!(from_dynamodb(boolean).is_err());
-
-        let mut unversioned = base;
-        unversioned.remove(VERSION);
-        assert!(from_dynamodb(unversioned).is_err());
+    #[test]
+    fn index_entries_carry_their_sort_value() {
+        let attributes = Attributes::from([("rank".to_owned(), 7.into())]);
+        let key = Key::new("p", "s");
+        let item = to_dynamodb(&key, &attributes, &Version::new("v"));
+        let sort = 7.into();
+        assert_eq!(
+            take_entry(item.clone(), "rank"),
+            Ok(IndexEntry { key, sort })
+        );
+        assert!(take_entry(item, "other").is_err());
     }
 }

@@ -15,11 +15,12 @@ use tokio_util::sync::CancellationToken;
 use crate::api;
 use crate::clock::{Clock, SystemClock};
 use crate::config::{Config, ConfigError, StoreConfig};
+use crate::connections;
 use crate::delivery::HttpTarget;
 use crate::dispatcher::{Dependencies, Dispatcher};
 use crate::metrics::Metrics;
 use crate::random::Random;
-use crate::repository::{LeaseRepository, ScheduleRepository, table_schema};
+use crate::repository::{LeaseRepository, ScheduleRepository, check_access, table_schema};
 use crate::service::ScheduleService;
 
 const MEMORY_TABLE: &str = "schedules";
@@ -49,7 +50,7 @@ pub enum StartError {
 pub struct Server {
     address: SocketAddr,
     stop: CancellationToken,
-    api: JoinHandle<io::Result<()>>,
+    api: JoinHandle<()>,
     dispatcher: JoinHandle<()>,
     drain_timeout: Duration,
 }
@@ -66,6 +67,9 @@ impl Server {
     ) -> Result<Self, StartError> {
         config.validate()?;
         let store = open_store(&config.store).await?;
+        // Without this, a server that cannot use the store would look healthy,
+        // and a deployment could replace every working server with one.
+        check_access(store.as_ref()).await?;
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let random = Arc::new(Random::from_system());
         let metrics = Metrics::new()?;
@@ -108,11 +112,13 @@ impl Server {
             .await
             .map_err(listen_error)?;
         let address = listener.local_addr().map_err(listen_error)?;
-        let api = tokio::spawn(
-            axum::serve(listener, router)
-                .with_graceful_shutdown(stop.clone().cancelled_owned())
-                .into_future(),
-        );
+        let api = tokio::spawn(connections::serve(
+            listener,
+            router,
+            config.api.max_connections,
+            connections::HEADER_TIMEOUT,
+            stop.clone(),
+        ));
         Ok(Self {
             address,
             api,
@@ -144,19 +150,26 @@ impl Server {
     /// deliveries come due again.
     pub async fn stop(self) {
         self.stop.cancel();
-        let finish = async { tokio::join!(self.api, self.dispatcher) };
-        // The dispatcher has its own limit, so this one only applies to
-        // connections that stay open.
-        let limit = self.drain_timeout + Duration::from_secs(1);
-        if tokio::time::timeout(limit, finish).await.is_err() {
-            tracing::warn!("stopped before all connections were closed");
+        let close_connections = async {
+            if tokio::time::timeout(self.drain_timeout, self.api)
+                .await
+                .is_err()
+            {
+                tracing::warn!("stopped before all connections were closed");
+            }
+        };
+        // The dispatcher limits its own time: a few store calls, each with a
+        // timeout, and then the drain.
+        let (_, dispatcher) = tokio::join!(close_connections, self.dispatcher);
+        if let Err(error) = dispatcher {
+            tracing::error!(%error, "the dispatcher did not stop in an orderly way");
         }
     }
 }
 
 async fn open_store(config: &StoreConfig) -> Result<Arc<dyn KvStore>, StartError> {
     match config {
-        StoreConfig::Memory => {
+        StoreConfig::Memory {} => {
             tracing::warn!("schedules are kept in memory and are lost when this process stops");
             Ok(Arc::new(MemoryStore::new(table_schema(MEMORY_TABLE))))
         }
@@ -175,6 +188,12 @@ async fn open_store(config: &StoreConfig) -> Result<Arc<dyn KvStore>, StartError
             .await;
             if *create_table {
                 store.create_table_if_missing().await?;
+            } else if store.expires_items().await != Ok(true) {
+                tracing::warn!(
+                    table,
+                    "cannot confirm that the table deletes expired items; without that, \
+                     finished schedules stay in it for ever"
+                );
             }
             Ok(Arc::new(store))
         }

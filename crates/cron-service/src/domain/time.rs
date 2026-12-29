@@ -28,6 +28,10 @@ impl Timestamp {
         Self(self.0.saturating_add(to_millis(duration)))
     }
 
+    pub fn minus(self, duration: Duration) -> Self {
+        Self(self.0.saturating_sub(to_millis(duration)))
+    }
+
     /// The time from `earlier` to `self`, or zero if `earlier` is later.
     pub fn since(self, earlier: Self) -> Duration {
         let millis = self.0.saturating_sub(earlier.0);
@@ -37,7 +41,9 @@ impl Timestamp {
     /// Reads a UTC time such as `2027-01-05T13:00:00`.
     pub fn parse_utc(text: &str) -> Option<Self> {
         let time = NaiveDateTime::parse_from_str(text, LOCAL_FORMAT).ok()?;
-        Some(Self(time.and_utc().timestamp_millis()))
+        let time = Self(time.and_utc().timestamp_millis());
+        // The parser also accepts spaces, missing zeros and a 60th second.
+        (time.format_utc() == text).then_some(time)
     }
 
     /// The opposite of [`Timestamp::parse_utc`]. Drops the milliseconds.
@@ -82,6 +88,9 @@ mod tests {
             "2027-01-05T13:00:00Z",
             "2027-02-30T13:00:00",
             "2027-01-05T25:00:00",
+            "2027-1-5T13:0:0",
+            " 2027-01-05T13:00:00",
+            "2027-01-05T23:59:60",
         ] {
             assert_eq!(Timestamp::parse_utc(text), None, "{text}");
         }

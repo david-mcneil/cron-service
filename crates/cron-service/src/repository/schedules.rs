@@ -1,13 +1,24 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use kv::{Attributes, Condition, IndexQuery, Key, KvError, KvStore, StoredItem, Version};
+use kv::{
+    Attributes, Condition, IndexEntry, IndexQuery, Key, KvError, KvStore, StoredItem, Version,
+};
 use thiserror::Error;
 
-use super::{DUE_INDEX, SHARD_COUNT, attribute};
+use super::{DUE_INDEX, SHARDS_IN_USE, attribute};
 use crate::domain::{Name, Schedule, State, Timestamp};
 
+const PARTITION_PREFIX: &str = "schedule#";
 const SORT_KEY: &str = "schedule";
+
+/// Inputs longer than this many bytes get an item of their own. Every change
+/// of state rewrites the schedule's item, and stores charge for its size.
+const LARGE_INPUT: usize = 4 * 1024;
+
+/// How much longer an input is kept than the schedule should need it, in case
+/// the service is down for a while and the schedule finishes late.
+const INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// How long an unreadable item is kept out of the way before workers try to
 /// read it again.
@@ -30,11 +41,20 @@ pub struct ScheduleRepository {
     retention: Duration,
 }
 
-/// A schedule together with the version it was read at.
+/// A schedule together with what is needed to replace it.
 #[derive(Debug, Clone)]
 pub struct StoredSchedule {
     pub schedule: Schedule,
     version: Version,
+    placement: Placement,
+}
+
+/// What stays the same for as long as the schedule exists.
+#[derive(Debug, Clone)]
+struct Placement {
+    shard: i64,
+    /// The sort key of the item that holds the input, if it has one.
+    input_key: Option<String>,
 }
 
 #[derive(Debug)]
@@ -46,7 +66,19 @@ pub enum CreateOutcome {
 
 /// A schedule that the due index listed. It may have changed since.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DueSchedule(Key);
+pub struct DueSchedule {
+    pub key: Key,
+    pub tenant: Name,
+    pub due_at: Timestamp,
+}
+
+/// The schedules in one shard that have been due for longest.
+#[derive(Debug)]
+pub struct DuePage {
+    pub schedules: Vec<DueSchedule>,
+    /// The query reached its limit, so more schedules may be due.
+    pub is_full: bool,
+}
 
 impl ScheduleRepository {
     pub fn new(store: Arc<dyn KvStore>, retention: Duration) -> Self {
@@ -59,8 +91,31 @@ impl ScheduleRepository {
         schedule: &Schedule,
         now: Timestamp,
     ) -> Result<CreateOutcome, RepositoryError> {
+        let input = self.store_large_input(schedule).await?;
+        let placement = Placement {
+            shard: shard_of(&schedule.tenant, &schedule.name).into(),
+            input_key: input.as_ref().map(|(key, _)| key.sort.clone()),
+        };
+        let attributes = self.encode(schedule, &placement)?;
+        let outcome = self.create_item(schedule, attributes, now).await;
+        // After an unclear answer the input has to stay, since the schedule
+        // may exist. If it does not, the input expires.
+        if let Ok(CreateOutcome::Exists(_)) = outcome
+            && let Some((key, version)) = input
+            && let Err(error) = self.store.delete(&key, &version).await
+        {
+            tracing::debug!(%error, "could not delete an unused input; it will expire");
+        }
+        outcome
+    }
+
+    async fn create_item(
+        &self,
+        schedule: &Schedule,
+        attributes: Attributes,
+        now: Timestamp,
+    ) -> Result<CreateOutcome, RepositoryError> {
         let key = schedule_key(&schedule.tenant, &schedule.name);
-        let attributes = self.encode(schedule)?;
         match self
             .store
             .put(&key, attributes.clone(), Condition::Absent)
@@ -76,7 +131,8 @@ impl ScheduleRepository {
             return Err(KvError::Unavailable("the name was just released".to_owned()).into());
         };
         if !has_expired(&item, now) {
-            return Ok(CreateOutcome::Exists(Box::new(decode(&item)?)));
+            let existing = self.decode(&item).await?;
+            return Ok(CreateOutcome::Exists(Box::new(existing.schedule)));
         }
         // The store deletes expired items in its own time. Replacing one is
         // the same as creating the schedule after the item was deleted.
@@ -93,13 +149,14 @@ impl ScheduleRepository {
         now: Timestamp,
     ) -> Result<Option<StoredSchedule>, RepositoryError> {
         match self.store.get(&schedule_key(tenant, name)).await? {
-            Some(item) if !has_expired(&item, now) => Ok(Some(to_stored(item)?)),
+            Some(item) if !has_expired(&item, now) => Ok(Some(self.decode(&item).await?)),
             _ => Ok(None),
         }
     }
 
     /// Replaces a schedule, provided nobody else has changed it since it was
-    /// read. Fails with [`KvError::Conflict`] otherwise.
+    /// read. Fails with [`KvError::Conflict`] otherwise. The input of a
+    /// schedule never changes.
     pub async fn update(
         &self,
         current: &StoredSchedule,
@@ -107,10 +164,12 @@ impl ScheduleRepository {
     ) -> Result<StoredSchedule, RepositoryError> {
         let key = schedule_key(&next.tenant, &next.name);
         let condition = Condition::Unchanged(current.version.clone());
-        let version = self.store.put(&key, self.encode(&next)?, condition).await?;
+        let attributes = self.encode(&next, &current.placement)?;
+        let version = self.store.put(&key, attributes, condition).await?;
         Ok(StoredSchedule {
             schedule: next,
             version,
+            placement: current.placement.clone(),
         })
     }
 
@@ -121,8 +180,8 @@ impl ScheduleRepository {
         shard: u32,
         now: Timestamp,
         limit: usize,
-    ) -> Result<Vec<DueSchedule>, RepositoryError> {
-        let keys = self
+    ) -> Result<DuePage, RepositoryError> {
+        let entries = self
             .store
             .query_index(&IndexQuery {
                 index: DUE_INDEX.to_owned(),
@@ -131,7 +190,10 @@ impl ScheduleRepository {
                 limit,
             })
             .await?;
-        Ok(keys.into_iter().map(DueSchedule).collect())
+        Ok(DuePage {
+            is_full: entries.len() >= limit,
+            schedules: entries.into_iter().filter_map(to_due).collect(),
+        })
     }
 
     /// Reads the current state of a schedule that the due index listed.
@@ -140,18 +202,16 @@ impl ScheduleRepository {
         due: &DueSchedule,
         now: Timestamp,
     ) -> Result<Option<StoredSchedule>, RepositoryError> {
-        let Some(item) = self.store.get(&due.0).await? else {
+        let Some(item) = self.store.get(&due.key).await? else {
             return Ok(None);
         };
-        match decode(&item) {
-            Ok(schedule) => Ok(Some(StoredSchedule {
-                schedule,
-                version: item.version,
-            })),
-            Err(error) => {
+        match self.decode(&item).await {
+            Ok(stored) => Ok(Some(stored)),
+            Err(error @ RepositoryError::Unreadable { .. }) => {
                 self.move_aside(item, now).await?;
                 Err(error)
             }
+            Err(error) => Err(error),
         }
     }
 
@@ -170,10 +230,45 @@ impl ScheduleRepository {
         Ok(())
     }
 
-    fn encode(&self, schedule: &Schedule) -> Result<Attributes, KvError> {
-        let json =
-            serde_json::to_string(schedule).map_err(|error| KvError::Invalid(error.to_string()))?;
-        let shard = shard_of(&schedule.tenant, &schedule.name);
+    /// Stores the input in an item of its own if it is large. That item is
+    /// written first, so a schedule never refers to an input that is missing.
+    /// Its key contains the event ID, so another call for the same name cannot
+    /// replace it.
+    async fn store_large_input(
+        &self,
+        schedule: &Schedule,
+    ) -> Result<Option<(Key, Version)>, KvError> {
+        let input = &schedule.request.target.input;
+        if input.len() <= LARGE_INPUT {
+            return Ok(None);
+        }
+        let key = Key::new(
+            schedule_key(&schedule.tenant, &schedule.name).partition,
+            format!("input#{}", schedule.event_id),
+        );
+        let expires_at = schedule.deadline().plus(self.retention).plus(INPUT_MARGIN);
+        let attributes = Attributes::from([
+            (attribute::INPUT.to_owned(), input.as_str().into()),
+            (
+                attribute::EXPIRES_AT.to_owned(),
+                expires_at.as_seconds().into(),
+            ),
+        ]);
+        let version = self.store.put(&key, attributes, Condition::Absent).await?;
+        Ok(Some((key, version)))
+    }
+
+    fn encode(&self, schedule: &Schedule, placement: &Placement) -> Result<Attributes, KvError> {
+        let to_json = |schedule: &Schedule| {
+            serde_json::to_string(schedule).map_err(|error| KvError::Invalid(error.to_string()))
+        };
+        let json = if placement.input_key.is_some() {
+            let mut without_input = schedule.clone();
+            without_input.request.target.input.clear();
+            to_json(&without_input)?
+        } else {
+            to_json(schedule)?
+        };
         let mut attributes = Attributes::from([
             (
                 attribute::TENANT.to_owned(),
@@ -187,9 +282,12 @@ impl ScheduleRepository {
                 attribute::CREATED_AT.to_owned(),
                 schedule.created_at.as_millis().into(),
             ),
-            (attribute::DUE_SHARD.to_owned(), i64::from(shard).into()),
+            (attribute::DUE_SHARD.to_owned(), placement.shard.into()),
             (attribute::SCHEDULE.to_owned(), json.into()),
         ]);
+        if let Some(input_key) = &placement.input_key {
+            attributes.insert(attribute::INPUT_KEY.to_owned(), input_key.as_str().into());
+        }
         if let Some(due_at) = schedule.due_at() {
             attributes.insert(attribute::DUE_AT.to_owned(), due_at.as_millis().into());
         }
@@ -199,26 +297,42 @@ impl ScheduleRepository {
         }
         Ok(attributes)
     }
-}
 
-fn to_stored(item: StoredItem) -> Result<StoredSchedule, RepositoryError> {
-    Ok(StoredSchedule {
-        schedule: decode(&item)?,
-        version: item.version,
-    })
-}
+    /// Rebuilds a schedule from its item, and from its input's item if it has
+    /// one.
+    async fn decode(&self, item: &StoredItem) -> Result<StoredSchedule, RepositoryError> {
+        let unreadable = |reason: String| RepositoryError::Unreadable {
+            key: item.key.clone(),
+            reason,
+        };
+        let text = |name: &str| item.attributes.get(name).and_then(|value| value.as_str());
 
-fn decode(item: &StoredItem) -> Result<Schedule, RepositoryError> {
-    let unreadable = |reason: String| RepositoryError::Unreadable {
-        key: item.key.clone(),
-        reason,
-    };
-    let json = item
-        .attributes
-        .get(attribute::SCHEDULE)
-        .and_then(|value| value.as_str())
-        .ok_or_else(|| unreadable("it has no content".to_owned()))?;
-    serde_json::from_str(json).map_err(|error| unreadable(error.to_string()))
+        let json =
+            text(attribute::SCHEDULE).ok_or_else(|| unreadable("it has no content".to_owned()))?;
+        let mut schedule: Schedule =
+            serde_json::from_str(json).map_err(|error| unreadable(error.to_string()))?;
+        let shard = item
+            .attributes
+            .get(attribute::DUE_SHARD)
+            .and_then(|value| value.as_integer())
+            .ok_or_else(|| unreadable("it has no shard".to_owned()))?;
+
+        let input_key = text(attribute::INPUT_KEY).map(str::to_owned);
+        if let Some(input_key) = &input_key {
+            let key = Key::new(&item.key.partition, input_key);
+            let input = self.store.get(&key).await?;
+            schedule.request.target.input = input
+                .as_ref()
+                .and_then(|input| input.attributes.get(attribute::INPUT)?.as_str())
+                .ok_or_else(|| unreadable("its input is missing".to_owned()))?
+                .to_owned();
+        }
+        Ok(StoredSchedule {
+            schedule,
+            version: item.version.clone(),
+            placement: Placement { shard, input_key },
+        })
+    }
 }
 
 fn has_expired(item: &StoredItem, now: Timestamp) -> bool {
@@ -231,11 +345,31 @@ fn has_expired(item: &StoredItem, now: Timestamp) -> bool {
 /// Each schedule has a partition to itself, so writes spread over the store
 /// however the schedules are divided between tenants.
 fn schedule_key(tenant: &Name, name: &Name) -> Key {
-    Key::new(format!("schedule#{tenant}#{name}"), SORT_KEY)
+    Key::new(format!("{PARTITION_PREFIX}{tenant}#{name}"), SORT_KEY)
 }
 
-/// The FNV-1a hash of the name. The standard library's hasher may change
-/// between Rust versions, which would move schedules between shards.
+/// The key names the tenant, so a worker can apply the tenant's limit without
+/// reading the schedule.
+fn to_due(entry: IndexEntry) -> Option<DueSchedule> {
+    let tenant = entry
+        .key
+        .partition
+        .strip_prefix(PARTITION_PREFIX)
+        .and_then(|rest| rest.split_once('#'))
+        .and_then(|(tenant, _)| tenant.try_into().ok());
+    let (Some(tenant), Some(due_at)) = (tenant, entry.sort.as_integer()) else {
+        tracing::warn!(key = ?entry.key, "the due index lists something that is not a schedule");
+        return None;
+    };
+    Some(DueSchedule {
+        key: entry.key,
+        tenant,
+        due_at: Timestamp::from_millis(due_at),
+    })
+}
+
+/// The shard for a new schedule: the FNV-1a hash of its tenant and name. It
+/// is simple and, unlike the standard library's hasher, never changes.
 fn shard_of(tenant: &Name, name: &Name) -> u32 {
     let bytes = tenant
         .as_str()
@@ -245,7 +379,7 @@ fn shard_of(tenant: &Name, name: &Name) -> u32 {
     let hash = bytes.fold(0x811c_9dc5_u32, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
     });
-    hash % SHARD_COUNT
+    hash % SHARDS_IN_USE
 }
 
 fn state_name(state: &State) -> &'static str {
@@ -266,7 +400,7 @@ mod tests {
 
     use super::*;
     use crate::domain::Event;
-    use crate::repository::table_schema;
+    use crate::repository::{SHARD_COUNT, table_schema};
     use crate::test_support::{seconds, test_schedule};
 
     const RETENTION: Duration = Duration::from_secs(100);
@@ -296,10 +430,30 @@ mod tests {
             .unwrap()
     }
 
+    fn due(schedule: &Schedule, due_at: i64) -> DueSchedule {
+        DueSchedule {
+            key: key(schedule),
+            tenant: schedule.tenant.clone(),
+            due_at: seconds(due_at),
+        }
+    }
+
+    /// Changes one attribute of a stored schedule behind the repository's back.
+    async fn overwrite(store: &MemoryStore, schedule: &Schedule, name: &str, value: kv::Value) {
+        let mut item = store.get(&key(schedule)).await.unwrap().unwrap();
+        item.attributes.insert(name.to_owned(), value);
+        let condition = Condition::Unchanged(item.version);
+        store
+            .put(&item.key, item.attributes, condition)
+            .await
+            .unwrap();
+    }
+
     async fn find_due_anywhere(repository: &ScheduleRepository, now: i64) -> Vec<DueSchedule> {
         let mut found = Vec::new();
         for shard in 0..SHARD_COUNT {
-            found.extend(repository.find_due(shard, seconds(now), 10).await.unwrap());
+            let page = repository.find_due(shard, seconds(now), 10).await.unwrap();
+            found.extend(page.schedules);
         }
         found
     }
@@ -372,7 +526,7 @@ mod tests {
 
         assert_eq!(find_due_anywhere(&repository, due_at - 1).await, vec![]);
         let found = find_due_anywhere(&repository, due_at).await;
-        assert_eq!(found, vec![DueSchedule(key(&schedule))]);
+        assert_eq!(found, vec![due(&schedule, due_at)]);
 
         let stored = get(&repository, "a", 0).await.unwrap();
         repository.update(&stored, cancelled("a", 1)).await.unwrap();
@@ -384,21 +538,75 @@ mod tests {
         let (store, repository) = new_repository();
         let schedule = test_schedule("a");
         let now = schedule.due_at().unwrap();
-        let mut attributes = repository.encode(&schedule).unwrap();
-        attributes.insert(attribute::SCHEDULE.to_owned(), "{}".into());
-        store
-            .put(&key(&schedule), attributes, Condition::Absent)
-            .await
-            .unwrap();
+        repository.create(&schedule, seconds(0)).await.unwrap();
+        // A field that a newer release might have added.
+        let mut json = serde_json::to_value(&schedule).unwrap();
+        json["request"]["target"]["headers"] = "x".into();
+        let json = json.to_string();
+        overwrite(&store, &schedule, attribute::SCHEDULE, json.as_str().into()).await;
 
-        let due = DueSchedule(key(&schedule));
-        let error = repository.load_due(&due, now).await.unwrap_err();
+        let found = due(&schedule, now.as_seconds());
+        let error = repository.load_due(&found, now).await.unwrap_err();
         assert!(matches!(error, RepositoryError::Unreadable { .. }));
 
         let now = now.as_seconds();
         assert_eq!(find_due_anywhere(&repository, now).await, vec![]);
         let later = now + UNREADABLE_DELAY.as_secs() as i64;
-        assert_eq!(find_due_anywhere(&repository, later).await, vec![due]);
+        let found = find_due_anywhere(&repository, later).await;
+        assert_eq!(found, vec![due(&schedule, later)]);
+        let item = store.get(&key(&schedule)).await.unwrap().unwrap();
+        assert_eq!(item.attributes[attribute::SCHEDULE], json.as_str().into());
+    }
+
+    #[tokio::test]
+    async fn a_schedule_stays_in_its_shard() {
+        let (store, repository) = new_repository();
+        let schedule = test_schedule("a");
+        repository.create(&schedule, seconds(0)).await.unwrap();
+        // As if it had been created when schedules were spread differently.
+        overwrite(&store, &schedule, attribute::DUE_SHARD, 1.into()).await;
+
+        let stored = get(&repository, "a", 0).await.unwrap();
+        repository.update(&stored, cancelled("a", 1)).await.unwrap();
+        let item = store.get(&key(&schedule)).await.unwrap().unwrap();
+        assert_eq!(item.attributes[attribute::DUE_SHARD], 1.into());
+    }
+
+    fn with_large_input(name: &str) -> Schedule {
+        let mut schedule = test_schedule(name);
+        schedule.request.target.input = "x".repeat(LARGE_INPUT + 1);
+        schedule
+    }
+
+    #[tokio::test]
+    async fn a_large_input_is_written_once() {
+        let (store, repository) = new_repository();
+        let schedule = with_large_input("a");
+        repository.create(&schedule, seconds(0)).await.unwrap();
+        let stored = get(&repository, "a", 0).await.unwrap();
+        assert_eq!(stored.schedule, schedule);
+
+        let next = schedule.apply(Event::Cancel, seconds(1)).unwrap();
+        repository.update(&stored, next.clone()).await.unwrap();
+        assert_eq!(get(&repository, "a", 1).await.unwrap().schedule, next);
+        let item = store.get(&key(&schedule)).await.unwrap().unwrap();
+        let json = item.attributes[attribute::SCHEDULE].as_str().unwrap();
+        assert!(json.len() < 1000, "{json}");
+    }
+
+    #[tokio::test]
+    async fn a_create_call_for_a_taken_name_leaves_no_input_behind() {
+        let (store, repository) = new_repository();
+        let first = with_large_input("a");
+        repository.create(&first, seconds(0)).await.unwrap();
+        let second = Schedule {
+            event_id: "other".into(),
+            ..first.clone()
+        };
+        let outcome = repository.create(&second, seconds(0)).await.unwrap();
+        assert!(matches!(outcome, CreateOutcome::Exists(existing) if *existing == first));
+        let unused = Key::new(key(&first).partition, "input#other");
+        assert_eq!(store.get(&unused).await, Ok(None));
     }
 
     #[test]
@@ -406,13 +614,14 @@ mod tests {
         let shard = |name: &str| shard_of(&"acme".try_into().unwrap(), &name.try_into().unwrap());
         let used: std::collections::BTreeSet<_> =
             (0..1000).map(|i| shard(&format!("job-{i}"))).collect();
-        assert_eq!(used.len(), SHARD_COUNT as usize);
+        assert_eq!(used.len(), SHARDS_IN_USE as usize);
         assert_eq!([shard("a"), shard("b"), shard("invoice-42")], [15, 2, 12]);
     }
 
     /// Schedules already in a table look like this. If this test fails, a new
     /// release cannot read them: keep reading the old form, and only start to
-    /// write a new one once every server can read both.
+    /// write a new one once every server can read both. That includes new
+    /// fields, which servers of an earlier release refuse to read.
     #[test]
     fn reads_schedules_written_by_earlier_releases() {
         let json = r#"{

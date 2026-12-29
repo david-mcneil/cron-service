@@ -50,7 +50,7 @@ fn config(port: u16) -> Result<Config, InvalidName> {
     let hash = hash_key(API_KEY).map(|byte| format!("{byte:02x}")).concat();
     Ok(Config {
         listen: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
-        store: StoreConfig::Memory,
+        store: StoreConfig::Memory {},
         api_keys: vec![ApiKeyConfig {
             tenant: TENANT.try_into()?,
             sha256: hash,

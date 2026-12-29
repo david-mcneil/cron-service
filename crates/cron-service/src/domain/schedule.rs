@@ -1,11 +1,17 @@
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
 use super::{Name, RetryPolicy, Timestamp, Window};
 
+/// How long before its deadline a postponed event gets its last chance.
+const LAST_CHANCE: Duration = Duration::from_secs(10);
+
 /// What a caller asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
     pub window: Window,
     pub target: Target,
@@ -13,6 +19,7 @@ pub struct Request {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Target {
     pub url: Url,
     /// Sent as the request body, unchanged.
@@ -20,7 +27,12 @@ pub struct Target {
 }
 
 /// One event to deliver, and how far its delivery has got.
+///
+/// This is also the stored form. A server that meets a field it does not know
+/// refuses to read the schedule. Ignoring the field would erase it, because
+/// every change writes the whole schedule back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Schedule {
     pub tenant: Name,
     pub name: Name,
@@ -42,6 +54,7 @@ pub struct Schedule {
 /// carry the time at which a worker has to look at the schedule next. A
 /// delivery whose worker crashed therefore comes due again like any other.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum State {
     /// Waiting for its first attempt or for a retry.
     Scheduled {
@@ -51,6 +64,9 @@ pub enum State {
     /// `claimed_until`, any worker may claim it again.
     Delivering {
         claimed_until: Timestamp,
+        /// New for every claim. A worker that got no answer to its claim can
+        /// tell from this whether the claim was stored.
+        claim_id: String,
     },
     Delivered {
         at: Timestamp,
@@ -67,8 +83,10 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A worker found the schedule due and wants to attempt delivery.
-    Claim { until: Timestamp },
-    /// A worker found the schedule due but has no capacity for its tenant.
+    Claim { until: Timestamp, claim_id: String },
+    /// A worker found the schedule due but has no capacity for its tenant. An
+    /// event close to its deadline is put off for less than `until`, so that
+    /// waiting does not make it expire.
     Postpone { until: Timestamp },
     /// The target accepted the event.
     Accept,
@@ -98,33 +116,43 @@ impl Schedule {
     /// in every state.
     pub fn apply(&self, event: Event, now: Timestamp) -> Result<Self, Refusal> {
         match (&self.state, event) {
-            (State::Scheduled { due_at: next }, Event::Claim { until })
+            (State::Scheduled { due_at: next }, Event::Claim { until, claim_id })
             | (
                 State::Delivering {
                     claimed_until: next,
+                    ..
                 },
-                Event::Claim { until },
+                Event::Claim { until, claim_id },
             ) => {
                 if now < *next {
                     return Err(Refusal::NotDue);
                 }
-                Ok(self.start_attempt(until, now))
+                Ok(self.start_attempt(until, claim_id, now))
             }
 
             (State::Scheduled { due_at }, Event::Postpone { until }) => {
                 if now < *due_at {
                     return Err(Refusal::NotDue);
                 }
-                Ok(self.with_state(State::Scheduled { due_at: until }))
+                Ok(self.with_state(State::Scheduled {
+                    due_at: self.postpone_until(until, now),
+                }))
             }
             // The state stays `Delivering` because the outcome of the last
             // attempt is still unknown.
-            (State::Delivering { claimed_until }, Event::Postpone { until }) => {
+            (
+                State::Delivering {
+                    claimed_until,
+                    claim_id,
+                },
+                Event::Postpone { until },
+            ) => {
                 if now < *claimed_until {
                     return Err(Refusal::NotDue);
                 }
                 Ok(self.with_state(State::Delivering {
-                    claimed_until: until,
+                    claimed_until: self.postpone_until(until, now),
+                    claim_id: claim_id.clone(),
                 }))
             }
 
@@ -170,7 +198,7 @@ impl Schedule {
     pub fn due_at(&self) -> Option<Timestamp> {
         match self.state {
             State::Scheduled { due_at } => Some(due_at),
-            State::Delivering { claimed_until } => Some(claimed_until),
+            State::Delivering { claimed_until, .. } => Some(claimed_until),
             State::Delivered { .. } | State::Failed { .. } | State::Cancelled { .. } => None,
         }
     }
@@ -182,12 +210,21 @@ impl Schedule {
         }
     }
 
-    /// The last moment at which an attempt may start.
-    fn deadline(&self) -> Timestamp {
-        self.fire_at.plus(self.request.retry.max_age())
+    /// The last moment at which an attempt may start. The age of an event that
+    /// was created after its fire time counts from its creation, or it could be
+    /// too old as soon as it is accepted.
+    pub fn deadline(&self) -> Timestamp {
+        let start = self.fire_at.max(self.created_at);
+        start.plus(self.request.retry.max_age())
     }
 
-    fn start_attempt(&self, until: Timestamp, now: Timestamp) -> Self {
+    fn postpone_until(&self, until: Timestamp, now: Timestamp) -> Timestamp {
+        let last_chance = self.deadline().minus(LAST_CHANCE);
+        // Once that has passed too, a short wait still avoids a write per poll.
+        until.min(last_chance.max(now.plus(Duration::from_secs(1))))
+    }
+
+    fn start_attempt(&self, until: Timestamp, claim_id: String, now: Timestamp) -> Self {
         // Attempts are counted when they start. A delivery that crashes its
         // worker every time therefore still runs out of attempts.
         if self.attempts >= self.request.retry.max_attempts() {
@@ -197,15 +234,19 @@ impl Schedule {
             );
         }
         if now > self.deadline() {
-            return self.with_error(
-                "the event expired before it could be delivered".to_owned(),
-                State::Failed { at: now },
-            );
+            let error = match self.state {
+                State::Delivering { .. } => {
+                    "the last attempt ended without a known outcome, and it is too late for another"
+                }
+                _ => "the event expired before it could be delivered",
+            };
+            return self.with_error(error.to_owned(), State::Failed { at: now });
         }
         Self {
             attempts: self.attempts + 1,
             ..self.with_state(State::Delivering {
                 claimed_until: until,
+                claim_id,
             })
         }
     }
@@ -227,8 +268,6 @@ impl Schedule {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::test_support::{seconds, test_schedule};
 
@@ -252,12 +291,14 @@ mod tests {
     fn delivering(claimed_until: i64) -> Schedule {
         in_state(State::Delivering {
             claimed_until: seconds(claimed_until),
+            claim_id: "old".into(),
         })
     }
 
     fn claim() -> Event {
         Event::Claim {
             until: seconds(NOW + 30),
+            claim_id: "new".into(),
         }
     }
 
@@ -294,9 +335,11 @@ mod tests {
         };
         let still_unknown = State::Delivering {
             claimed_until: seconds(NOW + 5),
+            claim_id: "old".into(),
         };
         let claimed = State::Delivering {
             claimed_until: seconds(NOW + 30),
+            claim_id: "new".into(),
         };
         let delivered = State::Delivered { at: now };
         let failed = State::Failed { at: now };
@@ -392,6 +435,42 @@ mod tests {
     fn postponing_does_not_count_as_an_attempt() {
         let postponed = scheduled(NOW).apply(postpone(), seconds(NOW)).unwrap();
         assert_eq!(postponed.attempts, 1);
+    }
+
+    #[test]
+    fn postponing_leaves_time_before_the_deadline() {
+        let schedule = scheduled(NOW);
+        let deadline = schedule.deadline().as_seconds();
+        let postponed_at = |now: i64| {
+            let until = seconds(now + 300);
+            let postponed = schedule.apply(Event::Postpone { until }, seconds(now));
+            postponed.unwrap().due_at().unwrap().as_seconds()
+        };
+        assert_eq!(postponed_at(NOW), NOW + 300);
+        assert_eq!(postponed_at(deadline - 100), deadline - 10);
+        assert_eq!(postponed_at(deadline - 5), deadline - 4);
+    }
+
+    #[test]
+    fn the_age_of_a_late_request_counts_from_its_creation() {
+        let mut schedule = scheduled(NOW);
+        schedule.created_at = seconds(NOW + 59);
+        let max_age = schedule.request.retry.max_age();
+        assert_eq!(schedule.deadline(), schedule.created_at.plus(max_age));
+    }
+
+    #[test]
+    fn an_expired_event_says_whether_it_may_have_arrived() {
+        let error_of = |schedule: Schedule| {
+            let too_late = schedule.deadline().plus(Duration::from_secs(1));
+            schedule
+                .apply(claim(), too_late)
+                .unwrap()
+                .last_error
+                .unwrap()
+        };
+        assert!(error_of(scheduled(NOW)).contains("before it could be delivered"));
+        assert!(error_of(delivering(NOW)).contains("without a known outcome"));
     }
 
     #[test]

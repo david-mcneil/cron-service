@@ -3,7 +3,7 @@ use std::time::Duration;
 use aws_sdk_dynamodb::error::{BuildError, SdkError};
 use aws_sdk_dynamodb::types::{
     AttributeDefinition, BillingMode, GlobalSecondaryIndex, KeySchemaElement, KeyType, Projection,
-    ProjectionType, ScalarAttributeType, TableStatus, TimeToLiveSpecification,
+    ProjectionType, ScalarAttributeType, TableStatus, TimeToLiveSpecification, TimeToLiveStatus,
 };
 use kv::{KvError, ValueType};
 
@@ -13,8 +13,9 @@ const ACTIVE_POLL: Duration = Duration::from_secs(1);
 const ACTIVE_ATTEMPTS: u32 = 120;
 
 impl DynamoDbStore {
-    /// Creates the table and its indexes unless the table already exists, and
-    /// waits until it can be used. An existing table is not altered.
+    /// Creates the table and its indexes unless the table already exists,
+    /// waits until it can be used, and turns on the deletion of expired items.
+    /// The keys and indexes of an existing table are not altered.
     pub async fn create_table_if_missing(&self) -> Result<(), KvError> {
         let created = self
             .table_request()
@@ -23,14 +24,22 @@ impl DynamoDbStore {
             .await;
         match created {
             Ok(_) => {}
-            // Another process may be creating it right now, so still wait.
-            Err(SdkError::ServiceError(error)) if error.err().is_resource_in_use_exception() => {
-                return self.wait_until_active().await;
-            }
+            Err(SdkError::ServiceError(error)) if error.err().is_resource_in_use_exception() => {}
             Err(error) => return Err(to_kv_error(error)),
         }
+        // Also for a table that exists. Another process may be creating it
+        // right now, or may have stopped before it had turned on expiry.
         self.wait_until_active().await?;
-        self.enable_expiry().await
+        if self.expires_items().await? {
+            return Ok(());
+        }
+        match self.set_expiry(true).await {
+            Ok(()) => Ok(()),
+            // Another process may have done it at the same moment, which makes
+            // this request an error.
+            Err(_) if self.expires_items().await? => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     fn table_request(
@@ -78,33 +87,62 @@ impl DynamoDbStore {
     }
 
     async fn wait_until_active(&self) -> Result<(), KvError> {
+        let mut problem = "it is still being created".to_owned();
         for _ in 0..ACTIVE_ATTEMPTS {
-            let output = self
+            let described = self
                 .client
                 .describe_table()
                 .table_name(&self.schema.name)
                 .send()
                 .await
-                .map_err(to_kv_error)?;
-            let status = output.table.and_then(|table| table.table_status);
-            if status == Some(TableStatus::Active) {
-                return Ok(());
+                .map_err(to_kv_error);
+            match described {
+                Ok(output) => {
+                    let status = output.table.and_then(|table| table.table_status);
+                    if status == Some(TableStatus::Active) {
+                        return Ok(());
+                    }
+                }
+                // For a moment after its creation, DynamoDB may answer that
+                // the table does not exist.
+                Err(KvError::Unavailable(error)) => problem = error,
+                Err(error) => return Err(error),
             }
             tokio::time::sleep(ACTIVE_POLL).await;
         }
         Err(KvError::Unavailable(format!(
-            "table {:?} did not become active",
+            "table {:?} did not become active: {problem}",
             self.schema.name
         )))
     }
 
-    async fn enable_expiry(&self) -> Result<(), KvError> {
+    /// Whether DynamoDB deletes expired items. If it does not, they pile up.
+    pub async fn expires_items(&self) -> Result<bool, KvError> {
+        let output = self
+            .client
+            .describe_time_to_live()
+            .table_name(&self.schema.name)
+            .send()
+            .await
+            .map_err(to_kv_error)?;
+        let Some(expiry) = output.time_to_live_description else {
+            return Ok(false);
+        };
+        let is_on = matches!(
+            expiry.time_to_live_status,
+            Some(TimeToLiveStatus::Enabled | TimeToLiveStatus::Enabling)
+        );
+        Ok(is_on && expiry.attribute_name == self.schema.expiry_attribute)
+    }
+
+    /// Turns the deletion of expired items on or off.
+    pub async fn set_expiry(&self, enabled: bool) -> Result<(), KvError> {
         let Some(attribute) = &self.schema.expiry_attribute else {
             return Ok(());
         };
         let specification = TimeToLiveSpecification::builder()
             .attribute_name(attribute)
-            .enabled(true)
+            .enabled(enabled)
             .build()
             .map_err(|error| KvError::Invalid(error.to_string()))?;
         self.client

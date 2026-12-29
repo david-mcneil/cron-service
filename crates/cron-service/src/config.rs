@@ -16,7 +16,8 @@ use crate::domain::{END_MARGIN, Name};
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub(crate) listen: SocketAddr,
-    #[serde(default)]
+    /// Has no default. A server that kept everything in memory because this
+    /// was forgotten would look healthy until its next restart.
     pub(crate) store: StoreConfig,
     pub(crate) api_keys: Vec<ApiKeyConfig>,
     #[serde(default)]
@@ -27,12 +28,11 @@ pub struct Config {
     pub(crate) dispatcher: DispatcherConfig,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum StoreConfig {
     /// Keeps everything in this process and loses it on exit.
-    #[default]
-    Memory,
+    Memory {},
     #[serde(rename = "dynamodb")]
     DynamoDb {
         table: String,
@@ -64,6 +64,8 @@ pub struct ApiConfig {
     pub request_timeout_ms: u64,
     /// Requests beyond this many at once are turned away.
     pub max_concurrent_requests: usize,
+    /// Connections beyond this many wait to be accepted.
+    pub max_connections: usize,
     /// The steady rate each tenant may use on this server.
     pub requests_per_second: f64,
     /// How many requests a tenant that has been idle can make at once.
@@ -97,6 +99,7 @@ impl Default for ApiConfig {
         Self {
             request_timeout_ms: 5_000,
             max_concurrent_requests: 500,
+            max_connections: 2_000,
             requests_per_second: 50.0,
             burst: 100,
         }
@@ -153,6 +156,7 @@ impl Config {
                 "api.max_concurrent_requests",
                 api.max_concurrent_requests > 0,
             ),
+            ("api.max_connections", api.max_connections > 0),
             (
                 "api.requests_per_second",
                 api.requests_per_second > 0.0 && api.requests_per_second.is_finite(),
@@ -179,7 +183,7 @@ impl Config {
         })?;
 
         let call_timeout = match &self.store {
-            StoreConfig::Memory => 0,
+            StoreConfig::Memory {} => 0,
             StoreConfig::DynamoDb {
                 call_timeout_ms, ..
             } => {
@@ -189,14 +193,15 @@ impl Config {
                 *call_timeout_ms
             }
         };
-        // One write claims the schedule and another records the outcome.
+        // One write claims the schedule and another records the outcome. If the
+        // claim gets no answer, up to two reads find out whether it worked.
         let needed = delivery
             .timeout_ms
-            .saturating_add(call_timeout.saturating_mul(2));
+            .saturating_add(call_timeout.saturating_mul(4));
         require(dispatcher.claim_ms > needed, || {
             format!(
                 "dispatcher.claim_ms must be greater than {needed}, which is \
-                 delivery.timeout_ms plus two store calls; otherwise a second \
+                 delivery.timeout_ms plus four store calls; otherwise a second \
                  worker could deliver an event while the first still is"
             )
         })?;
@@ -332,6 +337,19 @@ mod tests {
     fn unknown_settings_are_errors() {
         let text = EXAMPLE.replace("burst", "bursts");
         assert!(Config::parse(&text).is_err());
+    }
+
+    #[test]
+    fn the_store_has_to_be_chosen() {
+        let start = EXAMPLE.find("\n[store]").unwrap();
+        let end = EXAMPLE.find("\n[api]").unwrap();
+        let with_store = |store: &str| {
+            let text = format!("{}\n{store}{}", &EXAMPLE[..start], &EXAMPLE[end..]);
+            Config::parse(&text)
+        };
+        assert!(with_store("").is_err());
+        assert!(with_store("[store]\nkind = \"memory\"\n").is_ok());
+        assert!(with_store("[store]\nkind = \"memory\"\ntable = \"t\"\n").is_err());
     }
 
     #[test]

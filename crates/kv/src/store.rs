@@ -56,6 +56,14 @@ pub struct IndexQuery {
     pub limit: usize,
 }
 
+/// What an index knows about an item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexEntry {
+    pub key: Key,
+    /// The value that the index sorts the item by.
+    pub sort: Value,
+}
+
 #[async_trait]
 pub trait KvStore: Send + Sync {
     /// Reads one item, including every write that finished before the call.
@@ -67,7 +75,7 @@ pub trait KvStore: Send + Sync {
 
     /// Finds candidate items through an index. The result can miss a recent
     /// write and can include items that have since changed or been deleted.
-    async fn query_index(&self, query: &IndexQuery) -> Result<Vec<Key>, KvError>;
+    async fn query_index(&self, query: &IndexQuery) -> Result<Vec<IndexEntry>, KvError>;
 
     /// Creates an item or replaces all of its attributes, and returns the new
     /// version.

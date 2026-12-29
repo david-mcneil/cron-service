@@ -830,6 +830,8 @@ dependencies = [
  "chrono",
  "clap",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "kv",
  "kv-dynamodb",
  "prometheus",

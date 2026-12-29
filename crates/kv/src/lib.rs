@@ -8,7 +8,7 @@
 //! - Reads by key and by partition are strongly consistent.
 //! - Every write is a compare-and-swap on one item.
 //! - Indexes are sparse, eventually consistent and not unique. An index query
-//!   returns keys only, so a caller has to read the item, strongly, before
+//!   returns keys and sort values only, so a caller has to read the item, strongly, before
 //!   acting on it.
 //! - Items past their expiry time are deleted eventually. Until then they are
 //!   still returned, so readers check the expiry themselves.
@@ -28,4 +28,4 @@ pub use error::KvError;
 pub use item::{Attributes, Key, StoredItem, Value, ValueType, Version};
 pub use memory::MemoryStore;
 pub use schema::{IndexSchema, TableSchema};
-pub use store::{Condition, Cursor, IndexQuery, KvStore, Page, PartitionQuery};
+pub use store::{Condition, Cursor, IndexEntry, IndexQuery, KvStore, Page, PartitionQuery};

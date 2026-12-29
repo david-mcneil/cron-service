@@ -14,7 +14,7 @@ use super::error::ApiError;
 use crate::delivery::TargetPolicy;
 use crate::domain::{Request, RetryPolicy, Schedule, State, Target, Timestamp, Window};
 
-const MAX_INPUT_BYTES: usize = 64 * 1024;
+pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_TOKEN_LENGTH: usize = 64;
 
 const DEFAULT_RETRIES: u32 = 4;

@@ -16,6 +16,8 @@ axum = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["server-graceful", "service", "tokio"] }
 kv = { path = "../kv" }
 kv-dynamodb = { path = "../kv-dynamodb", optional = true }
 prometheus = { version = "0.14", default-features = false }

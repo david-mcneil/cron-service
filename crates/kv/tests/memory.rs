@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
-use kv::{Attributes, Condition, IndexQuery, Key, KvStore, MemoryStore, conformance};
+use kv::{Attributes, Condition, IndexEntry, IndexQuery, Key, KvStore, MemoryStore, conformance};
 
 /// A clock that moves only when the test says so.
 #[derive(Clone, Default)]
@@ -53,14 +53,24 @@ async fn a_lagging_index_shows_old_state_until_the_lag_has_passed() {
     let clock = Seconds::default();
     let store = clock.store().with_index_lag(Duration::from_secs(5));
     let key = Key::new("p", "s");
+    let entry = IndexEntry {
+        key: key.clone(),
+        sort: 1.into(),
+    };
     let version = store.put(&key, ranked(1), Condition::Absent).await.unwrap();
     assert_eq!(store.query_index(&query_all()).await, Ok(vec![]));
 
     clock.set(5);
-    assert_eq!(store.query_index(&query_all()).await, Ok(vec![key.clone()]));
+    assert_eq!(
+        store.query_index(&query_all()).await,
+        Ok(vec![entry.clone()])
+    );
 
     store.delete(&key, &version).await.unwrap();
-    assert_eq!(store.query_index(&query_all()).await, Ok(vec![key.clone()]));
+    assert_eq!(
+        store.query_index(&query_all()).await,
+        Ok(vec![entry.clone()])
+    );
     assert_eq!(store.get(&key).await, Ok(None));
 
     clock.set(10);

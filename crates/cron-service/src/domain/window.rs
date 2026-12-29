@@ -22,6 +22,7 @@ pub const END_MARGIN: Duration = Duration::from_secs(30);
 /// The period in which an event should be delivered. A window whose start and
 /// end are equal asks for delivery at that moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Window {
     start: Timestamp,
     end: Timestamp,

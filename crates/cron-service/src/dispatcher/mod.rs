@@ -9,9 +9,13 @@
 //! 3. The claim has a time limit. If the worker disappears, the schedule comes
 //!    due again and the next poll finds it, exactly as if it were new.
 //!
+//! A worker keeps what it found in memory and starts the next schedule whenever
+//! it has room. Tenants take turns and each has a limit, see [`Backlog`].
+//!
 //! An event can be delivered more than once, for example if a worker stops
 //! after the target answered and before the outcome was stored.
 
+mod backlog;
 mod shards;
 #[cfg(test)]
 mod simulation;
@@ -24,6 +28,7 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::clock::Clock;
@@ -32,9 +37,13 @@ use crate::metrics::Metrics;
 use crate::random::Random;
 use crate::repository::{LeaseRepository, ScheduleRepository};
 
+use backlog::Backlog;
 use shards::ShardLeases;
-use tenants::TenantSlots;
 use worker::Worker;
+
+/// How much sooner than usual the next poll may come when the last one found
+/// more than it could return.
+const CATCH_UP_FACTOR: u32 = 10;
 
 /// Every limit is fixed by configuration. None of them adapts to what the
 /// dispatcher observes, so its worst-case load on the store is known.
@@ -43,13 +52,14 @@ pub struct Settings {
     pub poll_interval: Duration,
     /// The most schedules one poll of one shard returns.
     pub poll_limit: usize,
-    /// The most schedules this worker handles at once.
+    /// The most deliveries this worker makes at once. The same number of
+    /// schedules can be postponed at once.
     pub max_in_flight: usize,
     /// The most deliveries this worker makes at once for one tenant, so that
     /// a tenant whose target is slow cannot use up all of `max_in_flight`.
     pub max_in_flight_per_tenant: usize,
     pub delivery_timeout: Duration,
-    /// How long a claim lasts. It has to cover the delivery and the writes
+    /// How long a claim lasts. It has to cover the delivery and the store calls
     /// before and after it.
     pub claim_length: Duration,
     pub max_shards: usize,
@@ -73,7 +83,9 @@ pub struct Dispatcher {
     schedules: Arc<ScheduleRepository>,
     shards: ShardLeases,
     worker: Arc<Worker>,
-    slots: Arc<Semaphore>,
+    backlog: Backlog,
+    delivery_slots: Arc<Semaphore>,
+    postpone_slots: Arc<Semaphore>,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
     metrics: Metrics,
@@ -99,7 +111,6 @@ impl Dispatcher {
         let worker = Arc::new(Worker {
             schedules: schedules.clone(),
             target,
-            tenants: TenantSlots::new(settings.max_in_flight_per_tenant),
             clock: clock.clone(),
             random: random.clone(),
             metrics: metrics.clone(),
@@ -107,7 +118,9 @@ impl Dispatcher {
             claim_length: settings.claim_length,
         });
         Self {
-            slots: Arc::new(Semaphore::new(settings.max_in_flight)),
+            backlog: Backlog::new(settings.max_in_flight_per_tenant),
+            delivery_slots: Arc::new(Semaphore::new(settings.max_in_flight)),
+            postpone_slots: Arc::new(Semaphore::new(settings.max_in_flight)),
             settings,
             schedules,
             shards,
@@ -128,16 +141,11 @@ impl Dispatcher {
             self.metrics
                 .shards_held
                 .set(self.shards.held().len() as i64);
-            self.poll(&mut tasks).await;
-            while let Some(result) = tasks.try_join_next() {
-                log_panic(result);
+            if stop.is_cancelled() {
+                break;
             }
-            let pause = self.random.around(self.settings.poll_interval);
-            tokio::select! {
-                biased;
-                () = stop.cancelled() => {}
-                () = tokio::time::sleep(pause) => {}
-            }
+            self.poll().await;
+            self.work_until_next_poll(&mut tasks, &stop).await;
         }
 
         // Another worker can take the shards while this one finishes.
@@ -155,9 +163,8 @@ impl Dispatcher {
         }
     }
 
-    /// Makes one query per shard, whether or not anything is due, and starts
-    /// work on what it finds.
-    async fn poll(&self, tasks: &mut JoinSet<()>) {
+    /// Makes one query per shard, whether or not anything is due.
+    async fn poll(&mut self) {
         let mut shards = self.shards.held();
         // With too little capacity for everything that is due, the shards
         // that come first get it. Shuffling gives each shard its turn.
@@ -169,28 +176,67 @@ impl Dispatcher {
         });
         let results = join_all(queries).await;
 
+        let mut pages = Vec::new();
         for (shard, result) in shards.iter().zip(results) {
-            let found = match result {
-                Ok(found) => found,
+            match result {
+                Ok(page) => {
+                    self.metrics.poll("ok");
+                    pages.push(page);
+                }
                 Err(error) => {
                     self.metrics.poll("error");
                     tracing::warn!(shard, %error, "could not poll a shard");
-                    continue;
                 }
-            };
-            self.metrics.poll("ok");
-            for due in found {
-                // Without a free slot, the rest stays in the index, which
-                // serves as the queue. A later poll finds it again.
-                let Ok(slot) = self.slots.clone().try_acquire_owned() else {
-                    break;
-                };
-                let worker = self.worker.clone();
-                tasks.spawn(async move {
-                    let _slot = slot;
-                    worker.handle(&due).await;
-                });
             }
+        }
+        let oldest = pages
+            .iter()
+            .filter_map(|page| page.schedules.first())
+            .map(|due| now.since(due.due_at))
+            .max();
+        self.metrics.oldest_due(oldest.unwrap_or_default());
+        self.backlog.replace(pages);
+    }
+
+    /// Starts tasks as room becomes free, until it is time to poll again.
+    async fn work_until_next_poll(&mut self, tasks: &mut JoinSet<()>, stop: &CancellationToken) {
+        let pause = self.random.around(self.settings.poll_interval);
+        let usual = Instant::now() + pause;
+        let catch_up = Instant::now() + pause / CATCH_UP_FACTOR;
+        loop {
+            self.start_tasks(tasks);
+            let next_poll = if self.backlog.needs_poll() {
+                catch_up
+            } else {
+                usual
+            };
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep_until(next_poll) => return,
+                Some(result) = tasks.join_next() => log_panic(result),
+            }
+        }
+    }
+
+    fn start_tasks(&mut self, tasks: &mut JoinSet<()>) {
+        while let Ok(slot) = self.delivery_slots.clone().try_acquire_owned()
+            && let Some(started) = self.backlog.next_to_deliver()
+        {
+            let worker = self.worker.clone();
+            tasks.spawn(async move {
+                let _slot = slot;
+                worker.handle(started).await;
+            });
+        }
+        while let Ok(slot) = self.postpone_slots.clone().try_acquire_owned()
+            && let Some(started) = self.backlog.next_to_postpone()
+        {
+            let worker = self.worker.clone();
+            tasks.spawn(async move {
+                let _slot = slot;
+                worker.postpone(started).await;
+            });
         }
     }
 }

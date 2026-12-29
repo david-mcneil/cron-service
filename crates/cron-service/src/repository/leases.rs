@@ -40,7 +40,7 @@ impl LeaseRepository {
         };
         loop {
             let page = self.store.query(&query).await?;
-            leases.extend(page.items.into_iter().filter_map(decode));
+            leases.extend(page.items.into_iter().filter_map(to_stored));
             match page.cursor {
                 Some(cursor) => query.cursor = Some(cursor),
                 None => return Ok(leases),
@@ -84,14 +84,17 @@ fn lease_key(shard: u32) -> Key {
     Key::new(PARTITION, format!("{shard:02}"))
 }
 
-fn decode(item: StoredItem) -> Option<(u32, StoredLease)> {
+fn to_stored(item: StoredItem) -> Option<(u32, StoredLease)> {
     let shard = item.key.sort.parse().ok()?;
-    let owner = item.attributes.get(attribute::LEASE_OWNER)?.as_str()?;
-    let until = item.attributes.get(attribute::LEASE_UNTIL)?.as_integer()?;
-    let lease = Lease {
-        owner: owner.to_owned(),
-        until: Timestamp::from_millis(until),
-    };
+    // Leaving a damaged lease out would make the shard look as if it had never
+    // been leased, and every attempt to take it would fail.
+    let lease = decode(&item.attributes).unwrap_or_else(|| {
+        tracing::warn!(shard, "a shard lease cannot be read; it counts as free");
+        Lease {
+            owner: String::new(),
+            until: Timestamp::from_millis(0),
+        }
+    });
     Some((
         shard,
         StoredLease {
@@ -99,6 +102,15 @@ fn decode(item: StoredItem) -> Option<(u32, StoredLease)> {
             version: item.version,
         },
     ))
+}
+
+fn decode(attributes: &Attributes) -> Option<Lease> {
+    let owner = attributes.get(attribute::LEASE_OWNER)?.as_str()?;
+    let until = attributes.get(attribute::LEASE_UNTIL)?.as_integer()?;
+    Some(Lease {
+        owner: owner.to_owned(),
+        until: Timestamp::from_millis(until),
+    })
 }
 
 #[cfg(test)]
@@ -136,5 +148,21 @@ mod tests {
         assert_eq!(repository.delete(3, &first).await, Err(KvError::Conflict));
         repository.delete(3, &second).await.unwrap();
         assert!(repository.list().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_damaged_lease_can_be_taken() {
+        let store = Arc::new(MemoryStore::new(table_schema("test")));
+        store
+            .put(&lease_key(3), Attributes::new(), Condition::Absent)
+            .await
+            .unwrap();
+        let repository = LeaseRepository::new(store);
+        let damaged = repository.list().await.unwrap().remove(&3).unwrap();
+        assert_eq!(damaged.lease.until, seconds(0));
+        repository
+            .put(3, &lease("a"), Some(&damaged.version))
+            .await
+            .unwrap();
     }
 }

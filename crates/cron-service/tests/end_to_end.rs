@@ -186,7 +186,7 @@ async fn bad_requests_get_a_clear_answer() {
 
     let huge = server
         .request(Method::POST, "/schedules/a")
-        .body("x".repeat(300 * 1024));
+        .body("x".repeat(500 * 1024));
     assert_eq!(status(huge).await, StatusCode::PAYLOAD_TOO_LARGE);
 
     let missing = server.request(Method::GET, "/schedules/missing");

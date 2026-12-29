@@ -14,6 +14,7 @@ async fn start(api_settings: &str) -> (Server, String) {
         listen = "127.0.0.1:0"
         api_keys = [{{ tenant = "acme", sha256 = "{HASH}" }}]
         api = {{ {api_settings} }}
+        store = {{ kind = "memory" }}
         "#
     ))
     .unwrap();
@@ -40,6 +41,35 @@ async fn a_tenant_over_its_rate_is_turned_away() {
             (StatusCode::TOO_MANY_REQUESTS, true),
         ]
     );
+}
+
+/// Escaping can make a body six times as long as the input in it.
+#[tokio::test]
+async fn the_largest_input_fits_however_it_is_escaped() {
+    let (_server, url) = start("").await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    let input = "\u{1}".repeat(64 * 1024);
+    let body = serde_json::json!({
+        "ScheduleExpression": "at(2000-01-01T00:00:00)",
+        "FlexibleTimeWindow": { "Mode": "OFF" },
+        "Target": { "Url": "https://example.com/", "Input": input }
+    });
+    let request = client.post(&url).bearer_auth("secret").json(&body);
+    let response = request.send().await.unwrap();
+    // It was read and understood, and refused for its time.
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.text().await.unwrap().contains("in the past"));
+}
+
+#[tokio::test]
+async fn a_badly_encoded_name_gets_a_json_error() {
+    let (_server, url) = start("").await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    let request = client.get(format!("{url}%FF")).bearer_auth("secret");
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(body["Code"], "ValidationException");
 }
 
 #[tokio::test]

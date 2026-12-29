@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use prometheus::{
-    Encoder, Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, Opts, Registry,
+    Encoder, Gauge, Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, Opts, Registry,
     TextEncoder,
 };
 
@@ -10,10 +10,13 @@ use prometheus::{
 #[derive(Clone)]
 pub struct Metrics {
     registry: Registry,
-    /// How long after its fire time each event was first attempted. This is
-    /// the one to alert on: it grows whenever the service falls behind, for
-    /// whatever reason.
-    pub start_delay: Histogram,
+    /// How long after its fire time each event was first attempted, or given
+    /// up without an attempt. It says nothing about events that are still
+    /// waiting, so alert on `oldest_due` and `polls` as well.
+    start_delay: Histogram,
+    /// How long the schedule at the front of this worker's shards has been due.
+    /// It keeps growing while polls work and nothing can be claimed.
+    oldest_due: Gauge,
     /// Attempts by outcome.
     pub attempts: IntCounterVec,
     /// Events put off because their tenant had no capacity left.
@@ -33,11 +36,15 @@ impl Metrics {
         let start_delay = Histogram::with_opts(
             HistogramOpts::new(
                 "cron_start_delay_seconds",
-                "Time from an event's fire time to its first attempt",
+                "Time from an event's fire time to its first attempt or its expiry",
             )
             .buckets(vec![
                 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 1800.0,
             ]),
+        )?;
+        let oldest_due = Gauge::new(
+            "cron_oldest_due_seconds",
+            "How long the longest waiting schedule has been due, at the last poll",
         )?;
         let attempts = IntCounterVec::new(
             Opts::new("cron_attempts_total", "Delivery attempts by outcome"),
@@ -58,6 +65,7 @@ impl Metrics {
             &["status"],
         )?;
         registry.register(Box::new(start_delay.clone()))?;
+        registry.register(Box::new(oldest_due.clone()))?;
         registry.register(Box::new(attempts.clone()))?;
         registry.register(Box::new(postponed.clone()))?;
         registry.register(Box::new(in_flight.clone()))?;
@@ -67,6 +75,7 @@ impl Metrics {
         Ok(Self {
             registry,
             start_delay,
+            oldest_due,
             attempts,
             postponed,
             in_flight,
@@ -84,8 +93,12 @@ impl Metrics {
         self.polls.with_label_values(&[result]).inc();
     }
 
-    pub fn first_attempt(&self, delay: Duration) {
+    pub fn start_delay(&self, delay: Duration) {
         self.start_delay.observe(delay.as_secs_f64());
+    }
+
+    pub fn oldest_due(&self, age: Duration) {
+        self.oldest_due.set(age.as_secs_f64());
     }
 
     /// Everything in the Prometheus text format.
@@ -104,7 +117,7 @@ mod tests {
     fn renders_what_was_recorded() {
         let metrics = Metrics::new().unwrap();
         metrics.attempt("delivered");
-        metrics.first_attempt(Duration::from_secs(1));
+        metrics.start_delay(Duration::from_secs(1));
         let text = metrics.render().unwrap();
         assert!(text.contains(r#"cron_attempts_total{outcome="delivered"} 1"#));
         assert!(text.contains("cron_start_delay_seconds_count 1"));

@@ -5,6 +5,7 @@
 //! | Item | Partition key | Sort key |
 //! |---|---|---|
 //! | Schedule | `schedule#<tenant>#<name>` | `schedule` |
+//! | Large input | `schedule#<tenant>#<name>` | `input#<event id>` |
 //! | Shard lease | `shard-leases` | `<shard, two digits>` |
 //!
 //! A schedule with work left to do has a `dueAt` attribute, which puts it in
@@ -16,20 +17,29 @@ mod schedules;
 
 use std::collections::BTreeMap;
 
-use kv::{IndexSchema, TableSchema, ValueType};
+use kv::{
+    Attributes, Condition, IndexQuery, IndexSchema, Key, KvError, KvStore, PartitionQuery,
+    TableSchema, ValueType, Version,
+};
 
 pub use leases::{Lease, LeaseRepository};
 pub use schedules::{
-    CreateOutcome, DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule,
+    CreateOutcome, DuePage, DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule,
 };
 
 /// How many parts the due index is split into. Workers divide the shards
 /// between them, and a store's limits on one index key apply to each shard.
 ///
 /// A schedule stays in the shard it was created in, so this can be raised but
-/// not lowered: nobody would look at the shards that were removed. All workers
-/// must run with the new number before any server creates schedules with it.
+/// not lowered: nobody would look at the shards that were removed. Raising it
+/// takes two deployments. First raise this number, and `max_shards` in the
+/// configuration if the servers could not hold all shards otherwise. Once
+/// every server runs that version, raise [`SHARDS_IN_USE`].
 pub const SHARD_COUNT: u32 = 16;
+
+/// How many of the shards new schedules are spread over.
+const SHARDS_IN_USE: u32 = 16;
+const _: () = assert!(SHARDS_IN_USE <= SHARD_COUNT);
 
 const DUE_INDEX: &str = "due";
 
@@ -41,6 +51,8 @@ mod attribute {
     pub const DUE_AT: &str = "dueAt";
     pub const EXPIRES_AT: &str = "expiresAt";
     pub const SCHEDULE: &str = "schedule";
+    pub const INPUT_KEY: &str = "inputKey";
+    pub const INPUT: &str = "input";
     pub const LEASE_OWNER: &str = "leaseOwner";
     pub const LEASE_UNTIL: &str = "leaseUntil";
 }
@@ -59,6 +71,8 @@ pub fn table_schema(table_name: &str) -> TableSchema {
         (attribute::DUE_AT, Integer),
         (attribute::EXPIRES_AT, Integer),
         (attribute::SCHEDULE, String),
+        (attribute::INPUT_KEY, String),
+        (attribute::INPUT, String),
         (attribute::LEASE_OWNER, String),
         (attribute::LEASE_UNTIL, Integer),
     ];
@@ -71,5 +85,64 @@ pub fn table_schema(table_name: &str) -> TableSchema {
             sort_attribute: attribute::DUE_AT.to_owned(),
         }],
         expiry_attribute: Some(attribute::EXPIRES_AT.to_owned()),
+    }
+}
+
+/// Tries every kind of access that the service needs and changes nothing, so
+/// that a wrong table name or a missing permission shows when a server starts.
+pub async fn check_access(store: &dyn KvStore) -> Result<(), KvError> {
+    let key = Key::new("access-check", "access-check");
+    store.get(&key).await?;
+    store
+        .query(&PartitionQuery {
+            partition: key.partition.clone(),
+            limit: 1,
+            cursor: None,
+        })
+        .await?;
+    store
+        .query_index(&IndexQuery {
+            index: DUE_INDEX.to_owned(),
+            partition: 0.into(),
+            up_to: 0.into(),
+            limit: 1,
+        })
+        .await?;
+    // No item has this version, so a store that allows writes answers that
+    // the item has changed.
+    let version = Version::new("none");
+    let condition = Condition::Unchanged(version.clone());
+    let writes = [
+        store
+            .put(&key, Attributes::new(), condition)
+            .await
+            .map(|_| ()),
+        store.delete(&key, &version).await,
+    ];
+    for result in writes {
+        match result {
+            Ok(()) | Err(KvError::Conflict) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use kv::MemoryStore;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn checking_access_finds_a_missing_index_and_changes_nothing() {
+        let store = MemoryStore::new(table_schema("test"));
+        assert_eq!(check_access(&store).await, Ok(()));
+        let key = Key::new("access-check", "access-check");
+        assert_eq!(store.get(&key).await, Ok(None));
+
+        let mut schema = table_schema("test");
+        schema.indexes.clear();
+        assert!(check_access(&MemoryStore::new(schema)).await.is_err());
     }
 }

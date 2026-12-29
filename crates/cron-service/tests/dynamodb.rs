@@ -10,13 +10,13 @@ use axum::Router;
 use axum::http::HeaderMap;
 use axum::routing::post;
 use chrono::{DateTime, Utc};
-use cron_service::{Config, Server};
+use cron_service::{Config, Server, StartError};
 use reqwest::Client;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-fn config(table: &str) -> Config {
+fn config(table: &str, create_table: bool) -> Config {
     let endpoint = std::env::var("DYNAMODB_ENDPOINT")
         .expect("DYNAMODB_ENDPOINT must be set to the address of DynamoDB Local");
     Config::parse(&format!(
@@ -29,12 +29,19 @@ fn config(table: &str) -> Config {
         kind = "dynamodb"
         table = "{table}"
         endpoint = "{endpoint}"
-        create_table = true
+        create_table = {create_table}
         [delivery]
         allow_any_address = true
         "#
     ))
     .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs DynamoDB Local"]
+async fn a_server_does_not_start_without_its_table() {
+    let error = Server::start(config("no-such-table", false)).await.err();
+    assert!(matches!(error, Some(StartError::Store(_))), "{error:?}");
 }
 
 /// Two servers share a table. The one that accepted the schedule goes away,
@@ -56,10 +63,12 @@ async fn a_schedule_outlives_the_server_that_accepted_it() {
 
     let nanos = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
     let table = format!("cron-service-{nanos}");
-    let first = Server::start(config(&table)).await.unwrap();
-    let second = Server::start(config(&table)).await.unwrap();
+    let first = Server::start(config(&table, true)).await.unwrap();
+    let second = Server::start(config(&table, false)).await.unwrap();
 
     let time: DateTime<Utc> = (SystemTime::now() + Duration::from_secs(3)).into();
+    // Large enough to be stored apart from the schedule.
+    let input = "hello".repeat(2000);
     let client = Client::builder().no_proxy().build().unwrap();
     let created: Value = client
         .post(format!("http://{}/schedules/a", first.address()))
@@ -67,7 +76,7 @@ async fn a_schedule_outlives_the_server_that_accepted_it() {
         .json(&json!({
             "ScheduleExpression": time.format("at(%Y-%m-%dT%H:%M:%S)").to_string(),
             "FlexibleTimeWindow": { "Mode": "OFF" },
-            "Target": { "Url": hook_url, "Input": "hello" }
+            "Target": { "Url": hook_url, "Input": input }
         }))
         .send()
         .await
@@ -81,7 +90,7 @@ async fn a_schedule_outlives_the_server_that_accepted_it() {
     let delivery = tokio::time::timeout(Duration::from_secs(30), received.recv());
     let (event_id, body) = delivery.await.unwrap().unwrap();
     assert_eq!(event_id, created["EventId"].as_str().unwrap());
-    assert_eq!(body, "hello");
+    assert_eq!(body, input);
 
     let url = format!("http://{}/schedules/a", second.address());
     for _ in 0..50 {

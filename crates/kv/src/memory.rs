@@ -5,8 +5,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 
 use crate::{
-    Attributes, Condition, Cursor, IndexQuery, Key, KvError, KvStore, Page, PartitionQuery,
-    StoredItem, TableSchema, Value, Version,
+    Attributes, Condition, Cursor, IndexEntry, IndexQuery, Key, KvError, KvStore, Page,
+    PartitionQuery, StoredItem, TableSchema, Value, Version,
 };
 
 type Now = Arc<dyn Fn() -> SystemTime + Send + Sync>;
@@ -201,7 +201,7 @@ impl KvStore for MemoryStore {
         Ok(Page { items, cursor })
     }
 
-    async fn query_index(&self, query: &IndexQuery) -> Result<Vec<Key>, KvError> {
+    async fn query_index(&self, query: &IndexQuery) -> Result<Vec<IndexEntry>, KvError> {
         self.schema.check_index_query(query)?;
         let mut state = self.lock();
         state.apply_visible_index_changes((self.now)());
@@ -215,7 +215,10 @@ impl KvStore for MemoryStore {
             .flatten()
             .take_while(|(sort, _)| *sort <= query.up_to)
             .take(query.limit)
-            .map(|(_, key)| key.clone())
+            .map(|(sort, key)| IndexEntry {
+                key: key.clone(),
+                sort: sort.clone(),
+            })
             .collect())
     }
 

@@ -63,8 +63,8 @@ impl ShardLeases {
             .collect()
     }
 
-    /// Renews leases and takes free shards, a few times per lease length. One
-    /// or two refreshes can fail without a lease running out.
+    /// Renews leases and takes free shards, about three times per lease
+    /// length, so one refresh can fail without a lease running out.
     pub async fn refresh_if_due(&mut self) {
         let now = self.clock.now();
         if now < self.next_refresh {

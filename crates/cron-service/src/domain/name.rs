@@ -8,13 +8,16 @@ const MAX_LENGTH: usize = 64;
 /// The name of a schedule or a tenant.
 ///
 /// The allowed characters are safe in a URL path and in a storage key, and
-/// leave out `#`, which separates the parts of a storage key.
+/// leave out `#`, which separates the parts of a storage key. `.` and `..` are
+/// refused because HTTP clients take them for steps in a path.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Name(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("must be 1 to {MAX_LENGTH} letters, digits, hyphens, underscores or periods")]
+#[error(
+    "must be 1 to {MAX_LENGTH} letters, digits, hyphens, underscores or periods, and not \".\" or \"..\""
+)]
 pub struct InvalidName;
 
 impl Name {
@@ -28,7 +31,8 @@ impl TryFrom<String> for Name {
 
     fn try_from(text: String) -> Result<Self, InvalidName> {
         let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
-        if (1..=MAX_LENGTH).contains(&text.len()) && text.bytes().all(allowed) {
+        let is_path_step = text == "." || text == "..";
+        if (1..=MAX_LENGTH).contains(&text.len()) && text.bytes().all(allowed) && !is_path_step {
             Ok(Self(text))
         } else {
             Err(InvalidName)
@@ -65,7 +69,7 @@ mod tests {
         for text in ["a", "Send-invoice_42.v1", &"x".repeat(64)] {
             assert!(Name::try_from(text).is_ok(), "{text}");
         }
-        for text in ["", "a b", "a#b", "a/b", "é", &"x".repeat(65)] {
+        for text in ["", ".", "..", "a b", "a#b", "a/b", "é", &"x".repeat(65)] {
             assert_eq!(Name::try_from(text), Err(InvalidName), "{text}");
         }
     }

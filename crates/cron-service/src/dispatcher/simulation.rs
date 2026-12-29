@@ -14,8 +14,8 @@ use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
 use kv::{
-    Attributes, Condition, IndexQuery, Key, KvError, KvStore, MemoryStore, Page, PartitionQuery,
-    StoredItem, Version,
+    Attributes, Condition, IndexEntry, IndexQuery, Key, KvError, KvStore, MemoryStore, Page,
+    PartitionQuery, StoredItem, Version,
 };
 use tokio::task::JoinHandle;
 
@@ -51,6 +51,8 @@ struct FaultyStore {
     inner: MemoryStore,
     random: Arc<Random>,
     fault_rate: f64,
+    /// The answers to this many of the next writes are lost.
+    answers_to_lose: Mutex<u32>,
 }
 
 impl FaultyStore {
@@ -88,7 +90,7 @@ impl KvStore for FaultyStore {
         self.call(self.inner.query(query)).await
     }
 
-    async fn query_index(&self, query: &IndexQuery) -> Result<Vec<Key>, KvError> {
+    async fn query_index(&self, query: &IndexQuery) -> Result<Vec<IndexEntry>, KvError> {
         self.call(self.inner.query_index(query)).await
     }
 
@@ -98,7 +100,17 @@ impl KvStore for FaultyStore {
         attributes: Attributes,
         condition: Condition,
     ) -> Result<Version, KvError> {
-        self.call(self.inner.put(key, attributes, condition)).await
+        let version = self
+            .call(self.inner.put(key, attributes, condition))
+            .await?;
+        // Shard leases are written as well, and are not what the tests are
+        // about.
+        let mut answers_to_lose = self.answers_to_lose.lock().unwrap();
+        if *answers_to_lose > 0 && key.partition.starts_with("schedule#") {
+            *answers_to_lose -= 1;
+            return Err(KvError::Unavailable("answer lost".to_owned()));
+        }
+        Ok(version)
     }
 
     async fn delete(&self, key: &Key, version: &Version) -> Result<(), KvError> {
@@ -123,12 +135,14 @@ struct RecordingTarget {
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
     healthy: bool,
+    /// The longest time an answer takes.
+    longest_answer: Duration,
 }
 
 #[async_trait]
 impl Deliver for RecordingTarget {
     async fn deliver(&self, schedule: &Schedule) -> Result<(), DeliveryError> {
-        let State::Delivering { claimed_until } = schedule.state else {
+        let State::Delivering { claimed_until, .. } = schedule.state else {
             panic!("delivered without a claim: {schedule:?}");
         };
         let index = {
@@ -147,7 +161,7 @@ impl Deliver for RecordingTarget {
         } else {
             self.random.fraction()
         };
-        let delay = Duration::from_millis((self.random.fraction() * 2000.0) as u64);
+        let delay = self.longest_answer.mul_f64(self.random.fraction());
         tokio::time::sleep(delay).await;
         let result = match choice {
             c if c < 0.60 => Ok(()),
@@ -172,6 +186,10 @@ struct World {
 
 impl World {
     fn new(seed: u64, healthy: bool) -> Self {
+        Self::with_target(seed, healthy, Duration::from_secs(2))
+    }
+
+    fn with_target(seed: u64, healthy: bool, longest_answer: Duration) -> Self {
         let clock = Arc::new(TokioClock::starting_at(seconds(0)));
         let random = Arc::new(Random::from_seed(seed));
         let store_clock = clock.clone();
@@ -187,12 +205,14 @@ impl World {
                 inner,
                 random: random.clone(),
                 fault_rate: if healthy { 0.0 } else { 0.03 },
+                answers_to_lose: Mutex::new(0),
             }),
             target: Arc::new(RecordingTarget {
                 attempts: Mutex::default(),
                 clock: clock.clone(),
                 random: random.clone(),
                 healthy,
+                longest_answer,
             }),
             clock,
             random,
@@ -503,4 +523,100 @@ async fn a_tenant_with_a_backlog_does_not_block_others() {
     tokio::time::sleep(Duration::from_secs(60 + 60)).await;
     let attempts = world.target.attempts.lock().unwrap().clone();
     assert!(attempts.iter().any(|attempt| attempt.schedule == quick));
+}
+
+/// The claim was stored, so the event has to be sent under it. Otherwise an
+/// event without retries would fail although nobody had called its target.
+#[tokio::test(start_paused = true)]
+async fn an_event_is_sent_when_the_answer_to_its_claim_is_lost() {
+    let world = World::new(3, true);
+    let service = world.service();
+    let mut request = test_request(seconds(10));
+    request.retry.max_retries = 0;
+    let (tenant, name) = (name("acme"), name("once"));
+    service
+        .create(tenant.clone(), name.clone(), request, None)
+        .await
+        .unwrap();
+    *world.store.answers_to_lose.lock().unwrap() = 1;
+
+    let (_worker, _) = world.start_worker(Settings {
+        max_shards: 16,
+        ..settings()
+    });
+    tokio::time::sleep(Duration::from_secs(200)).await;
+    assert_eq!(world.target.attempts.lock().unwrap().len(), 1);
+    let schedule = service.get(&tenant, &name).await.unwrap();
+    assert!(
+        matches!(schedule.state, State::Delivered { .. }),
+        "{schedule:?}"
+    );
+}
+
+/// Creates many events of one tenant and, due a second later, one of another.
+/// Returns how late that one was, and how many of the others had been
+/// attempted ten seconds after they were due.
+async fn delay_behind_a_backlog(longest_answer: Duration) -> (Duration, usize) {
+    const BACKLOG: usize = 3000;
+    let world = World::with_target(4, true, longest_answer);
+    let service = world.service();
+    let start = 1000;
+    let due_at = |start| {
+        let mut request = test_request(seconds(start));
+        request.window = crate::domain::Window::new(seconds(start), Duration::ZERO).unwrap();
+        request
+    };
+    join_all((0..BACKLOG).map(|index| {
+        let name = name(&format!("n{index}"));
+        service.create("noisy".try_into().unwrap(), name, due_at(start), None)
+    }))
+    .await
+    .into_iter()
+    .for_each(|created| {
+        created.unwrap();
+    });
+    service
+        .create(name("quiet"), name("quiet"), due_at(start + 1), None)
+        .await
+        .unwrap();
+
+    let (_worker, _) = world.start_worker(Settings {
+        max_shards: 16,
+        poll_limit: 100,
+        max_in_flight: 200,
+        max_in_flight_per_tenant: 50,
+        ..settings()
+    });
+    tokio::time::sleep(seconds(start + 60).since(world.clock.now())).await;
+    let attempts = world.target.attempts.lock().unwrap();
+    let is_running = |attempt: &Attempt, now| {
+        attempt.started <= now && attempt.ended.is_none_or(|ended| now < ended)
+    };
+    let most_at_once = attempts
+        .iter()
+        .map(|a| attempts.iter().filter(|b| is_running(b, a.started)).count())
+        .max();
+    // The noisy tenant's limit, and the quiet tenant's one event.
+    assert!(most_at_once <= Some(51), "{most_at_once:?} at once");
+    let quiet = attempts.iter().find(|a| a.schedule == name("quiet"));
+    let early = attempts
+        .iter()
+        .filter(|a| a.started < seconds(start + 10))
+        .count();
+    (quiet.unwrap().started.since(seconds(start + 1)), early)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_backlog_does_not_delay_other_tenants_when_its_target_is_slow() {
+    let (delay, _) = delay_behind_a_backlog(Duration::from_secs(9)).await;
+    assert!(delay < Duration::from_secs(8), "{delay:?}");
+}
+
+/// A free slot has to be used at once. Filling the 50 slots once per poll would
+/// allow about 500 attempts in ten seconds.
+#[tokio::test(start_paused = true)]
+async fn a_backlog_clears_quickly_when_its_target_is_fast() {
+    let (delay, early) = delay_behind_a_backlog(Duration::from_millis(20)).await;
+    assert!(delay < Duration::from_secs(8), "{delay:?}");
+    assert!(early > 1500, "only {early} were attempted");
 }

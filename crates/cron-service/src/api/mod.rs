@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
+use axum::extract::rejection::{BytesRejection, PathRejection};
 use axum::extract::{DefaultBodyLimit, Extension, Path, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
@@ -29,12 +30,12 @@ use crate::service::ScheduleService;
 use auth::ApiKeys;
 pub use auth::{ApiKey, hash_key};
 use error::ApiError;
-use json::{CreateScheduleBody, ScheduleBody};
+use json::{CreateScheduleBody, MAX_INPUT_BYTES, ScheduleBody};
 use rate_limit::RateLimits;
 
 /// Leaves room for an input of the largest allowed size after JSON has
-/// escaped it.
-const MAX_BODY_BYTES: usize = 256 * 1024;
+/// escaped it, which can turn one byte into six, and for the other fields.
+const MAX_BODY_BYTES: usize = 6 * MAX_INPUT_BYTES + 16 * 1024;
 
 pub struct Settings {
     pub request_timeout: Duration,
@@ -133,11 +134,15 @@ impl Api {
     }
 }
 
+/// The name as it stands in the URL. A handler that took the path directly
+/// would leave the answer to a bad one to axum, which does not send JSON.
+type ScheduleName = Result<Path<String>, PathRejection>;
+
 async fn create_schedule(
     State(api): State<Arc<Api>>,
     Extension(tenant): Extension<Name>,
-    Path(name): Path<String>,
-    body: Result<Bytes, axum::extract::rejection::BytesRejection>,
+    name: ScheduleName,
+    body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
     let body = body.map_err(|rejection| match rejection.status() {
@@ -156,7 +161,7 @@ async fn create_schedule(
 async fn get_schedule(
     State(api): State<Arc<Api>>,
     Extension(tenant): Extension<Name>,
-    Path(name): Path<String>,
+    name: ScheduleName,
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let schedule = api.service.get(&tenant, &parse_name(name)?).await?;
     Ok(Json(schedule.into()))
@@ -165,7 +170,7 @@ async fn get_schedule(
 async fn cancel_schedule(
     State(api): State<Arc<Api>>,
     Extension(tenant): Extension<Name>,
-    Path(name): Path<String>,
+    name: ScheduleName,
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let schedule = api.service.cancel(&tenant, &parse_name(name)?).await?;
     Ok(Json(schedule.into()))
@@ -184,6 +189,9 @@ async fn render_metrics(State(api): State<Arc<Api>>) -> Result<String, ApiError>
         .map_err(|error| ApiError::Internal(error.to_string()))
 }
 
-fn parse_name(name: String) -> Result<Name, ApiError> {
+fn parse_name(name: ScheduleName) -> Result<Name, ApiError> {
+    let Path(name) = name.map_err(|_| {
+        ApiError::Validation("the schedule name is not encoded correctly".to_owned())
+    })?;
     Name::try_from(name).map_err(|error| ApiError::Validation(format!("the schedule name {error}")))
 }

@@ -8,14 +8,16 @@
 //! ```
 //!
 //! `domain` holds the rules that all of these use and depends on none of them.
-//! The API and the dispatcher share nothing but the store, so either can fail
-//! or be busy without affecting the other.
+//! The API and the dispatcher exchange nothing except through the store, so any
+//! server can deliver what another one accepted. Within a server they share the
+//! process: if either of them stops, the server exits so that it is replaced.
 
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 mod api;
 mod clock;
 mod config;
+mod connections;
 mod delivery;
 pub mod dev;
 mod dispatcher;

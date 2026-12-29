@@ -59,6 +59,8 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 
 - Times are in UTC. `rate(...)`, `cron(...)` and unknown fields are errors.
 - With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, it fires at the given time, plus up to about a second for polling.
+- An event that fires late because its create call arrived late still gets its full `MaximumEventAgeInSeconds`.
+- With `MaximumRetryAttempts` set to 0, an event is attempted at most once. If a server crashes just before it sends the event, the event fails without having been sent.
 - Repeating a create call with the same `ClientToken` returns the existing schedule. After a timeout or status 503, repeat the call.
 - A finished schedule can be read for 7 days, and its name can be used again after that.
 
@@ -103,7 +105,7 @@ DYNAMODB_LOCAL_DIR=<directory> scripts/test-dynamodb.sh   # the DynamoDB tests; 
 SIMULATION_SEED=17 cargo test simulation             # replay one simulated run
 ```
 
-The simulation runs several workers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation.
+The simulation runs several workers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation. Other tests in the same file check that one tenant's backlog does not hold up another tenant.
 
 ## Running it in production
 
@@ -116,9 +118,15 @@ target/release/cron-service serve --config config.toml
 
 - **Run at least three servers** in different availability zones, all with the same configuration. Each serves the API and delivers events. Set `dispatcher.max_shards` so that the servers left after losing a zone still cover all 16 shards. If they do not, servers log a warning and some events wait.
 - **Use the DynamoDB store.** The in-memory store loses every schedule when the process stops.
-- **To stop a server,** take it out of the load balancer, then send SIGTERM. A server that is killed loses nothing, but callers with a request in flight have to repeat it.
-- **Alert on `cron_start_delay_seconds`,** which grows whenever events start late, and on a drop in the rate of `cron_shard_polls_total{result="ok"}`, which means that shards are not being polled.
-- **Capacity:** a server starts at most `max_in_flight` deliveries at a time, and a shard yields at most `poll_limit` events per poll.
+- **Give a server access to the whole table:** `GetItem`, `Query` (also on the index), `PutItem`, `DeleteItem` and `DescribeTimeToLive`, and with `create_table` also `CreateTable`, `DescribeTable` and `UpdateTimeToLive`. It tests its access when it starts, and exits if something is missing.
+- **Set the limit on open files** well above `api.max_connections`, `dispatcher.max_in_flight` and the connections to DynamoDB together.
+- **To stop a server,** take it out of the load balancer, then send SIGTERM. Allow it 25 seconds before you kill it. A server that is killed loses nothing, but callers with a request in flight have to repeat it.
+- **Alert on `cron_start_delay_seconds`,** which grows when events start late, on `cron_oldest_due_seconds`, which grows when due events are found but not started, and on a drop in the rate of `cron_shard_polls_total{result="ok"}`, which means that shards are not being polled. No single one of them covers every failure.
+- **Capacity:** a server makes at most `max_in_flight` deliveries at once, and `max_in_flight_per_tenant` for one tenant. It starts the next one as soon as one finishes. A shard yields at most `poll_limit` events per poll. While there are more, the server polls up to ten times as often.
+
+### Upgrades that change the stored form
+
+A server refuses to read a schedule that contains a field it does not know, because writing it back would erase the field. Such a change therefore takes two deployments: first a version that can read the new form, and once all servers run it, a version that writes it. `SHARD_COUNT` in `repository/mod.rs` describes how to add shards.
 
 ## Not included yet
 

@@ -206,7 +206,13 @@ async fn pages_through_a_partition_in_byte_order(store: &dyn KvStore) {
 async fn wait_for_index(store: &dyn KvStore, query: &IndexQuery, expected: &[Key]) {
     let deadline = tokio::time::Instant::now() + INDEX_DEADLINE;
     loop {
-        let found = store.query_index(query).await.unwrap();
+        let entries = store.query_index(query).await.unwrap();
+        assert!(
+            entries.is_sorted_by_key(|entry| &entry.sort)
+                && entries.iter().all(|entry| entry.sort <= query.up_to),
+            "wrong sort values: {entries:?}"
+        );
+        let found: Vec<_> = entries.into_iter().map(|entry| entry.key).collect();
         if found == expected {
             return;
         }

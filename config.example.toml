@@ -12,17 +12,19 @@ listen = "0.0.0.0:8080"
 tenant = "acme"
 sha256 = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b" # "secret"
 
-# `kind = "memory"` needs nothing else, and loses everything on exit.
+# Required. `kind = "memory"` needs nothing else, and loses everything on exit.
+# With DynamoDB, a server checks at startup that it can read and write the table.
 [store]
 kind = "dynamodb" # Needs a build with --features dynamodb.
 table = "cron-service"
-create_table = false # Creates the table and its index if they are missing.
+create_table = false # Creates what is missing, and turns on deletion by `expiresAt`.
 call_timeout_ms = 2000
 # endpoint = "http://127.0.0.1:8000" # DynamoDB Local.
 
 [api]
 request_timeout_ms = 5000
 max_concurrent_requests = 500 # Requests beyond this get status 503.
+max_connections = 2000 # Keep this below the process's limit on open files.
 requests_per_second = 50.0 # For each tenant.
 burst = 100
 
@@ -36,7 +38,7 @@ poll_interval_ms = 1000
 poll_limit = 100 # Schedules read per shard and poll.
 max_in_flight = 200
 max_in_flight_per_tenant = 50
-claim_ms = 30000 # Must outlast a delivery and two store calls.
+claim_ms = 30000 # Must outlast a delivery and four store calls.
 # There are 16 shards. With several workers, choose a number that still covers
 # all of them after losing one worker (or zone). Three workers: 16 / 2 = 8.
 max_shards = 16
