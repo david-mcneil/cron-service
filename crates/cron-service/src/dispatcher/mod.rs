@@ -2,8 +2,9 @@
 //!
 //! Any number of workers can run this against the same table:
 //!
-//! 1. Each worker leases some shards of the due index and polls only those.
-//!    This saves duplicate polling and nothing depends on it for correctness.
+//! 1. The workers divide the shards of the due index evenly, by means of leases,
+//!    and each polls only its own, see [`ShardLeases`].
+//!    This saves duplicate polling, and nothing depends on it for correctness.
 //! 2. Before calling a target, a worker claims the schedule with a
 //!    compare-and-swap, so of all the workers that found it, one goes ahead.
 //! 3. The claim has a time limit. If the worker disappears, the schedule comes
@@ -66,7 +67,6 @@ pub struct Settings {
     /// How long a claim lasts. It has to cover the delivery and the store calls
     /// before and after it.
     pub claim_length: Duration,
-    pub max_shards: usize,
     pub lease_length: Duration,
     /// How long deliveries may take to finish when the service is stopping.
     pub drain_timeout: Duration,
@@ -85,7 +85,7 @@ pub struct Dependencies {
 /// How far the polls of one shard have got. They go through it page by page,
 /// and start again at the front once they have reached the end of what is due.
 #[derive(Default)]
-struct Progress {
+struct Position {
     /// Where the next poll starts, or `None` for the front.
     next: Option<Cursor>,
     /// When the schedule at the front was due, as of the last poll there.
@@ -98,7 +98,7 @@ pub struct Dispatcher {
     shards: ShardLeases,
     worker: Arc<Worker>,
     backlog: Backlog,
-    progress: BTreeMap<u32, Progress>,
+    positions: BTreeMap<u32, Position>,
     delivery_slots: Arc<Semaphore>,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
@@ -115,13 +115,7 @@ impl Dispatcher {
             random,
             metrics,
         } = dependencies;
-        let shards = ShardLeases::new(
-            leases,
-            settings.max_shards,
-            settings.lease_length,
-            clock.clone(),
-            random.clone(),
-        );
+        let shards = ShardLeases::new(leases, settings.lease_length, clock.clone(), random.clone());
         let worker = Arc::new(Worker {
             schedules: schedules.clone(),
             target,
@@ -134,7 +128,7 @@ impl Dispatcher {
         });
         Self {
             backlog: Backlog::new(settings.max_in_flight_per_tenant),
-            progress: BTreeMap::new(),
+            positions: BTreeMap::new(),
             delivery_slots: Arc::new(Semaphore::new(settings.max_in_flight)),
             settings,
             schedules,
@@ -183,11 +177,11 @@ impl Dispatcher {
     /// whether any of them failed.
     async fn poll(&mut self) -> bool {
         let shards = self.shards.held();
-        self.progress.retain(|shard, _| shards.contains(shard));
+        self.positions.retain(|shard, _| shards.contains(shard));
         self.backlog.prepare_for_poll();
         let now = self.clock.now();
         let queries = shards.iter().map(|shard| {
-            let cursor = self.progress.get(shard).and_then(|p| p.next.clone());
+            let cursor = self.positions.get(shard).and_then(|p| p.next.clone());
             self.schedules
                 .find_due(*shard, now, self.settings.poll_limit, cursor)
         });
@@ -195,14 +189,14 @@ impl Dispatcher {
 
         let mut failed = false;
         for (shard, result) in shards.into_iter().zip(results) {
-            let progress = self.progress.entry(shard).or_default();
+            let position = self.positions.entry(shard).or_default();
             match result {
                 Ok(page) => {
                     self.metrics.poll("ok");
-                    if progress.next.is_none() {
-                        progress.front = page.schedules.first().map(|due| due.due_at);
+                    if position.next.is_none() {
+                        position.front = page.schedules.first().map(|due| due.due_at);
                     }
-                    progress.next = page.next;
+                    position.next = page.next;
                     self.backlog.add(page.schedules);
                 }
                 Err(error) => {
@@ -213,7 +207,7 @@ impl Dispatcher {
             }
         }
         // If a poll fails, what it found last time keeps getting older.
-        let oldest = self.progress.values().filter_map(|p| p.front).min();
+        let oldest = self.positions.values().filter_map(|p| p.front).min();
         let age = oldest.map_or(Duration::ZERO, |due_at| now.since(due_at));
         self.metrics.oldest_due(age);
         failed
@@ -233,7 +227,7 @@ impl Dispatcher {
         let pause = self.random.around(self.settings.poll_interval);
         let usual = Instant::now() + pause;
         let sooner = Instant::now() + pause / CATCH_UP_FACTOR;
-        let is_between_pages = self.progress.values().any(|p| p.next.is_some());
+        let is_between_pages = self.positions.values().any(|p| p.next.is_some());
         // This is the only place that starts work, so nothing starts once the
         // worker has been told to stop.
         while !stop.is_cancelled() {

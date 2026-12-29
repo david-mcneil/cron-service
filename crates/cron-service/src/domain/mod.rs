@@ -11,6 +11,6 @@ mod window;
 
 pub use name::{InvalidName, Name};
 pub use retry::{RetryPolicy, retry_delay};
-pub use schedule::{Event, Refusal, Request, Schedule, State, Target};
+pub use schedule::{Event, Progress, Refusal, Request, Schedule, State, Target};
 pub use time::Timestamp;
 pub use window::{END_MARGIN, Window, WindowError};

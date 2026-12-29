@@ -17,7 +17,7 @@ use aws_sdk_dynamodb::Client;
 use aws_sdk_dynamodb::error::{DisplayErrorContext, ProvideErrorMetadata, SdkError};
 use aws_sdk_dynamodb::types::AttributeValue;
 use kv::{
-    Attributes, Condition, Cursor, IndexPage, IndexQuery, Key, KvError, KvStore, Page,
+    Attributes, Changes, Condition, Cursor, IndexPage, IndexQuery, Key, KvError, KvStore, Page,
     PartitionQuery, StoredItem, TableSchema, ValueType, Version,
 };
 use uuid::Uuid;
@@ -195,6 +195,52 @@ impl KvStore for DynamoDbStore {
         };
         request.send().await.map_err(to_kv_error)?;
         Ok(version)
+    }
+
+    async fn update(
+        &self,
+        key: &Key,
+        changes: Changes,
+        version: &Version,
+    ) -> Result<Version, KvError> {
+        self.schema.check_update(key, &changes)?;
+        let next = Version::new(Uuid::new_v4().to_string());
+        let mut request = self
+            .client
+            .update_item()
+            .table_name(&self.schema.name)
+            .key(PARTITION, string(&key.partition))
+            .key(SORT, string(&key.sort))
+            .condition_expression("#version = :expected")
+            .expression_attribute_names("#version", VERSION)
+            .expression_attribute_values(":expected", string(version.as_str()))
+            .expression_attribute_values(":next", string(next.as_str()));
+        // Names go in by reference, since some are reserved words.
+        let mut set = vec!["#version = :next".to_owned()];
+        let mut remove = Vec::new();
+        for (index, (name, value)) in changes.into_iter().enumerate() {
+            request = request.expression_attribute_names(format!("#a{index}"), name);
+            match value {
+                Some(value) => {
+                    set.push(format!("#a{index} = :a{index}"));
+                    request = request.expression_attribute_values(
+                        format!(":a{index}"),
+                        convert::to_attribute(&value),
+                    );
+                }
+                None => remove.push(format!("#a{index}")),
+            }
+        }
+        let mut expression = format!("SET {}", set.join(", "));
+        if !remove.is_empty() {
+            expression += &format!(" REMOVE {}", remove.join(", "));
+        }
+        request
+            .update_expression(expression)
+            .send()
+            .await
+            .map_err(to_kv_error)?;
+        Ok(next)
     }
 
     async fn delete(&self, key: &Key, version: &Version) -> Result<(), KvError> {

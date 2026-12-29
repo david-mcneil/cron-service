@@ -116,9 +116,9 @@ target/release/cron-service serve --config config.toml
 
 `config.example.toml` explains every setting.
 
-- **Run at least three servers** in different availability zones, all with the same configuration. Each serves the API and delivers events. Set `dispatcher.max_shards` so that the servers left after losing a zone still cover all 16 shards. If they do not, servers log a warning and some events wait.
+- **Run at least three servers** in different availability zones, all with the same configuration. Each serves the API and delivers events. The servers divide the deliveries evenly between them, and do so again whenever one is added, stops or crashes. The ones left after losing a zone have to be able to carry the whole load. More than 16 servers add no delivery capacity, because there are 16 shards to divide.
 - **Use the DynamoDB store.** The in-memory store loses every schedule when the process stops.
-- **Give a server access to the whole table:** `GetItem`, `Query` (also on the index), `PutItem`, `DeleteItem` and `DescribeTimeToLive`, and with `create_table` also `CreateTable`, `DescribeTable` and `UpdateTimeToLive`. It tests its access when it starts, and exits if something is missing.
+- **Give a server access to the whole table:** `GetItem`, `Query` (also on the index), `PutItem`, `UpdateItem`, `DeleteItem` and `DescribeTimeToLive`, and with `create_table` also `CreateTable`, `DescribeTable` and `UpdateTimeToLive`. It tests its access when it starts, and exits if something is missing.
 - **Set the limit on open files** well above `api.max_connections`, `dispatcher.max_in_flight` and the connections to DynamoDB together.
 - **To stop a server,** take it out of the load balancer, then send SIGTERM. Allow it 25 seconds before you kill it. A server that is killed loses nothing, but callers with a request in flight have to repeat it.
 - **Alert on `cron_start_delay_seconds`,** which grows when events start late, on `cron_oldest_due_seconds`, which is how long the longest waiting event in the shards of a server has been due, and on a drop in the rate of `cron_shard_polls_total{result="ok"}`, which means that shards are not being polled. No single one of them covers every failure.
@@ -126,7 +126,12 @@ target/release/cron-service serve --config config.toml
 
 ### Upgrades that change the stored form
 
-A server refuses to read a schedule that contains a field it does not know, because writing it back would erase the field. Such a change therefore takes two deployments: first a version that can read the new form, and once all servers run it, a version that writes it. The same goes for a new attribute of the item. The first commit in this repository stored schedules in another form, so do not use a table that it has written to. `SHARD_COUNT` in `repository/mod.rs` describes how to add shards.
+The item of a schedule has two JSON attributes: `schedule`, which holds what was accepted and never changes, and `progress`, which holds how far the delivery has got. A server changes `progress` and the attributes that follow from it, and leaves the rest of the item as it is.
+
+- **A new attribute** is ignored and kept by servers that do not know it. This suits data that an older server can safely ignore.
+- **A new field in `schedule` or `progress`** makes an older server refuse the schedule, because it would otherwise deliver something other than what was asked for, or erase the field. Such a change takes two deployments: first a version that can read the new form, and once all servers run it, a version that writes it.
+
+Earlier commits in this repository stored schedules in another form, so do not use a table that they have written to. `SHARD_COUNT` in `repository/mod.rs` describes how to add shards.
 
 ## Not included yet
 

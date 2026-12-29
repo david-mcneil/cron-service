@@ -16,8 +16,8 @@ use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
 use kv::{
-    Attributes, Condition, IndexPage, IndexQuery, Key, KvError, KvStore, MemoryStore, Page,
-    PartitionQuery, StoredItem, Version,
+    Attributes, Changes, Condition, IndexPage, IndexQuery, Key, KvError, KvStore, MemoryStore,
+    Page, PartitionQuery, StoredItem, Version,
 };
 use tokio::task::JoinHandle;
 
@@ -41,7 +41,6 @@ fn settings() -> Settings {
         max_in_flight_per_tenant: 5,
         delivery_timeout: Duration::from_secs(10),
         claim_length: Duration::from_secs(30),
-        max_shards: 8,
         lease_length: Duration::from_secs(15),
         drain_timeout: Duration::from_secs(5),
     }
@@ -53,6 +52,8 @@ struct FaultyStore {
     inner: MemoryStore,
     random: Arc<Random>,
     fault_rate: f64,
+    /// Ends the faults.
+    has_recovered: AtomicBool,
     /// The answers to this many of the next writes are lost.
     answers_to_lose: Mutex<u32>,
     /// Fails every write of a schedule, as if the table was throttled.
@@ -78,19 +79,52 @@ impl FaultyStore {
     ) -> Result<T, KvError> {
         self.counts.all.fetch_add(1, Relaxed);
         self.delay().await;
-        if self.random.fraction() < self.fault_rate {
+        if self.random.fraction() < self.fault_rate() {
             return Err(KvError::Unavailable("request lost".to_owned()));
         }
         let result = operation.await;
         self.delay().await;
-        if self.random.fraction() < self.fault_rate {
+        if self.random.fraction() < self.fault_rate() {
             return Err(KvError::Unavailable("answer lost".to_owned()));
         }
         result
     }
 
+    async fn write(
+        &self,
+        key: &Key,
+        operation: impl Future<Output = Result<Version, KvError>>,
+    ) -> Result<Version, KvError> {
+        // Shard leases are written as well, and are not what the tests are
+        // about.
+        let is_schedule = key.partition.starts_with("schedule#");
+        if is_schedule {
+            self.counts.schedule_writes.fetch_add(1, Relaxed);
+            if self.refuses_writes.load(Relaxed) {
+                return self
+                    .call(async { Err(KvError::Unavailable("throttled".to_owned())) })
+                    .await;
+            }
+        }
+        let version = self.call(operation).await?;
+        let mut answers_to_lose = self.answers_to_lose.lock().unwrap();
+        if *answers_to_lose > 0 && is_schedule {
+            *answers_to_lose -= 1;
+            return Err(KvError::Unavailable("answer lost".to_owned()));
+        }
+        Ok(version)
+    }
+
+    fn fault_rate(&self) -> f64 {
+        if self.has_recovered.load(Relaxed) {
+            0.0
+        } else {
+            self.fault_rate
+        }
+    }
+
     async fn delay(&self) {
-        let is_paused = self.random.fraction() < self.fault_rate / 8.0;
+        let is_paused = self.random.fraction() < self.fault_rate() / 8.0;
         let longest_ms = if is_paused { 40_000.0 } else { 25.0 };
         let delay = Duration::from_millis((self.random.fraction() * longest_ms) as u64);
         tokio::time::sleep(delay).await;
@@ -122,26 +156,18 @@ impl KvStore for FaultyStore {
         attributes: Attributes,
         condition: Condition,
     ) -> Result<Version, KvError> {
-        // Shard leases are written as well, and are not what the tests are
-        // about.
-        let is_schedule = key.partition.starts_with("schedule#");
-        if is_schedule {
-            self.counts.schedule_writes.fetch_add(1, Relaxed);
-            if self.refuses_writes.load(Relaxed) {
-                return self
-                    .call(async { Err(KvError::Unavailable("throttled".to_owned())) })
-                    .await;
-            }
-        }
-        let version = self
-            .call(self.inner.put(key, attributes, condition))
-            .await?;
-        let mut answers_to_lose = self.answers_to_lose.lock().unwrap();
-        if *answers_to_lose > 0 && is_schedule {
-            *answers_to_lose -= 1;
-            return Err(KvError::Unavailable("answer lost".to_owned()));
-        }
-        Ok(version)
+        self.write(key, self.inner.put(key, attributes, condition))
+            .await
+    }
+
+    async fn update(
+        &self,
+        key: &Key,
+        changes: Changes,
+        version: &Version,
+    ) -> Result<Version, KvError> {
+        self.write(key, self.inner.update(key, changes, version))
+            .await
     }
 
     async fn delete(&self, key: &Key, version: &Version) -> Result<(), KvError> {
@@ -176,7 +202,7 @@ struct RecordingTarget {
 #[async_trait]
 impl Deliver for RecordingTarget {
     async fn deliver(&self, schedule: &Schedule) -> Result<(), DeliveryError> {
-        let State::Delivering { claimed_until, .. } = schedule.state else {
+        let State::Delivering { claimed_until, .. } = schedule.progress.state else {
             panic!("delivered without a claim: {schedule:?}");
         };
         let index = {
@@ -247,6 +273,7 @@ impl World {
                 inner,
                 random: random.clone(),
                 fault_rate: if healthy { 0.0 } else { 0.03 },
+                has_recovered: AtomicBool::new(false),
                 answers_to_lose: Mutex::new(0),
                 refuses_writes: AtomicBool::new(false),
                 stop_at_poll: Mutex::default(),
@@ -378,7 +405,7 @@ async fn simulate(seed: u64) -> Outcome {
                         .unwrap(),
                 );
             }
-            if schedules.iter().all(|s| s.finished_at().is_some()) {
+            if schedules.iter().all(|s| s.progress.finished_at().is_some()) {
                 return schedules;
             }
             tokio::time::sleep(Duration::from_secs(30)).await;
@@ -424,8 +451,8 @@ fn check(outcome: &Outcome) {
             );
         }
         assert!(
-            attempts.len() <= schedule.attempts as usize
-                && schedule.attempts <= request.retry.max_attempts(),
+            attempts.len() <= schedule.progress.attempts as usize
+                && schedule.progress.attempts <= request.retry.max_attempts(),
             "too many attempts: {context}"
         );
         for pair in attempts.windows(2) {
@@ -438,10 +465,10 @@ fn check(outcome: &Outcome) {
         let refused = attempts
             .iter()
             .any(|a| matches!(a.result, Some(Err(DeliveryError::Permanent(_)))));
-        match schedule.state {
+        match schedule.progress.state {
             State::Delivered { .. } => assert!(accepted, "not delivered: {context}"),
             State::Failed { .. } => assert!(
-                refused || schedule.attempts == request.retry.max_attempts(),
+                refused || schedule.progress.attempts == request.retry.max_attempts(),
                 "gave up early: {context}"
             ),
             State::Cancelled { at } => assert!(
@@ -513,7 +540,6 @@ async fn events_stay_in_their_window_when_a_worker_crashes() {
             .unwrap();
     }
     let everything = Settings {
-        max_shards: 16,
         max_in_flight: 100,
         max_in_flight_per_tenant: 100,
         ..settings()
@@ -542,10 +568,9 @@ async fn events_stay_in_their_window_when_a_worker_crashes() {
     }
 }
 
-/// Room for 50 deliveries of each tenant, and all shards.
+/// Room for 50 deliveries of each tenant.
 fn large_worker() -> Settings {
     Settings {
-        max_shards: 16,
         poll_limit: 100,
         max_in_flight: 200,
         max_in_flight_per_tenant: 50,
@@ -780,6 +805,95 @@ async fn nothing_starts_after_a_worker_was_told_to_stop() {
     assert_eq!(world.target.attempts.lock().unwrap().len(), 0);
 }
 
+/// Workers join, stop and crash at random while the store misbehaves. Once that
+/// ends, every shard has a holder and the running workers have equal shares.
+#[test]
+fn shards_are_shared_evenly_once_things_settle() {
+    std::thread::scope(|scope| {
+        for seed in 0..SEEDS {
+            scope.spawn(move || block_on(check_sharing(seed)));
+        }
+    });
+}
+
+async fn check_sharing(seed: u64) {
+    let world = World::new(seed, false);
+    let mut workers = Vec::new();
+    let most = 1 + (world.random.fraction() * 20.0) as usize;
+    for _ in 0..60 {
+        if workers.len() < most && world.random.fraction() < 0.6 {
+            workers.push(world.start_worker(settings()));
+        } else if !workers.is_empty() {
+            let index = (world.random.fraction() * workers.len() as f64) as usize;
+            let (worker, stop) = workers.swap_remove(index);
+            if world.random.fraction() < 0.5 {
+                worker.abort();
+            } else {
+                stop.cancel();
+            }
+        }
+        world.sleep_up_to(Duration::from_secs(10)).await;
+    }
+    if workers.is_empty() {
+        workers.push(world.start_worker(settings()));
+    }
+    world.store.has_recovered.store(true, Relaxed);
+    // A call that hung before the recovery may take another 80 seconds. After
+    // that, leases of crashed workers run out and two refreshes follow.
+    tokio::time::sleep(Duration::from_secs(80 + 15 + 12)).await;
+
+    let leases = LeaseRepository::new(world.store.clone());
+    let now = world.clock.now();
+    let leases = leases.list().await.unwrap();
+    let mut shares: HashMap<_, _> = leases
+        .workers
+        .values()
+        .filter(|entry| now < entry.lease.until)
+        .map(|entry| (entry.lease.owner.clone(), 0))
+        .collect();
+    assert_eq!(shares.len(), workers.len(), "seed {seed}");
+    assert_eq!(leases.shards.len(), 16, "seed {seed}");
+    for (shard, stored) in &leases.shards {
+        assert!(now < stored.lease.until, "seed {seed}: {shard} is free");
+        *shares.get_mut(&stored.lease.owner).unwrap() += 1;
+    }
+    let (most, least) = (shares.values().max(), shares.values().min());
+    let difference = most.unwrap() - least.unwrap();
+    assert!(difference <= 1, "seed {seed}: {shares:?}");
+}
+
+/// Adding a worker while there is a backlog adds its slots to the others'.
+#[tokio::test(start_paused = true)]
+async fn an_added_worker_helps_with_a_backlog() {
+    let world = World::new(1, true);
+    let answer = Duration::from_secs(5);
+    let tenants = ["a", "b"];
+    for tenant in tenants {
+        world
+            .target
+            .answer_times
+            .lock()
+            .unwrap()
+            .insert(name(tenant), answer);
+        create_many(&world, tenant, 3000, 1000).await;
+    }
+    sleep_until(&world, seconds(1000)).await;
+    let started_from = |from: i64, to: i64| {
+        let attempts = world.target.attempts.lock().unwrap();
+        let times = attempts.iter().map(|attempt| attempt.started);
+        times
+            .filter(|t| (seconds(from)..seconds(to)).contains(t))
+            .count()
+    };
+    let _first = world.start_worker(large_worker());
+    sleep_until(&world, seconds(1060)).await;
+    let _second = world.start_worker(large_worker());
+    sleep_until(&world, seconds(1140)).await;
+    // Each worker has 50 slots for each tenant.
+    let (alone, together) = (started_from(1020, 1060), started_from(1100, 1140));
+    assert!(together * 10 > alone * 18, "{alone}, then {together}");
+}
+
 /// One tenant's slow target must not hold up another tenant's events.
 #[tokio::test(start_paused = true)]
 async fn a_tenant_with_a_backlog_does_not_block_others() {
@@ -801,7 +915,6 @@ async fn a_tenant_with_a_backlog_does_not_block_others() {
         .unwrap();
 
     let one_at_a_time = Settings {
-        max_shards: 16,
         // Fewer than the backlog of each shard, so that the quiet tenant's
         // event is on a later page.
         poll_limit: 2,
@@ -831,15 +944,12 @@ async fn an_event_is_sent_when_the_answer_to_its_claim_is_lost() {
         .unwrap();
     *world.store.answers_to_lose.lock().unwrap() = 1;
 
-    let (_worker, _) = world.start_worker(Settings {
-        max_shards: 16,
-        ..settings()
-    });
+    let (_worker, _) = world.start_worker(Settings { ..settings() });
     tokio::time::sleep(Duration::from_secs(200)).await;
     assert_eq!(world.target.attempts.lock().unwrap().len(), 1);
     let schedule = service.get(&tenant, &name).await.unwrap();
     assert!(
-        matches!(schedule.state, State::Delivered { .. }),
+        matches!(schedule.progress.state, State::Delivered { .. }),
         "{schedule:?}"
     );
 }

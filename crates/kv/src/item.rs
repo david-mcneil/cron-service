@@ -75,6 +75,9 @@ pub enum ValueType {
 
 pub type Attributes = BTreeMap<String, Value>;
 
+/// New values for some of an item's attributes. `None` removes an attribute.
+pub type Changes = BTreeMap<String, Option<Value>>;
+
 /// Identifies one write of one item. Callers only pass it back to the store:
 /// some stores assign versions themselves, so its content means nothing here.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +100,4 @@ pub struct StoredItem {
     pub key: Key,
     pub attributes: Attributes,
     pub version: Version,
-    /// False if the item also has attributes that this interface cannot
-    /// represent. Replacing such an item would erase them.
-    pub is_complete: bool,
 }

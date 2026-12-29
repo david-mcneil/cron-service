@@ -39,8 +39,5 @@ poll_limit = 500 # Index entries read per shard and poll, at most 1000.
 max_in_flight = 200
 max_in_flight_per_tenant = 50 # Must be less than max_in_flight.
 claim_ms = 30000 # Must outlast a delivery and four store calls.
-# There are 16 shards. With several workers, choose a number that still covers
-# all of them after losing one worker (or zone). Three workers: 16 / 2 = 8.
-max_shards = 16
 lease_ms = 15000 # The longest time a shard goes unpolled after a crash, plus a third.
 drain_timeout_ms = 15000

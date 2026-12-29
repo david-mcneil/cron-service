@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 
 use crate::{
-    Attributes, Condition, Cursor, IndexEntry, IndexPage, IndexQuery, Key, KvError, KvStore, Page,
-    PartitionQuery, StoredItem, TableSchema, Value, ValueType, Version,
+    Attributes, Changes, Condition, Cursor, IndexEntry, IndexPage, IndexQuery, Key, KvError,
+    KvStore, Page, PartitionQuery, StoredItem, TableSchema, Value, ValueType, Version,
 };
 
 type Now = Arc<dyn Fn() -> SystemTime + Send + Sync>;
@@ -122,6 +122,24 @@ impl MemoryStore {
             }
             self.update_indexes(state, key, None);
         }
+    }
+
+    /// Replaces the item at `key`, whose condition has been checked.
+    fn write(&self, state: &mut State, key: &Key, attributes: Attributes) -> Version {
+        self.remove(state, key);
+        self.update_indexes(state, key, Some(&attributes));
+        if let Some(expiry) = self.expiry(&attributes) {
+            state.expiries.insert((expiry, key.clone()));
+        }
+        // Versions are never reused, even after a delete, so a version read
+        // before an item was deleted cannot match its replacement.
+        state.last_version += 1;
+        let version = Version::new(state.last_version.to_string());
+        state
+            .items
+            .insert(key.clone(), (attributes, version.clone()));
+        self.purge_expired(state);
+        version
     }
 
     /// Deletes a few expired items. Doing this on every write bounds the
@@ -255,22 +273,32 @@ impl KvStore for MemoryStore {
         self.schema.check_put(key, &attributes)?;
         let mut state = self.lock();
         state.check(key, &condition)?;
+        Ok(self.write(&mut state, key, attributes))
+    }
 
-        self.remove(&mut state, key);
-        self.update_indexes(&mut state, key, Some(&attributes));
-        if let Some(expiry) = self.expiry(&attributes) {
-            state.expiries.insert((expiry, key.clone()));
-        }
-        // Versions are never reused, even after a delete, so a version read
-        // before an item was deleted cannot match its replacement.
-        state.last_version += 1;
-        let version = Version::new(state.last_version.to_string());
-        state
+    async fn update(
+        &self,
+        key: &Key,
+        changes: Changes,
+        version: &Version,
+    ) -> Result<Version, KvError> {
+        self.schema.check_update(key, &changes)?;
+        let mut state = self.lock();
+        state.check(key, &Condition::Unchanged(version.clone()))?;
+        let mut attributes = state
             .items
-            .insert(key.clone(), (attributes, version.clone()));
-
-        self.purge_expired(&mut state);
-        Ok(version)
+            .get(key)
+            .map(|(attributes, _)| attributes.clone())
+            .unwrap_or_default();
+        for (name, value) in changes {
+            match value {
+                Some(value) => attributes.insert(name, value),
+                None => attributes.remove(&name),
+            };
+        }
+        // For the size.
+        self.schema.check_put(key, &attributes)?;
+        Ok(self.write(&mut state, key, attributes))
     }
 
     async fn delete(&self, key: &Key, version: &Version) -> Result<(), KvError> {
@@ -287,6 +315,5 @@ fn stored_item(key: &Key, (attributes, version): &(Attributes, Version)) -> Stor
         key: key.clone(),
         attributes: attributes.clone(),
         version: version.clone(),
-        is_complete: true,
     }
 }

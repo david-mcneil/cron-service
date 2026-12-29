@@ -21,13 +21,9 @@ pub struct Target {
     pub input: String,
 }
 
-/// One event to deliver, and how far its delivery has got.
-///
-/// This is also the stored form. A server that meets a field it does not know
-/// refuses to read the schedule. Ignoring the field would erase it, because
-/// every change writes the whole schedule back.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// One event to deliver. Only `progress` changes after the schedule has been
+/// created.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schedule {
     pub tenant: Name,
     pub name: Name,
@@ -39,6 +35,13 @@ pub struct Schedule {
     pub created_at: Timestamp,
     /// The moment picked within the window. It does not change on a retry.
     pub fire_at: Timestamp,
+    pub progress: Progress,
+}
+
+/// How far the delivery of an event has got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Progress {
     /// How many attempts have started.
     pub attempts: u32,
     pub last_error: Option<String>,
@@ -103,10 +106,11 @@ pub enum Refusal {
 }
 
 impl Schedule {
-    /// Returns the schedule as it is after `event`. Every event has an answer
-    /// in every state.
-    pub fn apply(&self, event: Event, now: Timestamp) -> Result<Self, Refusal> {
-        match (&self.state, event) {
+    /// Returns the progress of the schedule after `event`. Every event has an
+    /// answer in every state.
+    pub fn apply(&self, event: Event, now: Timestamp) -> Result<Progress, Refusal> {
+        let progress = &self.progress;
+        match (&progress.state, event) {
             (State::Scheduled { due_at: next }, Event::Claim { until, claim_id })
             | (
                 State::Delivering {
@@ -121,22 +125,22 @@ impl Schedule {
                 Ok(self.start_attempt(until, claim_id, now))
             }
 
-            (State::Delivering { .. }, Event::Accept) => Ok(Self {
+            (State::Delivering { .. }, Event::Accept) => Ok(Progress {
                 last_error: None,
-                ..self.with_state(State::Delivered { at: now })
+                ..progress.with_state(State::Delivered { at: now })
             }),
             (State::Delivering { .. }, Event::Fail { error, retry_at }) => {
-                let can_retry = self.attempts < self.request.retry.max_attempts()
+                let can_retry = progress.attempts < self.request.retry.max_attempts()
                     && retry_at <= self.deadline();
                 let state = if can_retry {
                     State::Scheduled { due_at: retry_at }
                 } else {
                     State::Failed { at: now }
                 };
-                Ok(self.with_error(error, state))
+                Ok(progress.with_error(error, state))
             }
             (State::Delivering { .. }, Event::Reject { error }) => {
-                Ok(self.with_error(error, State::Failed { at: now }))
+                Ok(progress.with_error(error, State::Failed { at: now }))
             }
             (
                 State::Scheduled { .. },
@@ -144,17 +148,64 @@ impl Schedule {
             ) => Err(Refusal::NotDelivering),
 
             (State::Scheduled { .. }, Event::Cancel) => {
-                Ok(self.with_state(State::Cancelled { at: now }))
+                Ok(progress.with_state(State::Cancelled { at: now }))
             }
             // The target may have the event already, so it would be wrong to
             // tell the caller that it was cancelled.
             (State::Delivering { .. }, Event::Cancel) => Err(Refusal::DeliveryInProgress),
             // The caller repeated a cancellation that had worked.
-            (State::Cancelled { .. }, Event::Cancel) => Ok(self.clone()),
+            (State::Cancelled { .. }, Event::Cancel) => Ok(progress.clone()),
 
             (State::Delivered { .. } | State::Failed { .. } | State::Cancelled { .. }, _) => {
                 Err(Refusal::Finished)
             }
+        }
+    }
+
+    /// The last moment at which an attempt may start. The age of an event that
+    /// was created after its fire time counts from its creation, or it could be
+    /// too old as soon as it is accepted.
+    pub fn deadline(&self) -> Timestamp {
+        let start = self.fire_at.max(self.created_at);
+        start.plus(self.request.retry.max_age())
+    }
+
+    fn start_attempt(&self, until: Timestamp, claim_id: String, now: Timestamp) -> Progress {
+        let progress = &self.progress;
+        // Attempts are counted when they start. A delivery that crashes its
+        // worker every time therefore still runs out of attempts.
+        if progress.attempts >= self.request.retry.max_attempts() {
+            return progress.with_error(
+                "the last attempt ended without a known outcome".to_owned(),
+                State::Failed { at: now },
+            );
+        }
+        if now > self.deadline() {
+            let error = match progress.state {
+                State::Delivering { .. } => {
+                    "the last attempt ended without a known outcome, and it is too late for another"
+                }
+                _ => "the event expired before it could be delivered",
+            };
+            return progress.with_error(error.to_owned(), State::Failed { at: now });
+        }
+        Progress {
+            attempts: progress.attempts + 1,
+            ..progress.with_state(State::Delivering {
+                claimed_until: until,
+                claim_id,
+            })
+        }
+    }
+}
+
+impl Progress {
+    /// Nothing has been attempted yet.
+    pub fn waiting_until(due_at: Timestamp) -> Self {
+        Self {
+            attempts: 0,
+            last_error: None,
+            state: State::Scheduled { due_at },
         }
     }
 
@@ -172,41 +223,6 @@ impl Schedule {
         match self.state {
             State::Delivered { at } | State::Failed { at } | State::Cancelled { at } => Some(at),
             State::Scheduled { .. } | State::Delivering { .. } => None,
-        }
-    }
-
-    /// The last moment at which an attempt may start. The age of an event that
-    /// was created after its fire time counts from its creation, or it could be
-    /// too old as soon as it is accepted.
-    pub fn deadline(&self) -> Timestamp {
-        let start = self.fire_at.max(self.created_at);
-        start.plus(self.request.retry.max_age())
-    }
-
-    fn start_attempt(&self, until: Timestamp, claim_id: String, now: Timestamp) -> Self {
-        // Attempts are counted when they start. A delivery that crashes its
-        // worker every time therefore still runs out of attempts.
-        if self.attempts >= self.request.retry.max_attempts() {
-            return self.with_error(
-                "the last attempt ended without a known outcome".to_owned(),
-                State::Failed { at: now },
-            );
-        }
-        if now > self.deadline() {
-            let error = match self.state {
-                State::Delivering { .. } => {
-                    "the last attempt ended without a known outcome, and it is too late for another"
-                }
-                _ => "the event expired before it could be delivered",
-            };
-            return self.with_error(error.to_owned(), State::Failed { at: now });
-        }
-        Self {
-            attempts: self.attempts + 1,
-            ..self.with_state(State::Delivering {
-                claimed_until: until,
-                claim_id,
-            })
         }
     }
 
@@ -236,9 +252,12 @@ mod tests {
 
     fn in_state(state: State) -> Schedule {
         Schedule {
-            attempts: 1,
             fire_at: seconds(NOW),
-            state,
+            progress: Progress {
+                attempts: 1,
+                last_error: None,
+                state,
+            },
             ..test_schedule("s")
         }
     }
@@ -354,7 +373,7 @@ mod tests {
         for (schedule, answers) in table {
             let events = [claim(), Event::Accept, fail(), reject(), Event::Cancel];
             for (event, expected) in events.into_iter().zip(answers) {
-                let context = format!("{event:?} in {:?}", schedule.state);
+                let context = format!("{event:?} in {:?}", schedule.progress.state);
                 let actual = schedule.apply(event, now).map(|next| next.state);
                 assert_eq!(actual, expected, "{context}");
             }
@@ -391,17 +410,19 @@ mod tests {
 
     #[test]
     fn acceptance_clears_the_error_of_an_earlier_attempt() {
-        let retried = delivering(NOW).apply(fail(), seconds(NOW)).unwrap();
-        assert_eq!(retried.last_error.as_deref(), Some("status 503"));
-        let claimed = retried.apply(claim(), seconds(NOW + 2)).unwrap();
-        let accepted = claimed.apply(Event::Accept, seconds(NOW + 3)).unwrap();
+        let mut schedule = delivering(NOW);
+        schedule.progress = schedule.apply(fail(), seconds(NOW)).unwrap();
+        let error = schedule.progress.last_error.as_deref();
+        assert_eq!(error, Some("status 503"));
+        schedule.progress = schedule.apply(claim(), seconds(NOW + 2)).unwrap();
+        let accepted = schedule.apply(Event::Accept, seconds(NOW + 3)).unwrap();
         assert_eq!(accepted.last_error, None);
     }
 
     #[test]
     fn a_failure_is_final_when_no_attempts_are_left() {
         let mut schedule = delivering(NOW + 30);
-        schedule.attempts = schedule.request.retry.max_attempts();
+        schedule.progress.attempts = schedule.request.retry.max_attempts();
         let failed = schedule.apply(fail(), seconds(NOW)).unwrap();
         assert_eq!(failed.state, State::Failed { at: seconds(NOW) });
     }
@@ -427,10 +448,10 @@ mod tests {
     #[test]
     fn a_lost_last_attempt_ends_in_failure() {
         let mut schedule = delivering(NOW);
-        schedule.attempts = schedule.request.retry.max_attempts();
+        schedule.progress.attempts = schedule.request.retry.max_attempts();
         let failed = schedule.apply(claim(), seconds(NOW)).unwrap();
         assert_eq!(failed.state, State::Failed { at: seconds(NOW) });
-        assert_eq!(failed.attempts, schedule.attempts);
+        assert_eq!(failed.attempts, schedule.progress.attempts);
     }
 
     #[test]
@@ -444,11 +465,11 @@ mod tests {
 
     #[test]
     fn unfinished_schedules_have_a_due_time_and_finished_ones_do_not() {
-        assert_eq!(scheduled(5).due_at(), Some(seconds(5)));
-        assert_eq!(delivering(6).due_at(), Some(seconds(6)));
-        assert_eq!(delivering(6).finished_at(), None);
+        assert_eq!(scheduled(5).progress.due_at(), Some(seconds(5)));
+        assert_eq!(delivering(6).progress.due_at(), Some(seconds(6)));
+        assert_eq!(delivering(6).progress.finished_at(), None);
         let done = in_state(State::Delivered { at: seconds(7) });
-        assert_eq!(done.due_at(), None);
-        assert_eq!(done.finished_at(), Some(seconds(7)));
+        assert_eq!(done.progress.due_at(), None);
+        assert_eq!(done.progress.finished_at(), Some(seconds(7)));
     }
 }

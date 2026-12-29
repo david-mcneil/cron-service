@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::domain::{Name, Request, RetryPolicy, Schedule, State, Target, Timestamp, Window};
+use crate::domain::{Name, Progress, Request, RetryPolicy, Schedule, Target, Timestamp, Window};
 
 pub fn seconds(seconds: i64) -> Timestamp {
     Timestamp::from_millis(seconds * 1000)
@@ -37,10 +37,6 @@ pub fn test_schedule(schedule_name: &str) -> Schedule {
         event_id: format!("event-{schedule_name}"),
         created_at: seconds(0),
         fire_at: seconds(1000),
-        attempts: 0,
-        last_error: None,
-        state: State::Scheduled {
-            due_at: seconds(1000),
-        },
+        progress: Progress::waiting_until(seconds(1000)),
     }
 }

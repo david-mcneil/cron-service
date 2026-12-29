@@ -234,18 +234,18 @@ impl From<Schedule> for ScheduleBody {
             target,
             retry,
         } = schedule.request;
-        let next_attempt = match schedule.state {
+        let next_attempt = match schedule.progress.state {
             State::Scheduled { due_at } => Some(due_at),
             _ => None,
         };
-        let state = match schedule.state {
+        let state = match schedule.progress.state {
             State::Scheduled { .. } => "SCHEDULED",
             State::Delivering { .. } => "DELIVERING",
             State::Delivered { .. } => "DELIVERED",
             State::Failed { .. } => "FAILED",
             State::Cancelled { .. } => "CANCELLED",
         };
-        let finish_time = match schedule.state {
+        let finish_time = match schedule.progress.state {
             State::Delivered { at } | State::Failed { at } | State::Cancelled { at } => {
                 Some(at.to_string())
             }
@@ -267,10 +267,10 @@ impl From<Schedule> for ScheduleBody {
             event_id: schedule.event_id,
             creation_time: schedule.created_at.to_string(),
             fire_time: schedule.fire_at.to_string(),
-            attempts: schedule.attempts,
+            attempts: schedule.progress.attempts,
             next_attempt_time: next_attempt.map(|at| at.to_string()),
             finish_time,
-            last_error: schedule.last_error,
+            last_error: schedule.progress.last_error,
         }
     }
 }

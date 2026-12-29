@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::{
-    Attributes, Condition, IndexQuery, IndexSchema, Key, KvError, KvStore, PartitionQuery,
-    TableSchema, Value, ValueType,
+    Attributes, Changes, Condition, IndexQuery, IndexSchema, Key, KvError, KvStore, PartitionQuery,
+    TableSchema, Value, ValueType, Version,
 };
 
 /// How long an index may take to show a write before a check fails.
@@ -40,6 +40,8 @@ pub async fn check_all(store: &dyn KvStore) {
     creates_only_when_absent(store).await;
     replaces_only_when_unchanged(store).await;
     replacing_an_item_drops_its_old_attributes(store).await;
+    updates_only_what_it_names(store).await;
+    updates_only_when_unchanged(store).await;
     deletes_only_when_unchanged(store).await;
     a_version_does_not_match_a_recreated_item(store).await;
     only_one_of_many_concurrent_writers_succeeds(store).await;
@@ -125,6 +127,69 @@ async fn replacing_an_item_drops_its_old_attributes(store: &dyn KvStore) {
         .unwrap();
     let item = store.get(&key).await.unwrap().unwrap();
     assert_eq!(item.attributes, note("only this"));
+}
+
+fn changes<const N: usize>(pairs: [(&str, Option<Value>); N]) -> Changes {
+    pairs
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
+}
+
+async fn updates_only_what_it_names(store: &dyn KvStore) {
+    let key = Key::new("update", "a");
+    let ranked = [
+        ("note", "kept".into()),
+        ("group", "update".into()),
+        ("rank", 1.into()),
+    ];
+    let first = store
+        .put(&key, attributes(ranked), Condition::Absent)
+        .await
+        .unwrap();
+    let query = index_query("update", 100, 10);
+    wait_for_index(store, &query, std::slice::from_ref(&key)).await;
+
+    // Removing an attribute that is not there is no error.
+    let change = changes([
+        ("rank", None),
+        ("expiresAt", None),
+        ("group", Some("other".into())),
+    ]);
+    let second = store.update(&key, change, &first).await.unwrap();
+    let item = store.get(&key).await.unwrap().unwrap();
+    assert_eq!(
+        item.attributes,
+        attributes([("note", "kept".into()), ("group", "other".into())])
+    );
+    assert_eq!(item.version, second);
+    assert_ne!(first, second);
+    wait_for_index(store, &query, &[]).await;
+
+    let change = changes([("rank", Some(5.into())), ("group", Some("update".into()))]);
+    store.update(&key, change, &second).await.unwrap();
+    wait_for_index(store, &query, std::slice::from_ref(&key)).await;
+}
+
+async fn updates_only_when_unchanged(store: &dyn KvStore) {
+    let key = Key::new("update-if", "a");
+    let change = |text: &str| changes([("note", Some(text.into()))]);
+    let first = store.put(&key, note("1"), Condition::Absent).await.unwrap();
+    let second = store.update(&key, change("2"), &first).await.unwrap();
+    assert_eq!(
+        store.update(&key, change("3"), &first).await,
+        Err(KvError::Conflict)
+    );
+    let item = store.get(&key).await.unwrap().unwrap();
+    assert_eq!(item.attributes, note("2"));
+
+    // An update never brings back an item.
+    store.delete(&key, &second).await.unwrap();
+    assert_eq!(
+        store.update(&key, change("4"), &second).await,
+        Err(KvError::Conflict)
+    );
+    assert_eq!(store.get(&key).await, Ok(None));
 }
 
 async fn deletes_only_when_unchanged(store: &dyn KvStore) {
@@ -334,6 +399,11 @@ async fn invalid_requests_are_rejected(store: &dyn KvStore) {
     assert_invalid(store.put(&bad_key, note("x"), Condition::Absent).await);
     let undeclared = attributes([("color", "red".into())]);
     assert_invalid(store.put(&key, undeclared, Condition::Absent).await);
+    let version = Version::new("none");
+    for value in [Some("red".into()), None] {
+        let undeclared = changes([("color", value)]);
+        assert_invalid(store.update(&key, undeclared, &version).await);
+    }
     assert_invalid(store.query_index(&index_query("g", 1, 0)).await);
     assert_invalid(
         store

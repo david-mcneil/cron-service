@@ -89,7 +89,6 @@ pub struct DispatcherConfig {
     pub max_in_flight: usize,
     pub max_in_flight_per_tenant: usize,
     pub claim_ms: u64,
-    pub max_shards: usize,
     pub lease_ms: u64,
     pub drain_timeout_ms: u64,
 }
@@ -124,7 +123,6 @@ impl Default for DispatcherConfig {
             max_in_flight: 200,
             max_in_flight_per_tenant: 50,
             claim_ms: 30_000,
-            max_shards: 16,
             lease_ms: 15_000,
             drain_timeout_ms: 15_000,
         }
@@ -173,7 +171,6 @@ impl Config {
                 "dispatcher.max_in_flight_per_tenant",
                 dispatcher.max_in_flight_per_tenant > 0,
             ),
-            ("dispatcher.max_shards", dispatcher.max_shards > 0),
         ];
         for (name, is_valid) in positive {
             require(is_valid, || format!("{name} must be greater than 0"))?;
@@ -286,7 +283,6 @@ impl Config {
             max_in_flight_per_tenant: dispatcher.max_in_flight_per_tenant,
             delivery_timeout: Duration::from_millis(self.delivery.timeout_ms),
             claim_length: Duration::from_millis(dispatcher.claim_ms),
-            max_shards: dispatcher.max_shards,
             lease_length: Duration::from_millis(dispatcher.lease_ms),
             drain_timeout: Duration::from_millis(dispatcher.drain_timeout_ms),
         }

@@ -29,20 +29,19 @@ pub fn to_dynamodb(key: &Key, attributes: &Attributes, version: &Version) -> Ite
 
 /// Something other than this adapter may have written to the table. What it
 /// cannot represent is left out, so that one such item does not make every
-/// query that includes it fail. `is_complete` tells the caller about it.
+/// query that includes it fail. The caller finds the attribute missing, and an
+/// update of the item leaves it alone.
 pub fn from_dynamodb(mut item: Item) -> Result<StoredItem, KvError> {
     let key = take_key(&mut item)?;
     // No write uses an empty version, so an item without one can be read but
     // not replaced.
     let version = Version::new(take_string(&mut item, VERSION).unwrap_or_default());
-    let count = item.len();
-    let attributes: Attributes = item
+    let attributes = item
         .into_iter()
         .filter_map(|(name, value)| Some((name, from_attribute(value)?)))
         .collect();
     Ok(StoredItem {
         key,
-        is_complete: attributes.len() == count,
         attributes,
         version,
     })
@@ -113,8 +112,7 @@ mod tests {
             StoredItem {
                 key,
                 attributes,
-                version,
-                is_complete: true,
+                version
             }
         );
     }
@@ -129,7 +127,6 @@ mod tests {
 
         let read = from_dynamodb(item).unwrap();
         assert_eq!(read.attributes, attributes);
-        assert!(!read.is_complete);
         assert_eq!(read.version, Version::new(""));
     }
 

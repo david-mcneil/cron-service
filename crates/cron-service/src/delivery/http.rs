@@ -68,7 +68,7 @@ impl Deliver for HttpTarget {
             .header(CONTENT_TYPE, content_type(&target.input))
             .header(IDEMPOTENCY_KEY, &schedule.event_id)
             .header(SCHEDULE_NAME, schedule.name.as_str())
-            .header(SCHEDULE_ATTEMPT, schedule.attempts)
+            .header(SCHEDULE_ATTEMPT, schedule.progress.attempts)
             .body(target.input.clone())
             .send()
             .await
@@ -179,7 +179,7 @@ mod tests {
     fn schedule_to(url: &str) -> Schedule {
         let mut schedule = test_schedule("a");
         schedule.request.target.url = url.parse().unwrap();
-        schedule.attempts = 2;
+        schedule.progress.attempts = 2;
         schedule
     }
 

@@ -6,7 +6,19 @@
 //! |---|---|---|
 //! | Schedule | `schedule#<tenant>#<name>` | `schedule` |
 //! | Large input | `schedule#<tenant>#<name>` | `input#<event id>` |
-//! | Shard lease | `shard-leases` | `<shard, two digits>` |
+//! | Shard lease | `workers` | `shard#<shard>` |
+//! | Running worker | `workers` | `worker#<worker id>` |
+//!
+//! The item of a schedule keeps what was accepted (`schedule`) apart from how
+//! far its delivery has got (`progress`). A change writes `progress` and the
+//! attributes that follow from it, and leaves all others as they are.
+//!
+//! Releases that share a table have to respect each other's data:
+//!
+//! - An attribute that a release does not know stays in the item.
+//! - A field that it does not know inside `schedule` or `progress` makes it
+//!   refuse the schedule. It would otherwise deliver something other than what
+//!   was accepted, or erase the field with its next change.
 //!
 //! A schedule with work left to do has a `dueAt` attribute, which puts it in
 //! the sparse `due` index. A finished schedule has an `expiresAt` attribute
@@ -18,11 +30,11 @@ mod schedules;
 use std::collections::BTreeMap;
 
 use kv::{
-    Attributes, Condition, IndexQuery, IndexSchema, Key, KvError, KvStore, PartitionQuery,
+    Attributes, Changes, Condition, IndexQuery, IndexSchema, Key, KvError, KvStore, PartitionQuery,
     TableSchema, ValueType, Version,
 };
 
-pub use leases::{Lease, LeaseRepository};
+pub use leases::{Lease, LeaseRepository, StoredLease};
 pub use schedules::{
     CreateOutcome, DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule,
 };
@@ -32,13 +44,12 @@ pub use schedules::{
 ///
 /// A schedule stays in the shard it was created in, so this can be raised but
 /// not lowered: nobody would look at the shards that were removed. Raising it
-/// takes two deployments. First raise this number, and `max_shards` in the
-/// configuration if the servers could not hold all shards otherwise. Once
-/// every server runs that version, raise [`SHARDS_IN_USE`].
+/// takes two deployments. First raise this number. Once every server runs that
+/// version, raise [`SHARDS_IN_USE`].
 pub const SHARD_COUNT: u32 = 16;
 
 /// How many of the shards new schedules are spread over.
-const SHARDS_IN_USE: u32 = 16;
+pub const SHARDS_IN_USE: u32 = 16;
 const _: () = assert!(SHARDS_IN_USE <= SHARD_COUNT);
 
 const DUE_INDEX: &str = "due";
@@ -51,12 +62,9 @@ mod attribute {
     pub const DUE_AT: &str = "dueAt";
     pub const EXPIRES_AT: &str = "expiresAt";
     pub const SCHEDULE: &str = "schedule";
+    pub const PROGRESS: &str = "progress";
     pub const INPUT_KEY: &str = "inputKey";
     pub const INPUT: &str = "input";
-    /// What the item of a schedule can have.
-    pub const OF_A_SCHEDULE: [&str; 8] = [
-        TENANT, STATE, CREATED_AT, DUE_SHARD, DUE_AT, EXPIRES_AT, SCHEDULE, INPUT_KEY,
-    ];
 
     pub const LEASE_OWNER: &str = "leaseOwner";
     pub const LEASE_UNTIL: &str = "leaseUntil";
@@ -76,6 +84,7 @@ pub fn table_schema(table_name: &str) -> TableSchema {
         (attribute::DUE_AT, Integer),
         (attribute::EXPIRES_AT, Integer),
         (attribute::SCHEDULE, String),
+        (attribute::PROGRESS, String),
         (attribute::INPUT_KEY, String),
         (attribute::INPUT, String),
         (attribute::LEASE_OWNER, String),
@@ -121,6 +130,10 @@ pub async fn check_access(store: &dyn KvStore) -> Result<(), KvError> {
     let writes = [
         store
             .put(&key, Attributes::new(), condition)
+            .await
+            .map(|_| ()),
+        store
+            .update(&key, Changes::new(), &version)
             .await
             .map(|_| ()),
         store.delete(&key, &version).await,

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::{Attributes, IndexQuery, Key, KvError, Value, ValueType};
+use crate::{Attributes, Changes, IndexQuery, Key, KvError, Value, ValueType};
 
 /// The smallest item limit among the supported stores (DynamoDB's).
 const MAX_ITEM_BYTES: usize = 400 * 1024;
@@ -66,6 +66,21 @@ impl TableSchema {
         Ok(())
     }
 
+    /// Cannot check the size of the item that results, since that depends on
+    /// what is stored. The store has to.
+    pub fn check_update(&self, key: &Key, changes: &Changes) -> Result<(), KvError> {
+        self.check_key(key)?;
+        for (name, value) in changes {
+            match value {
+                Some(value) => self.check_attribute(name, value)?,
+                None => {
+                    self.declared_type(name)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn check_index_query(&self, query: &IndexQuery) -> Result<&IndexSchema, KvError> {
         let index = self.index(&query.index)?;
         self.check_attribute(&index.partition_attribute, &query.partition)?;
@@ -74,12 +89,16 @@ impl TableSchema {
         Ok(index)
     }
 
-    fn check_attribute(&self, name: &str, value: &Value) -> Result<(), KvError> {
-        let declared = self
-            .attributes
+    fn declared_type(&self, name: &str) -> Result<ValueType, KvError> {
+        self.attributes
             .get(name)
-            .ok_or_else(|| invalid(format!("attribute {name:?} is not in the schema")))?;
-        if *declared != value.value_type() {
+            .copied()
+            .ok_or_else(|| invalid(format!("attribute {name:?} is not in the schema")))
+    }
+
+    fn check_attribute(&self, name: &str, value: &Value) -> Result<(), KvError> {
+        let declared = self.declared_type(name)?;
+        if declared != value.value_type() {
             return Err(invalid(format!("attribute {name:?} must be {declared:?}")));
         }
         match value {

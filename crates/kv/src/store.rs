@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 
-use crate::{Attributes, Key, KvError, StoredItem, Value, Version};
+use crate::{Attributes, Changes, Key, KvError, StoredItem, Value, Version};
 
 /// What must be true of the stored item for a write to happen.
 ///
@@ -112,6 +112,17 @@ pub trait KvStore: Send + Sync {
         key: &Key,
         attributes: Attributes,
         condition: Condition,
+    ) -> Result<Version, KvError>;
+
+    /// Changes some attributes of an item that has not changed since `version`
+    /// was read, and returns the new version. All other attributes stay as they
+    /// are, including any that the caller does not know about. An item that no
+    /// longer exists counts as changed.
+    async fn update(
+        &self,
+        key: &Key,
+        changes: Changes,
+        version: &Version,
     ) -> Result<Version, KvError>;
 
     /// Deletes an item that has not changed since `version` was read. An item

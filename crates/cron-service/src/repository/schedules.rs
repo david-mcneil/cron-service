@@ -2,19 +2,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kv::{
-    Attributes, Condition, Cursor, IndexEntry, IndexQuery, Key, KvError, KvStore, StoredItem,
-    Version,
+    Attributes, Changes, Condition, Cursor, IndexEntry, IndexQuery, Key, KvError, KvStore,
+    StoredItem, Version,
 };
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{DUE_INDEX, SHARDS_IN_USE, attribute};
-use crate::domain::{Name, Schedule, State, Timestamp};
+use crate::domain::{Name, Progress, Request, Schedule, State, Timestamp};
 
 const PARTITION_PREFIX: &str = "schedule#";
 const SORT_KEY: &str = "schedule";
 
-/// Inputs longer than this many bytes get an item of their own. Every change
-/// of state rewrites the schedule's item, and stores charge for its size.
+/// Inputs longer than this many bytes get an item of their own. Stores charge
+/// for the size of the whole item even if an update changes little of it.
 const LARGE_INPUT: usize = 4 * 1024;
 
 /// How much longer an input is kept than the schedule should need it, in case
@@ -25,9 +26,8 @@ const INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub enum RepositoryError {
     #[error(transparent)]
     Store(#[from] KvError),
-    /// The stored data is damaged, or was written by a newer version. This
-    /// version never writes to such an item, because that would erase what it
-    /// did not understand.
+    /// The stored data is damaged, or was written by a newer release. This
+    /// release never writes to such an item.
     #[error("the stored schedule {key:?} cannot be read: {reason}")]
     Unreadable { key: Key, reason: String },
 }
@@ -40,20 +40,25 @@ pub struct ScheduleRepository {
     retention: Duration,
 }
 
-/// A schedule together with what is needed to replace it.
+/// A schedule together with what is needed to change it.
 #[derive(Debug, Clone)]
 pub struct StoredSchedule {
     pub schedule: Schedule,
     version: Version,
-    placement: Placement,
 }
 
-/// What stays the same for as long as the schedule exists.
-#[derive(Debug, Clone)]
-struct Placement {
-    shard: i64,
-    /// The sort key of the item that holds the input, if it has one.
-    input_key: Option<String>,
+/// The stored form of everything about a schedule that never changes. The
+/// input is empty here if it has an item of its own.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Accepted {
+    tenant: Name,
+    name: Name,
+    request: Request,
+    client_token: Option<String>,
+    event_id: String,
+    created_at: Timestamp,
+    fire_at: Timestamp,
 }
 
 #[derive(Debug)]
@@ -92,11 +97,8 @@ impl ScheduleRepository {
         now: Timestamp,
     ) -> Result<CreateOutcome, RepositoryError> {
         let input = self.store_large_input(schedule).await?;
-        let placement = Placement {
-            shard: shard_of(&schedule.tenant, &schedule.name).into(),
-            input_key: input.as_ref().map(|(key, _)| key.sort.clone()),
-        };
-        let attributes = self.encode(schedule, &placement)?;
+        let input_key = input.as_ref().map(|(key, _)| key.sort.as_str());
+        let attributes = self.encode(schedule, input_key)?;
         let outcome = self.create_item(schedule, attributes, now).await;
         // After an unclear answer the input has to stay, since the schedule
         // may exist. If it does not, the input expires.
@@ -154,22 +156,22 @@ impl ScheduleRepository {
         }
     }
 
-    /// Replaces a schedule, provided nobody else has changed it since it was
-    /// read. Fails with [`KvError::Conflict`] otherwise. The input of a
-    /// schedule never changes.
+    /// Records how far a delivery has got, provided nobody else has changed the
+    /// schedule since it was read. Fails with [`KvError::Conflict`] otherwise.
     pub async fn update(
         &self,
         current: &StoredSchedule,
-        next: Schedule,
+        progress: Progress,
     ) -> Result<StoredSchedule, RepositoryError> {
-        let key = schedule_key(&next.tenant, &next.name);
-        let condition = Condition::Unchanged(current.version.clone());
-        let attributes = self.encode(&next, &current.placement)?;
-        let version = self.store.put(&key, attributes, condition).await?;
+        let key = schedule_key(&current.schedule.tenant, &current.schedule.name);
+        let changes = self.encode_progress(&progress)?;
+        let version = self.store.update(&key, changes, &current.version).await?;
         Ok(StoredSchedule {
-            schedule: next,
+            schedule: Schedule {
+                progress,
+                ..current.schedule.clone()
+            },
             version,
-            placement: current.placement.clone(),
         })
     }
 
@@ -238,44 +240,75 @@ impl ScheduleRepository {
         Ok(Some((key, version)))
     }
 
-    fn encode(&self, schedule: &Schedule, placement: &Placement) -> Result<Attributes, KvError> {
-        let to_json = |schedule: &Schedule| {
-            serde_json::to_string(schedule).map_err(|error| KvError::Invalid(error.to_string()))
+    /// The item of a new schedule.
+    fn encode(&self, schedule: &Schedule, input_key: Option<&str>) -> Result<Attributes, KvError> {
+        // Names every field, so a new one cannot be forgotten here.
+        let Schedule {
+            tenant,
+            name,
+            request,
+            client_token,
+            event_id,
+            created_at,
+            fire_at,
+            progress,
+        } = schedule.clone();
+        let mut accepted = Accepted {
+            tenant,
+            name,
+            request,
+            client_token,
+            event_id,
+            created_at,
+            fire_at,
         };
-        let json = if placement.input_key.is_some() {
-            let mut without_input = schedule.clone();
-            without_input.request.target.input.clear();
-            to_json(&without_input)?
-        } else {
-            to_json(schedule)?
-        };
+        if input_key.is_some() {
+            accepted.request.target.input.clear();
+        }
+        let shard = shard_of(&schedule.tenant, &schedule.name);
         let mut attributes = Attributes::from([
             (
                 attribute::TENANT.to_owned(),
                 schedule.tenant.as_str().into(),
             ),
             (
+                attribute::CREATED_AT.to_owned(),
+                created_at.as_millis().into(),
+            ),
+            (attribute::DUE_SHARD.to_owned(), i64::from(shard).into()),
+            (attribute::SCHEDULE.to_owned(), to_json(&accepted)?.into()),
+        ]);
+        if let Some(input_key) = input_key {
+            attributes.insert(attribute::INPUT_KEY.to_owned(), input_key.into());
+        }
+        let changing = self.encode_progress(&progress)?;
+        attributes.extend(
+            changing
+                .into_iter()
+                .filter_map(|(name, value)| Some((name, value?))),
+        );
+        Ok(attributes)
+    }
+
+    /// The attributes that follow from the progress of a schedule. This names
+    /// all of them every time, so none keeps a value from an earlier state.
+    fn encode_progress(&self, progress: &Progress) -> Result<Changes, KvError> {
+        let due_at = progress.due_at().map(|at| at.as_millis().into());
+        let expires_at = progress
+            .finished_at()
+            .map(|at| at.plus(self.retention).as_seconds().into());
+        Ok(Changes::from([
+            (
                 attribute::STATE.to_owned(),
-                state_name(&schedule.state).into(),
+                Some(state_name(&progress.state).into()),
             ),
             (
-                attribute::CREATED_AT.to_owned(),
-                schedule.created_at.as_millis().into(),
+                attribute::PROGRESS.to_owned(),
+                Some(to_json(progress)?.into()),
             ),
-            (attribute::DUE_SHARD.to_owned(), placement.shard.into()),
-            (attribute::SCHEDULE.to_owned(), json.into()),
-        ]);
-        if let Some(input_key) = &placement.input_key {
-            attributes.insert(attribute::INPUT_KEY.to_owned(), input_key.as_str().into());
-        }
-        if let Some(due_at) = schedule.due_at() {
-            attributes.insert(attribute::DUE_AT.to_owned(), due_at.as_millis().into());
-        }
-        if let Some(finished_at) = schedule.finished_at() {
-            let expires_at = finished_at.plus(self.retention).as_seconds();
-            attributes.insert(attribute::EXPIRES_AT.to_owned(), expires_at.into());
-        }
-        Ok(attributes)
+            (attribute::DUE_AT.to_owned(), due_at),
+            (attribute::EXPIRES_AT.to_owned(), expires_at),
+        ]))
     }
 
     /// Rebuilds a schedule from its item, and from its input's item if it has
@@ -285,45 +318,52 @@ impl ScheduleRepository {
             key: item.key.clone(),
             reason,
         };
-        // An update replaces all attributes, and would lose one it did not know.
-        let unknown = item
-            .attributes
-            .keys()
-            .find(|name| !attribute::OF_A_SCHEDULE.contains(&name.as_str()));
-        if let Some(name) = unknown {
-            return Err(unreadable(format!("it has an unknown attribute {name:?}")));
-        }
-        if !item.is_complete {
-            return Err(unreadable("it has an attribute of another type".to_owned()));
-        }
-        let text = |name: &str| item.attributes.get(name).and_then(|value| value.as_str());
+        let text = |name: &str| {
+            item.attributes
+                .get(name)
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| unreadable(format!("it has no {name:?}")))
+        };
+        let Accepted {
+            tenant,
+            name,
+            mut request,
+            client_token,
+            event_id,
+            created_at,
+            fire_at,
+        } = serde_json::from_str(text(attribute::SCHEDULE)?)
+            .map_err(|error| unreadable(error.to_string()))?;
+        let progress = serde_json::from_str(text(attribute::PROGRESS)?)
+            .map_err(|error| unreadable(error.to_string()))?;
 
-        let json =
-            text(attribute::SCHEDULE).ok_or_else(|| unreadable("it has no content".to_owned()))?;
-        let mut schedule: Schedule =
-            serde_json::from_str(json).map_err(|error| unreadable(error.to_string()))?;
-        let shard = item
-            .attributes
-            .get(attribute::DUE_SHARD)
-            .and_then(|value| value.as_integer())
-            .ok_or_else(|| unreadable("it has no shard".to_owned()))?;
-
-        let input_key = text(attribute::INPUT_KEY).map(str::to_owned);
-        if let Some(input_key) = &input_key {
-            let key = Key::new(&item.key.partition, input_key);
+        if item.attributes.contains_key(attribute::INPUT_KEY) {
+            let key = Key::new(&item.key.partition, text(attribute::INPUT_KEY)?);
             let input = self.store.get(&key).await?;
-            schedule.request.target.input = input
+            request.target.input = input
                 .as_ref()
                 .and_then(|input| input.attributes.get(attribute::INPUT)?.as_str())
                 .ok_or_else(|| unreadable("its input is missing".to_owned()))?
                 .to_owned();
         }
         Ok(StoredSchedule {
-            schedule,
+            schedule: Schedule {
+                tenant,
+                name,
+                request,
+                client_token,
+                event_id,
+                created_at,
+                fire_at,
+                progress,
+            },
             version: item.version.clone(),
-            placement: Placement { shard, input_key },
         })
     }
+}
+
+fn to_json(value: &impl Serialize) -> Result<String, KvError> {
+    serde_json::to_string(value).map_err(|error| KvError::Invalid(error.to_string()))
 }
 
 fn has_expired(item: &StoredItem, now: Timestamp) -> bool {
@@ -415,7 +455,7 @@ mod tests {
             .unwrap()
     }
 
-    fn cancelled(name: &str, at: i64) -> Schedule {
+    fn cancelled(name: &str, at: i64) -> Progress {
         test_schedule(name)
             .apply(Event::Cancel, seconds(at))
             .unwrap()
@@ -477,10 +517,11 @@ mod tests {
     #[tokio::test]
     async fn an_expired_schedule_is_absent_and_its_name_is_free() {
         let (_, repository) = new_repository();
-        repository
-            .create(&cancelled("a", 10), seconds(10))
-            .await
-            .unwrap();
+        let finished = Schedule {
+            progress: cancelled("a", 10),
+            ..test_schedule("a")
+        };
+        repository.create(&finished, seconds(10)).await.unwrap();
         assert!(get(&repository, "a", 109).await.is_some());
         assert!(get(&repository, "a", 110).await.is_none());
 
@@ -512,7 +553,7 @@ mod tests {
     async fn only_due_and_unfinished_schedules_are_found() {
         let (_, repository) = new_repository();
         let schedule = test_schedule("a");
-        let due_at = schedule.due_at().unwrap().as_seconds();
+        let due_at = schedule.progress.due_at().unwrap().as_seconds();
         repository.create(&schedule, seconds(0)).await.unwrap();
 
         assert_eq!(find_due_anywhere(&repository, due_at - 1).await, vec![]);
@@ -524,27 +565,63 @@ mod tests {
         assert_eq!(find_due_anywhere(&repository, due_at).await, vec![]);
     }
 
-    /// Whatever a newer release may add, this one must not erase it.
+    /// Ignoring a new field of the request would deliver something else than
+    /// was asked for, and ignoring one of the progress would erase it.
     #[tokio::test]
-    async fn a_schedule_from_a_newer_release_is_refused() {
+    async fn a_schedule_with_an_unknown_field_is_refused() {
         let schedule = test_schedule("a");
-        let mut json = serde_json::to_value(&schedule).unwrap();
-        json["request"]["target"]["headers"] = "x".into();
-        let json = json.to_string();
-        let additions = [
-            (attribute::SCHEDULE, json.as_str().into()),
-            // Declared in the table, and not known for a schedule.
-            (attribute::LEASE_OWNER, "x".into()),
-        ];
-        for (name, value) in additions {
+        for name in [attribute::SCHEDULE, attribute::PROGRESS] {
             let (store, repository) = new_repository();
             repository.create(&schedule, seconds(0)).await.unwrap();
-            overwrite(&store, &schedule, name, value).await;
+            let item = store.get(&key(&schedule)).await.unwrap().unwrap();
+            let json = item.attributes[name].as_str().unwrap();
+            let mut json: serde_json::Value = serde_json::from_str(json).unwrap();
+            json["added"] = "x".into();
+            overwrite(&store, &schedule, name, json.to_string().into()).await;
             let error = repository.load_due(&due(&schedule, 0)).await.unwrap_err();
             assert!(
                 matches!(error, RepositoryError::Unreadable { .. }),
                 "{error:?}"
             );
+        }
+    }
+
+    /// An attribute that a newer release added has to survive every change
+    /// that this one makes, and so does everything that was accepted.
+    #[tokio::test]
+    async fn a_change_leaves_the_rest_of_the_item_alone() {
+        let (store, repository) = new_repository();
+        let schedule = test_schedule("a");
+        repository.create(&schedule, seconds(0)).await.unwrap();
+        // Declared in the table, and not known for a schedule.
+        overwrite(&store, &schedule, attribute::LEASE_OWNER, "x".into()).await;
+        let before = store.get(&key(&schedule)).await.unwrap().unwrap();
+
+        let claim = Event::Claim {
+            until: seconds(1030),
+            claim_id: "c".into(),
+        };
+        let events = [(claim, 1000), (Event::Accept, 1001)];
+        for (event, now) in events {
+            let stored = get(&repository, "a", now).await.unwrap();
+            let next = stored.schedule.apply(event, seconds(now)).unwrap();
+            let updated = repository.update(&stored, next).await.unwrap();
+            let read = get(&repository, "a", now).await.unwrap();
+            assert_eq!(read.schedule, updated.schedule);
+
+            let after = store.get(&key(&schedule)).await.unwrap().unwrap();
+            let changing = [
+                attribute::STATE,
+                attribute::PROGRESS,
+                attribute::DUE_AT,
+                attribute::EXPIRES_AT,
+            ];
+            let rest = |item: &StoredItem| {
+                let mut attributes = item.attributes.clone();
+                attributes.retain(|name, _| !changing.contains(&name.as_str()));
+                attributes
+            };
+            assert_eq!(rest(&after), rest(&before));
         }
     }
 
@@ -576,9 +653,10 @@ mod tests {
         let stored = get(&repository, "a", 0).await.unwrap();
         assert_eq!(stored.schedule, schedule);
 
-        let next = schedule.apply(Event::Cancel, seconds(1)).unwrap();
-        repository.update(&stored, next.clone()).await.unwrap();
-        assert_eq!(get(&repository, "a", 1).await.unwrap().schedule, next);
+        let updated = repository.update(&stored, cancelled("a", 1)).await.unwrap();
+        let read = get(&repository, "a", 1).await.unwrap();
+        assert_eq!(read.schedule, updated.schedule);
+        assert_eq!(read.schedule.request, schedule.request);
         let item = store.get(&key(&schedule)).await.unwrap().unwrap();
         let json = item.attributes[attribute::SCHEDULE].as_str().unwrap();
         assert!(json.len() < 1000, "{json}");
@@ -612,9 +690,9 @@ mod tests {
     /// release cannot read them: keep reading the old form, and only start to
     /// write a new one once every server can read both. That includes new
     /// fields, which servers of an earlier release refuse to read.
-    #[test]
-    fn reads_schedules_written_by_earlier_releases() {
-        let json = r#"{
+    #[tokio::test]
+    async fn reads_schedules_written_by_earlier_releases() {
+        let accepted = r#"{
             "tenant": "acme",
             "name": "a",
             "request": {
@@ -625,13 +703,24 @@ mod tests {
             "client_token": "token",
             "event_id": "event-a",
             "created_at": 0,
-            "fire_at": 1000000,
+            "fire_at": 1000000
+        }"#;
+        let progress = r#"{
             "attempts": 0,
             "last_error": null,
             "state": { "Scheduled": { "due_at": 1000000 } }
         }"#;
-        let schedule: Schedule = serde_json::from_str(json).unwrap();
-        assert_eq!(schedule, test_schedule("a"));
+        let (store, repository) = new_repository();
+        let schedule = test_schedule("a");
+        let attributes = Attributes::from([
+            (attribute::SCHEDULE.to_owned(), accepted.into()),
+            (attribute::PROGRESS.to_owned(), progress.into()),
+        ]);
+        store
+            .put(&key(&schedule), attributes, Condition::Absent)
+            .await
+            .unwrap();
+        assert_eq!(get(&repository, "a", 0).await.unwrap().schedule, schedule);
 
         let states = [
             r#"{"Scheduled":{"due_at":1}}"#,

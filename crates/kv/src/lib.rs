@@ -25,7 +25,7 @@ mod schema;
 mod store;
 
 pub use error::KvError;
-pub use item::{Attributes, Key, StoredItem, Value, ValueType, Version};
+pub use item::{Attributes, Changes, Key, StoredItem, Value, ValueType, Version};
 pub use memory::MemoryStore;
 pub use schema::{IndexSchema, TableSchema};
 pub use store::{

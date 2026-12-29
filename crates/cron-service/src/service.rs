@@ -6,7 +6,7 @@ use kv::KvError;
 use thiserror::Error;
 
 use crate::clock::Clock;
-use crate::domain::{Event, Name, Refusal, Request, Schedule, State, WindowError};
+use crate::domain::{Event, Name, Progress, Refusal, Request, Schedule, WindowError};
 use crate::random::Random;
 use crate::repository::{CreateOutcome, RepositoryError, ScheduleRepository};
 
@@ -93,9 +93,7 @@ impl ScheduleService {
             event_id: self.random.id(),
             created_at: now,
             fire_at,
-            attempts: 0,
-            last_error: None,
-            state: State::Scheduled { due_at: fire_at },
+            progress: Progress::waiting_until(fire_at),
         };
         match self.repository.create(&schedule, now).await? {
             CreateOutcome::Created => Ok(schedule),
@@ -132,8 +130,8 @@ impl ScheduleService {
                 .schedule
                 .apply(Event::Cancel, self.clock.now())
                 .map_err(ServiceError::CannotCancel)?;
-            if cancelled == stored.schedule {
-                return Ok(cancelled);
+            if cancelled == stored.schedule.progress {
+                return Ok(stored.schedule);
             }
             match self.repository.update(&stored, cancelled).await {
                 Ok(updated) => return Ok(updated.schedule),
@@ -169,7 +167,7 @@ mod tests {
     use kv::MemoryStore;
 
     use super::*;
-    use crate::domain::Timestamp;
+    use crate::domain::{State, Timestamp};
     use crate::repository::table_schema;
     use crate::test_support::{name, seconds, test_request};
 
@@ -237,7 +235,7 @@ mod tests {
         let fixture = Fixture::new();
         let created = fixture.create(1000, None).await.unwrap();
         assert!((seconds(1000)..=seconds(1060)).contains(&created.fire_at));
-        assert_eq!(created.due_at(), Some(created.fire_at));
+        assert_eq!(created.progress.due_at(), Some(created.fire_at));
         let found = fixture.service.get(&name("acme"), &name("a")).await;
         assert_eq!(found, Ok(created));
     }
@@ -302,7 +300,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.create(1000, None).await.unwrap();
         let first = fixture.cancel().await.unwrap();
-        assert_eq!(first.state, State::Cancelled { at: seconds(0) });
+        assert_eq!(first.progress.state, State::Cancelled { at: seconds(0) });
         fixture.clock.set(seconds(10));
         assert_eq!(fixture.cancel().await, Ok(first));
     }

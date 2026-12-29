@@ -87,10 +87,12 @@ impl Worker {
             self.metrics.attempt("skipped");
             // The target was not called, so the attempt should not count. This
             // puts back the schedule as it was before the claim.
-            self.schedules.update(&claimed, found.schedule).await?;
+            self.schedules
+                .update(&claimed, found.schedule.progress)
+                .await?;
             return Ok(Outcome::Unchanged);
         }
-        if claimed.schedule.attempts == 1 {
+        if claimed.schedule.progress.attempts == 1 {
             self.observe_start(&claimed.schedule, now);
         }
         let result = tokio::time::timeout(
@@ -135,15 +137,15 @@ impl Worker {
             result => result?,
         };
         let schedule = &claimed.schedule;
-        if let State::Failed { .. } = schedule.state {
+        if let State::Failed { .. } = schedule.progress.state {
             self.metrics.attempt("expired");
-            if schedule.attempts == 0 {
+            if schedule.progress.attempts == 0 {
                 self.observe_start(schedule, now);
             }
             tracing::warn!(
                 tenant = %schedule.tenant,
                 schedule = %schedule.name,
-                error = schedule.last_error,
+                error = schedule.progress.last_error,
                 "gave up on an event"
             );
             return Ok(None);
@@ -167,7 +169,7 @@ impl Worker {
             Ok(()) => Event::Accept,
             Err(DeliveryError::Permanent(error)) => Event::Reject { error },
             Err(DeliveryError::Temporary(error)) => {
-                let delay = retry_delay(claimed.schedule.attempts, self.random.fraction());
+                let delay = retry_delay(claimed.schedule.progress.attempts, self.random.fraction());
                 Event::Fail {
                     error,
                     retry_at: now.plus(delay),
@@ -184,9 +186,9 @@ impl Worker {
         };
         self.metrics.attempt(outcome);
         tracing::info!(
-            tenant = %next.tenant,
-            schedule = %next.name,
-            event_id = %next.event_id,
+            tenant = %claimed.schedule.tenant,
+            schedule = %claimed.schedule.name,
+            event_id = %claimed.schedule.event_id,
             attempt = next.attempts,
             outcome,
             error = next.last_error,
@@ -213,7 +215,7 @@ impl Worker {
 }
 
 fn has_claim(schedule: &Schedule, id: &str) -> bool {
-    matches!(&schedule.state, State::Delivering { claim_id, .. } if claim_id == id)
+    matches!(&schedule.progress.state, State::Delivering { claim_id, .. } if claim_id == id)
 }
 
 struct OnDrop<F: Fn()>(F);
