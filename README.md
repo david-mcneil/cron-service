@@ -131,3 +131,7 @@ A server refuses to read a schedule that contains a field it does not know, beca
 ## Not included yet
 
 Recurring schedules, time zones, listing and updating schedules, targets other than HTTP, signed deliveries, and a limit on how many schedules a tenant can have pending.
+
+## License
+
+[MIT](LICENSE)
