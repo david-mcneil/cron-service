@@ -6,9 +6,11 @@ use kv::KvError;
 use thiserror::Error;
 
 use crate::clock::Clock;
-use crate::domain::{Event, Name, Progress, Refusal, Request, Schedule, WindowError};
+use crate::domain::{Event, Name, Progress, Refusal, Request, Schedule, Timestamp, WindowError};
 use crate::random::Random;
-use crate::repository::{CreateOutcome, RepositoryError, ScheduleRepository};
+use crate::repository::{
+    CreateOutcome, FailedPage, FailedPosition, RepositoryError, ScheduleRepository,
+};
 
 /// How often a cancellation is tried again when something else changes the
 /// schedule at the same moment.
@@ -113,6 +115,22 @@ impl ScheduleService {
             .ok_or(ServiceError::NotFound)
     }
 
+    /// Lists the schedules of a tenant that have failed, latest first and
+    /// without their inputs, for as long as they are kept.
+    pub async fn list_failed(
+        &self,
+        tenant: &Name,
+        since: Option<Timestamp>,
+        limit: usize,
+        after: Option<&FailedPosition>,
+    ) -> Result<FailedPage, ServiceError> {
+        let now = self.clock.now();
+        let page = self
+            .repository
+            .list_failed(tenant, now, since, limit, after);
+        Ok(page.await?)
+    }
+
     /// Cancels a schedule that is not being delivered. If this succeeds, no
     /// attempt starts afterwards.
     pub async fn cancel(&self, tenant: &Name, name: &Name) -> Result<Schedule, ServiceError> {
@@ -167,7 +185,7 @@ mod tests {
     use kv::MemoryStore;
 
     use super::*;
-    use crate::domain::{State, Timestamp};
+    use crate::domain::State;
     use crate::repository::table_schema;
     use crate::test_support::{name, seconds, test_request};
 

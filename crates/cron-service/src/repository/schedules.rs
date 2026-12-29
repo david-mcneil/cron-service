@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use kv::{
     Attributes, Changes, Condition, Cursor, IndexEntry, IndexQuery, Key, KvError, KvStore,
     StoredItem, Version,
@@ -8,7 +9,7 @@ use kv::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::{DUE_INDEX, SHARDS_IN_USE, attribute};
+use super::{DUE_INDEX, FAILED_INDEX, SHARDS_IN_USE, attribute};
 use crate::domain::{Name, Progress, Request, Schedule, State, Timestamp};
 
 const PARTITION_PREFIX: &str = "schedule#";
@@ -21,6 +22,9 @@ const LARGE_INPUT: usize = 4 * 1024;
 /// How much longer an input is kept than the schedule should need it, in case
 /// the service is down for a while and the schedule finishes late.
 const INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// How many schedules a list call reads at the same time.
+const READS_AT_ONCE: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RepositoryError {
@@ -83,6 +87,24 @@ pub struct DuePage {
     pub schedules: Vec<DueSchedule>,
     /// Where the next page starts, if more schedules may be due.
     pub next: Option<Cursor>,
+}
+
+/// Some of the failed schedules of a tenant, latest failure first.
+#[derive(Debug)]
+pub struct FailedPage {
+    /// Their inputs are left out, and are empty here.
+    pub schedules: Vec<Schedule>,
+    /// Where the next page starts, if there may be more. A page can be short,
+    /// or even empty, and still have this.
+    pub next: Option<FailedPosition>,
+}
+
+/// A place in the list of a tenant's failed schedules. It does not say which
+/// tenant, so a position that a caller made up only leads to its own schedules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedPosition {
+    pub failed_at: Timestamp,
+    pub name: Name,
 }
 
 impl ScheduleRepository {
@@ -238,6 +260,89 @@ impl ScheduleRepository {
         }
     }
 
+    /// Lists the schedules of a tenant that failed at `since` or later and have
+    /// not expired, starting after the position `after`. The index can be out
+    /// of date, so each schedule is read and checked.
+    pub async fn list_failed(
+        &self,
+        tenant: &Name,
+        now: Timestamp,
+        since: Option<Timestamp>,
+        limit: usize,
+        after: Option<&FailedPosition>,
+    ) -> Result<FailedPage, RepositoryError> {
+        let oldest_kept = now.minus(self.retention);
+        let since = since.map_or(oldest_kept, |since| since.max(oldest_kept));
+        // Stores refuse a position beyond the end of the query. A caller can
+        // get there by waiting, as the oldest failures expire.
+        if after.is_some_and(|after| after.failed_at < since) {
+            return Ok(FailedPage {
+                schedules: Vec::new(),
+                next: None,
+            });
+        }
+        let cursor = after.map(|after| {
+            let order = failed_order(after.failed_at).to_string();
+            Cursor::in_index(&order, &schedule_key(tenant, &after.name))
+        });
+        let page = self
+            .store
+            .query_index(&IndexQuery {
+                index: FAILED_INDEX.to_owned(),
+                partition: tenant.as_str().into(),
+                up_to: failed_order(since).into(),
+                limit,
+                cursor,
+            })
+            .await?;
+
+        let mut schedules = Vec::new();
+        for entries in page.entries.chunks(READS_AT_ONCE) {
+            let read = join_all(entries.iter().map(|entry| self.load_failed(entry, now))).await;
+            for schedule in read {
+                match schedule {
+                    Ok(schedule) => schedules.extend(schedule),
+                    // It would otherwise block the list for good.
+                    Err(error @ RepositoryError::Unreadable { .. }) => {
+                        tracing::error!(%error, "left a failed schedule out of a list");
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        let next = page
+            .cursor
+            .map(|cursor| to_failed_position(tenant, &cursor));
+        Ok(FailedPage {
+            schedules,
+            next: next.transpose()?,
+        })
+    }
+
+    /// Reads a schedule that the index of failed ones listed, without its
+    /// input. Returns `None` if the entry is out of date.
+    async fn load_failed(
+        &self,
+        entry: &IndexEntry,
+        now: Timestamp,
+    ) -> Result<Option<Schedule>, RepositoryError> {
+        let Some(item) = self.store.get(&entry.key).await? else {
+            return Ok(None);
+        };
+        if has_expired(&item, now) {
+            return Ok(None);
+        }
+        let mut schedule = decode_item(&item)?;
+        schedule.request.target.input.clear();
+        // The name may have been used again since, and that schedule may have
+        // failed too. It then has an entry of its own.
+        let is_current = matches!(
+            schedule.progress.state,
+            State::Failed { at } if entry.sort == failed_order(at).into()
+        );
+        Ok(is_current.then_some(schedule))
+    }
+
     /// Stores the input in an item of its own if it is large. That item is
     /// written first, so a schedule never refers to an input that is missing.
     /// Its key contains the event ID, so another call for the same name cannot
@@ -323,6 +428,10 @@ impl ScheduleRepository {
         let expires_at = progress
             .finished_at()
             .map(|at| at.plus(self.retention).as_seconds().into());
+        let failed_order = match progress.state {
+            State::Failed { at } => Some(failed_order(at).into()),
+            _ => None,
+        };
         Ok(Changes::from([
             (
                 attribute::STATE.to_owned(),
@@ -333,6 +442,7 @@ impl ScheduleRepository {
                 Some(to_json(progress)?.into()),
             ),
             (attribute::DUE_AT.to_owned(), due_at),
+            (attribute::FAILED_ORDER.to_owned(), failed_order),
             (attribute::EXPIRES_AT.to_owned(), expires_at),
         ]))
     }
@@ -340,51 +450,84 @@ impl ScheduleRepository {
     /// Rebuilds a schedule from its item, and from its input's item if it has
     /// one.
     async fn decode(&self, item: &StoredItem) -> Result<StoredSchedule, RepositoryError> {
-        let unreadable = |reason: String| RepositoryError::Unreadable {
-            key: item.key.clone(),
-            reason,
-        };
-        let text = |name: &str| {
-            item.attributes
-                .get(name)
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| unreadable(format!("it has no {name:?}")))
-        };
-        let Accepted {
-            tenant,
-            name,
-            mut request,
-            client_token,
-            event_id,
-            created_at,
-            fire_at,
-        } = serde_json::from_str(text(attribute::SCHEDULE)?)
-            .map_err(|error| unreadable(error.to_string()))?;
-        let progress = serde_json::from_str(text(attribute::PROGRESS)?)
-            .map_err(|error| unreadable(error.to_string()))?;
-
+        let mut schedule = decode_item(item)?;
         if item.attributes.contains_key(attribute::INPUT_KEY) {
-            let key = Key::new(&item.key.partition, text(attribute::INPUT_KEY)?);
+            let key = Key::new(&item.key.partition, text(item, attribute::INPUT_KEY)?);
             let input = self.store.get(&key).await?;
-            request.target.input = input
+            schedule.request.target.input = input
                 .as_ref()
                 .and_then(|input| input.attributes.get(attribute::INPUT)?.as_str())
-                .ok_or_else(|| unreadable("its input is missing".to_owned()))?
+                .ok_or_else(|| unreadable(item, "its input is missing".to_owned()))?
                 .to_owned();
         }
         Ok(StoredSchedule {
-            schedule: Schedule {
-                tenant,
-                name,
-                request,
-                client_token,
-                event_id,
-                created_at,
-                fire_at,
-                progress,
-            },
+            schedule,
             version: item.version.clone(),
         })
+    }
+}
+
+/// Rebuilds a schedule from its item alone. The input is empty if it has an
+/// item of its own.
+fn decode_item(item: &StoredItem) -> Result<Schedule, RepositoryError> {
+    let Accepted {
+        tenant,
+        name,
+        request,
+        client_token,
+        event_id,
+        created_at,
+        fire_at,
+    } = serde_json::from_str(text(item, attribute::SCHEDULE)?)
+        .map_err(|error| unreadable(item, error.to_string()))?;
+    let progress = serde_json::from_str(text(item, attribute::PROGRESS)?)
+        .map_err(|error| unreadable(item, error.to_string()))?;
+    Ok(Schedule {
+        tenant,
+        name,
+        request,
+        client_token,
+        event_id,
+        created_at,
+        fire_at,
+        progress,
+    })
+}
+
+fn text<'a>(item: &'a StoredItem, name: &str) -> Result<&'a str, RepositoryError> {
+    item.attributes
+        .get(name)
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| unreadable(item, format!("it has no {name:?}")))
+}
+
+fn unreadable(item: &StoredItem, reason: String) -> RepositoryError {
+    RepositoryError::Unreadable {
+        key: item.key.clone(),
+        reason,
+    }
+}
+
+/// See [`attribute::FAILED_ORDER`].
+fn failed_order(at: Timestamp) -> i64 {
+    at.as_millis().saturating_neg()
+}
+
+fn to_failed_position(tenant: &Name, cursor: &Cursor) -> Result<FailedPosition, KvError> {
+    let (order, key) = cursor.index_position()?;
+    let order: Option<i64> = order.parse().ok();
+    let name = key
+        .partition
+        .strip_prefix(&format!("{PARTITION_PREFIX}{tenant}#"))
+        .and_then(|name| name.try_into().ok());
+    match (order, name) {
+        (Some(order), Some(name)) => Ok(FailedPosition {
+            failed_at: Timestamp::from_millis(order.saturating_neg()),
+            name,
+        }),
+        _ => Err(KvError::Invalid(format!(
+            "the index of failed schedules lists {key:?}, which is not one"
+        ))),
     }
 }
 
@@ -646,6 +789,7 @@ mod tests {
                 attribute::STATE,
                 attribute::PROGRESS,
                 attribute::DUE_AT,
+                attribute::FAILED_ORDER,
                 attribute::EXPIRES_AT,
             ];
             let rest = |item: &StoredItem| {
@@ -721,6 +865,168 @@ mod tests {
         assert!(matches!(outcome, CreateOutcome::Exists(existing) if *existing == first));
         let unused = Key::new(key(&first).partition, "input#other");
         assert_eq!(store.get(&unused).await, Ok(None));
+    }
+
+    fn failed(schedule: Schedule, at: i64) -> Schedule {
+        let state = State::Failed { at: seconds(at) };
+        Schedule {
+            progress: Progress {
+                attempts: 1,
+                last_error: Some("no".to_owned()),
+                state,
+            },
+            ..schedule
+        }
+    }
+
+    /// The names on each page.
+    async fn list_failed(
+        repository: &ScheduleRepository,
+        tenant: &str,
+        now: i64,
+        since: Option<i64>,
+        limit: usize,
+    ) -> Vec<Vec<String>> {
+        let tenant = tenant.try_into().unwrap();
+        let (mut pages, mut after) = (Vec::new(), None);
+        loop {
+            let since = since.map(seconds);
+            let page = repository
+                .list_failed(&tenant, seconds(now), since, limit, after.as_ref())
+                .await
+                .unwrap();
+            let names = page.schedules.iter().map(|s| s.name.to_string());
+            pages.push(names.collect());
+            after = page.next;
+            if after.is_none() {
+                return pages;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_schedules_are_listed_latest_first() {
+        let (_, repository) = new_repository();
+        for (name, at) in [("a", 10), ("b", 30), ("c", 20), ("d", 20), ("e", 20)] {
+            let schedule = failed(test_schedule(name), at);
+            repository.create(&schedule, seconds(0)).await.unwrap();
+        }
+        let mut other = failed(test_schedule("x"), 25);
+        other.tenant = "globex".try_into().unwrap();
+        repository.create(&other, seconds(0)).await.unwrap();
+        for name in ["waiting", "cancelled"] {
+            repository
+                .create(&test_schedule(name), seconds(0))
+                .await
+                .unwrap();
+        }
+        let stored = get(&repository, "cancelled", 0).await.unwrap();
+        let progress = cancelled("cancelled", 1);
+        repository.update(&stored, progress).await.unwrap();
+
+        let list = async |tenant, now, since, limit| {
+            list_failed(&repository, tenant, now, since, limit).await
+        };
+        assert_eq!(
+            list("acme", 40, None, 10).await,
+            [["b", "c", "d", "e", "a"]]
+        );
+        let pages = list("acme", 40, None, 2).await;
+        assert_eq!(pages, [vec!["b", "c"], vec!["d", "e"], vec!["a"]]);
+        assert_eq!(list("globex", 40, None, 10).await, [["x"]]);
+        assert_eq!(list("nobody", 40, None, 10).await, [[""; 0]]);
+        let since = list("acme", 40, Some(20), 10).await;
+        assert_eq!(since, [["b", "c", "d", "e"]]);
+        assert_eq!(list("acme", 119, None, 10).await, since);
+        assert_eq!(list("acme", 120, None, 10).await, [["b"]]);
+    }
+
+    #[tokio::test]
+    async fn a_schedule_is_listed_once_it_has_failed() {
+        let (_, repository) = new_repository();
+        let schedule = test_schedule("a");
+        repository.create(&schedule, seconds(0)).await.unwrap();
+        let steps = [
+            (
+                Event::Claim {
+                    until: seconds(1030),
+                    claim_id: "c".into(),
+                },
+                0,
+            ),
+            (Event::Reject { error: "no".into() }, 1),
+        ];
+        for (event, listed) in steps {
+            let stored = get(&repository, "a", 1000).await.unwrap();
+            let next = stored.schedule.apply(event, seconds(1000)).unwrap();
+            repository.update(&stored, next).await.unwrap();
+            let page = repository
+                .list_failed(&schedule.tenant, seconds(1000), None, 10, None)
+                .await
+                .unwrap();
+            assert_eq!(page.schedules.len(), listed);
+            for found in page.schedules {
+                assert_eq!(found.progress.last_error.as_deref(), Some("no"));
+            }
+        }
+        // Its name is free again after a while, and the next one has not failed.
+        repository
+            .create(&test_schedule("a"), seconds(1100))
+            .await
+            .unwrap();
+        let empty = [[""; 0]];
+        let list = list_failed(&repository, "acme", 1100, Some(0), 10).await;
+        assert_eq!(list, empty);
+    }
+
+    #[tokio::test]
+    async fn no_input_is_listed_whatever_its_size() {
+        let (_, repository) = new_repository();
+        for schedule in [test_schedule("small"), with_large_input("large")] {
+            let schedule = failed(schedule, 10);
+            repository.create(&schedule, seconds(0)).await.unwrap();
+        }
+        let tenant = test_schedule("small").tenant;
+        let page = repository.list_failed(&tenant, seconds(10), None, 10, None);
+        let schedules = page.await.unwrap().schedules;
+        assert_eq!(schedules.len(), 2);
+        assert!(schedules.iter().all(|s| s.request.target.input.is_empty()));
+    }
+
+    /// Entries that are out of date or cannot be read are left out, and the
+    /// list goes on after them.
+    #[tokio::test]
+    async fn bad_entries_do_not_end_the_list() {
+        let (store, repository) = new_repository();
+        for (name, at) in [("a", 50), ("b", 40), ("c", 30), ("d", 20)] {
+            let schedule = failed(test_schedule(name), at);
+            repository.create(&schedule, seconds(0)).await.unwrap();
+        }
+        let (a, b, c) = (test_schedule("a"), test_schedule("b"), test_schedule("c"));
+        overwrite(&store, &a, attribute::SCHEDULE, "{".into()).await;
+        // As if the index still had the entry of an earlier failure.
+        overwrite(&store, &b, attribute::FAILED_ORDER, (-41_000).into()).await;
+        let delivered = r#"{"attempts":1,"last_error":null,"state":{"Delivered":{"at":1}}}"#;
+        overwrite(&store, &c, attribute::PROGRESS, delivered.into()).await;
+        let pages = list_failed(&repository, "acme", 60, None, 1).await;
+        assert_eq!(pages.concat(), ["d"]);
+        assert!(pages.len() >= 4);
+    }
+
+    #[tokio::test]
+    async fn a_position_that_has_expired_ends_the_list() {
+        let (_, repository) = new_repository();
+        let schedule = failed(test_schedule("a"), 10);
+        repository.create(&schedule, seconds(0)).await.unwrap();
+        let after = FailedPosition {
+            failed_at: seconds(10),
+            name: schedule.name,
+        };
+        let page = repository
+            .list_failed(&schedule.tenant, seconds(200), None, 10, Some(&after))
+            .await
+            .unwrap();
+        assert!(page.schedules.is_empty() && page.next.is_none());
     }
 
     #[test]

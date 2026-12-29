@@ -139,6 +139,60 @@ async fn a_refused_event_fails_without_a_retry() {
 }
 
 #[tokio::test]
+async fn failed_events_can_be_listed() {
+    let server = TestServer::start().await;
+    let get = async |query: &str| {
+        let request = server.request(Method::GET, &format!("/schedules?{query}"));
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json::<Value>().await.unwrap())
+    };
+    let (status, none) = get("State=FAILED").await;
+    assert_eq!((status, none), (StatusCode::OK, json!({ "Schedules": [] })));
+
+    for name in ["a", "b", "c"] {
+        let body = server.body(0, "orders?status=400");
+        assert!(server.create(name, &body).await.status().is_success());
+        server.wait_for_state(name, "FAILED").await;
+    }
+    server.create("later", &server.body(600, "orders")).await;
+
+    // Two events can fail in the same millisecond, so only the set is certain.
+    let (mut names, mut query) = (Vec::new(), "State=FAILED&MaxResults=2".to_owned());
+    loop {
+        let (status, page) = get(&query).await;
+        assert_eq!(status, StatusCode::OK);
+        for schedule in page["Schedules"].as_array().unwrap() {
+            let name = schedule["Name"].as_str().unwrap();
+            let mut full = server.get(name).await;
+            full["Target"].as_object_mut().unwrap().remove("Input");
+            assert_eq!(*schedule, full);
+            names.push(name.to_owned());
+        }
+        let Some(token) = page["NextToken"].as_str() else {
+            break;
+        };
+        query = format!("State=FAILED&MaxResults=2&NextToken={token}");
+    }
+    names.sort();
+    assert_eq!(names, ["a", "b", "c"]);
+    let (_, none) = get("State=FAILED&Since=2100-01-01T00:00:00").await;
+    assert_eq!(none["Schedules"], json!([]));
+
+    for bad in [
+        "",
+        "State=DELIVERED",
+        "State=FAILED&MaxResults=x",
+        "State=FAILED&Other=1",
+        "State=FAILED&NextToken=x",
+    ] {
+        let (status, error) = get(bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(error["Code"], "ValidationException");
+    }
+}
+
+#[tokio::test]
 async fn a_cancelled_event_is_not_delivered() {
     let server = TestServer::start().await;
     let body = server.body(3, "orders");

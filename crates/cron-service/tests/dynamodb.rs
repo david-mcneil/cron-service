@@ -11,7 +11,7 @@ use axum::http::HeaderMap;
 use axum::routing::post;
 use chrono::{DateTime, Utc};
 use cron_service::{Config, Server, StartError};
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -102,4 +102,71 @@ async fn a_schedule_outlives_the_server_that_accepted_it() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("the outcome was not stored");
+}
+
+#[tokio::test]
+#[ignore = "needs DynamoDB Local"]
+async fn failed_schedules_are_listed_page_by_page() {
+    let hook = Router::new().route("/hook", post(async || axum::http::StatusCode::BAD_REQUEST));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook_url = format!("http://{}/hook", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, hook).await });
+
+    let nanos = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let table = format!("cron-service-failed-{nanos}");
+    let server = Server::start(config(&table, true)).await.unwrap();
+    let client = Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://{}/schedules", server.address());
+    let time: DateTime<Utc> = (SystemTime::now() + Duration::from_secs(1)).into();
+    for name in ["a", "b", "c"] {
+        let created = client
+            .post(format!("{url}/{name}"))
+            .bearer_auth("secret")
+            .json(&json!({
+                "ScheduleExpression": time.format("at(%Y-%m-%dT%H:%M:%S)").to_string(),
+                "FlexibleTimeWindow": { "Mode": "OFF" },
+                "Target": { "Url": hook_url }
+            }))
+            .send();
+        assert_eq!(created.await.unwrap().status(), StatusCode::OK);
+    }
+    let get = async |query: String| -> Value {
+        let request = client
+            .get(format!("{url}?State=FAILED{query}"))
+            .bearer_auth("secret");
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        response.json().await.unwrap()
+    };
+    let started = std::time::Instant::now();
+    while get(String::new()).await["Schedules"]
+        .as_array()
+        .unwrap()
+        .len()
+        < 3
+    {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "not all failed"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let (mut names, mut token) = (Vec::new(), String::new());
+    loop {
+        let page = get(format!("&MaxResults=1{token}")).await;
+        for schedule in page["Schedules"].as_array().unwrap() {
+            names.push(schedule["Name"].as_str().unwrap().to_owned());
+        }
+        let Some(next) = page["NextToken"].as_str() else {
+            break;
+        };
+        token = format!("&NextToken={next}");
+    }
+    names.sort();
+    assert_eq!(names, ["a", "b", "c"]);
+    // DynamoDB refuses a position outside the query, so none may reach it.
+    for token in ["0.a", "9223372036854775807.a", "-9223372036854775808.a"] {
+        get(format!("&NextToken={token}")).await;
+    }
 }

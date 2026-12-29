@@ -24,6 +24,8 @@
 //! A schedule with work left to do has a `dueAt` attribute, which puts it in
 //! the sparse `due` index. A finished schedule has an `expiresAt` attribute
 //! instead, after which the store may delete it.
+//! One that has failed also has a `failedOrder` attribute, which puts it in the
+//! sparse `failed` index of its tenant.
 
 mod leases;
 mod schedules;
@@ -37,7 +39,8 @@ use kv::{
 
 pub use leases::{Lease, LeaseRepository, Leases, Presence};
 pub use schedules::{
-    CreateOutcome, DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule, pick_shard,
+    CreateOutcome, DueSchedule, FailedPage, FailedPosition, RepositoryError, ScheduleRepository,
+    StoredSchedule, pick_shard,
 };
 
 /// How many parts the due index is split into. Workers divide the shards
@@ -54,6 +57,7 @@ const SHARDS_IN_USE: u32 = 16;
 const _: () = assert!(SHARDS_IN_USE <= SHARD_COUNT);
 
 const DUE_INDEX: &str = "due";
+const FAILED_INDEX: &str = "failed";
 
 mod attribute {
     pub const TENANT: &str = "tenant";
@@ -61,6 +65,9 @@ mod attribute {
     pub const CREATED_AT: &str = "createdAt";
     pub const DUE_SHARD: &str = "dueShard";
     pub const DUE_AT: &str = "dueAt";
+    /// When the schedule failed, as a negative number. An index lists its lowest
+    /// values first, so this puts the latest failure first.
+    pub const FAILED_ORDER: &str = "failedOrder";
     pub const EXPIRES_AT: &str = "expiresAt";
     pub const SCHEDULE: &str = "schedule";
     pub const PROGRESS: &str = "progress";
@@ -76,14 +83,15 @@ mod attribute {
 pub fn table_schema(table_name: &str) -> TableSchema {
     use ValueType::{Integer, String};
     let attributes = [
-        // Nothing reads the first three yet. They are stored from the start so
-        // that an index for listing schedules can be added without rewriting
-        // every item.
         (attribute::TENANT, String),
+        // Nothing reads these two yet. They are stored from the start so that
+        // an index for listing schedules in every state can be added without
+        // rewriting every item.
         (attribute::STATE, String),
         (attribute::CREATED_AT, Integer),
         (attribute::DUE_SHARD, Integer),
         (attribute::DUE_AT, Integer),
+        (attribute::FAILED_ORDER, Integer),
         (attribute::EXPIRES_AT, Integer),
         (attribute::SCHEDULE, String),
         (attribute::PROGRESS, String),
@@ -96,11 +104,18 @@ pub fn table_schema(table_name: &str) -> TableSchema {
     TableSchema {
         name: table_name.to_owned(),
         attributes: BTreeMap::from(attributes.map(|(name, kind)| (name.to_owned(), kind))),
-        indexes: vec![IndexSchema {
-            name: DUE_INDEX.to_owned(),
-            partition_attribute: attribute::DUE_SHARD.to_owned(),
-            sort_attribute: attribute::DUE_AT.to_owned(),
-        }],
+        indexes: vec![
+            IndexSchema {
+                name: DUE_INDEX.to_owned(),
+                partition_attribute: attribute::DUE_SHARD.to_owned(),
+                sort_attribute: attribute::DUE_AT.to_owned(),
+            },
+            IndexSchema {
+                name: FAILED_INDEX.to_owned(),
+                partition_attribute: attribute::TENANT.to_owned(),
+                sort_attribute: attribute::FAILED_ORDER.to_owned(),
+            },
+        ],
         expiry_attribute: Some(attribute::EXPIRES_AT.to_owned()),
     }
 }
@@ -117,15 +132,21 @@ pub async fn check_access(store: &dyn KvStore) -> Result<(), KvError> {
             cursor: None,
         })
         .await?;
-    store
-        .query_index(&IndexQuery {
-            index: DUE_INDEX.to_owned(),
-            partition: 0.into(),
-            up_to: 0.into(),
-            limit: 1,
-            cursor: None,
-        })
-        .await?;
+    let indexes = [
+        (DUE_INDEX, 0.into()),
+        (FAILED_INDEX, key.partition.as_str().into()),
+    ];
+    for (index, partition) in indexes {
+        store
+            .query_index(&IndexQuery {
+                index: index.to_owned(),
+                partition,
+                up_to: 0.into(),
+                limit: 1,
+                cursor: None,
+            })
+            .await?;
+    }
     // No item has this version, so a store that allows writes answers that
     // the item has changed.
     let version = Version::new("none");
@@ -163,8 +184,11 @@ mod tests {
         let key = Key::new("access-check", "access-check");
         assert_eq!(store.get(&key).await, Ok(None));
 
-        let mut schema = table_schema("test");
-        schema.indexes.clear();
-        assert!(check_access(&MemoryStore::new(schema)).await.is_err());
+        for missing in [DUE_INDEX, FAILED_INDEX] {
+            let mut schema = table_schema("test");
+            schema.indexes.retain(|index| index.name != missing);
+            let result = check_access(&MemoryStore::new(schema)).await;
+            assert!(result.is_err(), "{missing}");
+        }
     }
 }

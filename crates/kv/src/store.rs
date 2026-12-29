@@ -14,7 +14,8 @@ pub enum Condition {
     Unchanged(Version),
 }
 
-/// Where a query stopped. Its content belongs to the store.
+/// Where a query stopped. For a partition query, its content belongs to the
+/// store. For an index query, it is always a position in the index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor(String);
 
@@ -29,13 +30,15 @@ impl Cursor {
         &self.0
     }
 
-    /// For store implementations: a position in an index, which takes the
-    /// sort value and, as many items can share one, the item's key.
+    /// A position in an index, which takes the sort value and, as many items
+    /// can share one, the item's key. A query continues after it, whether or
+    /// not the index has an entry there. The sort value must not be above the
+    /// query's `up_to`.
     pub fn in_index(sort: &str, key: &Key) -> Self {
         Self(format!("{}\n{}\n{sort}", key.partition, key.sort))
     }
 
-    /// For store implementations: the opposite of [`Cursor::in_index`].
+    /// The opposite of [`Cursor::in_index`].
     pub fn index_position(&self) -> Result<(&str, Key), KvError> {
         let mut parts = self.0.splitn(3, '\n');
         match (parts.next(), parts.next(), parts.next()) {
@@ -64,7 +67,8 @@ pub struct Page {
 }
 
 /// Finds items whose index partition attribute equals `partition` and whose
-/// index sort attribute is at most `up_to`, lowest first.
+/// index sort attribute is at most `up_to`, lowest first. Each store has its
+/// own order for items with the same value, and pages keep to it.
 #[derive(Debug, Clone)]
 pub struct IndexQuery {
     pub index: String,

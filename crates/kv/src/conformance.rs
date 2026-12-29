@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::{
-    Attributes, Changes, Condition, IndexQuery, IndexSchema, Key, KvError, KvStore, PartitionQuery,
-    TableSchema, Value, ValueType, Version,
+    Attributes, Changes, Condition, Cursor, IndexQuery, IndexSchema, Key, KvError, KvStore,
+    PartitionQuery, TableSchema, Value, ValueType, Version,
 };
 
 /// How long an index may take to show a write before a check fails.
@@ -48,6 +48,7 @@ pub async fn check_all(store: &dyn KvStore) {
     pages_through_a_partition_in_byte_order(store).await;
     index_returns_matching_items_in_order(store).await;
     pages_through_an_index_whose_items_change(store).await;
+    continues_an_index_query_from_any_position(store).await;
     index_holds_only_items_with_both_attributes(store).await;
     invalid_requests_are_rejected(store).await;
 }
@@ -358,6 +359,34 @@ async fn pages_through_an_index_whose_items_change(store: &dyn KvStore) {
     }
     found.sort();
     assert_eq!(found, versions.into_keys().collect::<Vec<_>>());
+}
+
+/// Negative values sort like any others, and a position needs no entry.
+async fn continues_an_index_query_from_any_position(store: &dyn KvStore) {
+    let key = |name: &str| Key::new(format!("index-position-{name}"), "a");
+    let ranks = [("a", -30), ("b", -9), ("c", 0), ("d", 4)];
+    for (name, rank) in ranks {
+        let ranked = attributes([("group", "position".into()), ("rank", rank.into())]);
+        let created = store.put(&key(name), ranked, Condition::Absent).await;
+        created.unwrap();
+    }
+    let all = ranks.map(|(name, _)| key(name));
+    let mut query = index_query("position", 4, 10);
+    wait_for_index(store, &query, &all).await;
+    for (rank, name, rest) in [
+        ("-100", "z", &all[..]),
+        ("-30", "a", &all[1..]),
+        ("-20", "a", &all[1..]),
+        ("-9", "b", &all[2..]),
+        ("0", "c", &all[3..]),
+        ("4", "d", &[]),
+    ] {
+        query.cursor = Some(Cursor::in_index(rank, &key(name)));
+        wait_for_index(store, &query, rest).await;
+    }
+    query.up_to = 0.into();
+    query.cursor = Some(Cursor::in_index("-30", &key("a")));
+    wait_for_index(store, &query, &all[1..3]).await;
 }
 
 async fn index_holds_only_items_with_both_attributes(store: &dyn KvStore) {

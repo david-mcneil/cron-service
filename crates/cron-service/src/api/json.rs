@@ -1,7 +1,8 @@
 //! The JSON that the API accepts and returns, and its conversion to and from
 //! the domain's types.
 //!
-//! The names follow EventBridge Scheduler's `CreateSchedule`. A field or value
+//! The names follow EventBridge Scheduler's `CreateSchedule` and
+//! `ListSchedules`. A field or value
 //! that this service does not support is an error. Ignoring it could deliver
 //! an event at a time the caller did not mean.
 
@@ -12,10 +13,15 @@ use url::Url;
 
 use super::error::ApiError;
 use crate::delivery::TargetPolicy;
-use crate::domain::{Request, RetryPolicy, Schedule, State, Target, Timestamp, Window};
+use crate::domain::{Name, Request, RetryPolicy, Schedule, State, Target, Timestamp, Window};
+use crate::repository::{FailedPage, FailedPosition};
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_TOKEN_LENGTH: usize = 64;
+
+/// Each schedule in a list costs a read.
+const MAX_RESULTS: std::ops::RangeInclusive<usize> = 1..=100;
+const DEFAULT_RESULTS: usize = 20;
 
 const DEFAULT_RETRIES: u32 = 4;
 const MAX_RETRIES: u32 = 20;
@@ -47,7 +53,7 @@ enum WindowMode {
     Flexible,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 struct TargetBody {
     url: String,
@@ -200,8 +206,102 @@ impl RetryPolicyBody {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct ListSchedulesQuery {
+    /// Required although only one value is supported, so that others can be
+    /// added without changing what an existing call means.
+    state: String,
+    since: Option<String>,
+    max_results: Option<usize>,
+    next_token: Option<String>,
+}
+
+/// Which failed schedules a caller wants to see.
+#[derive(Debug)]
+pub struct ListFailed {
+    pub since: Option<Timestamp>,
+    pub limit: usize,
+    pub after: Option<FailedPosition>,
+}
+
+impl ListSchedulesQuery {
+    pub fn parse(self) -> Result<ListFailed, ApiError> {
+        if self.state != "FAILED" {
+            return Err(invalid("State must be FAILED"));
+        }
+        let limit = self.max_results.unwrap_or(DEFAULT_RESULTS);
+        if !MAX_RESULTS.contains(&limit) {
+            return Err(invalid(format!(
+                "MaxResults must be between {} and {}",
+                MAX_RESULTS.start(),
+                MAX_RESULTS.end()
+            )));
+        }
+        let parse_since = |text: String| {
+            Timestamp::parse_utc(&text)
+                .ok_or_else(|| invalid("Since must have the form yyyy-mm-ddThh:mm:ss"))
+        };
+        let parse_after = |token: String| {
+            parse_next_token(&token)
+                .ok_or_else(|| invalid("NextToken is not one that this service returned"))
+        };
+        Ok(ListFailed {
+            since: self.since.map(parse_since).transpose()?,
+            limit,
+            after: self.next_token.map(parse_after).transpose()?,
+        })
+    }
+}
+
+/// The characters of a name need no escaping in a URL, and neither does this.
+fn format_next_token(position: &FailedPosition) -> String {
+    format!("{}.{}", position.failed_at.as_millis(), position.name)
+}
+
+fn parse_next_token(token: &str) -> Option<FailedPosition> {
+    let (millis, name) = token.split_once('.')?;
+    Some(FailedPosition {
+        failed_at: Timestamp::from_millis(millis.parse().ok()?),
+        name: Name::try_from(name).ok()?,
+    })
+}
+
 fn invalid(message: impl Into<String>) -> ApiError {
     ApiError::Validation(message.into())
+}
+
+/// One page of a list of schedules.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ListSchedulesBody {
+    schedules: Vec<ScheduleBody>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_token: Option<String>,
+}
+
+impl From<FailedPage> for ListSchedulesBody {
+    fn from(page: FailedPage) -> Self {
+        let without_input = |schedule: Schedule| {
+            let mut body = ScheduleBody::from(schedule);
+            body.target.input = None;
+            body
+        };
+        Self {
+            schedules: page.schedules.into_iter().map(without_input).collect(),
+            next_token: page.next.as_ref().map(format_next_token),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct ScheduleTarget {
+    url: String,
+    /// Left out of lists, because it can be large.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input: Option<String>,
+    retry_policy: RetryPolicyBody,
 }
 
 /// A schedule as the API returns it.
@@ -212,7 +312,7 @@ pub struct ScheduleBody {
     state: &'static str,
     schedule_expression: String,
     flexible_time_window: FlexibleTimeWindow,
-    target: TargetBody,
+    target: ScheduleTarget,
     /// Identifies the event. Its receiver sees it as the idempotency key.
     event_id: String,
     creation_time: String,
@@ -256,9 +356,9 @@ impl From<Schedule> for ScheduleBody {
             state,
             schedule_expression: format!("at({})", window.start().format_utc()),
             flexible_time_window: FlexibleTimeWindow::from_length(window.length()),
-            target: TargetBody {
+            target: ScheduleTarget {
                 url: target.url.into(),
-                input: target.input,
+                input: Some(target.input),
                 retry_policy: RetryPolicyBody {
                     maximum_retry_attempts: retry.max_retries,
                     maximum_event_age_in_seconds: retry.max_age_seconds,
@@ -411,5 +511,49 @@ mod tests {
         assert_eq!(body["FireTime"], "1970-01-01T00:16:40.000Z");
         assert_eq!(body["NextAttemptTime"], "1970-01-01T00:16:40.000Z");
         assert_eq!(body.get("FinishTime"), None);
+    }
+
+    #[test]
+    fn a_list_query_is_checked() {
+        let parse = |change: fn(&mut ListSchedulesQuery)| {
+            let mut query = ListSchedulesQuery {
+                state: "FAILED".to_owned(),
+                since: None,
+                max_results: None,
+                next_token: None,
+            };
+            change(&mut query);
+            query.parse()
+        };
+        let plain = parse(|_| {}).unwrap();
+        assert_eq!((plain.since, plain.limit, plain.after), (None, 20, None));
+        assert!(parse(|query| query.max_results = Some(100)).is_ok());
+
+        let bad: [fn(&mut ListSchedulesQuery); 9] = [
+            |query| query.state = "DELIVERED".to_owned(),
+            |query| query.max_results = Some(0),
+            |query| query.max_results = Some(101),
+            |query| query.since = Some("yesterday".to_owned()),
+            |query| query.next_token = Some(String::new()),
+            |query| query.next_token = Some("5".to_owned()),
+            |query| query.next_token = Some("x.a".to_owned()),
+            |query| query.next_token = Some("5.a#b".to_owned()),
+            |query| query.next_token = Some("99999999999999999999.a".to_owned()),
+        ];
+        for change in bad {
+            assert!(matches!(parse(change), Err(ApiError::Validation(_))));
+        }
+    }
+
+    #[test]
+    fn a_next_token_leads_back_to_its_position() {
+        for name in ["a", "1.5", "-x_.y"] {
+            let position = FailedPosition {
+                failed_at: Timestamp::from_millis(1_799_154_000_123),
+                name: name.try_into().unwrap(),
+            };
+            let token = format_next_token(&position);
+            assert_eq!(parse_next_token(&token), Some(position));
+        }
     }
 }

@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::rejection::{BytesRejection, PathRejection};
-use axum::extract::{DefaultBodyLimit, Extension, Path, Request, State};
+use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -30,7 +30,9 @@ use crate::service::ScheduleService;
 use auth::ApiKeys;
 pub use auth::{ApiKey, hash_key};
 use error::ApiError;
-use json::{CreateScheduleBody, MAX_INPUT_BYTES, ScheduleBody};
+use json::{
+    CreateScheduleBody, ListSchedulesBody, ListSchedulesQuery, MAX_INPUT_BYTES, ScheduleBody,
+};
 use rate_limit::RateLimits;
 
 /// Leaves room for an input of the largest allowed size after JSON has
@@ -70,6 +72,7 @@ pub fn router(
         settings,
     });
     Router::new()
+        .route("/schedules", get(list_schedules))
         .route(
             "/schedules/{name}",
             post(create_schedule)
@@ -156,6 +159,20 @@ async fn create_schedule(
         .create(tenant, name, request, client_token)
         .await?;
     Ok(Json(schedule.into()))
+}
+
+async fn list_schedules(
+    State(api): State<Arc<Api>>,
+    Extension(tenant): Extension<Name>,
+    query: Result<Query<ListSchedulesQuery>, QueryRejection>,
+) -> Result<Json<ListSchedulesBody>, ApiError> {
+    let Query(query) = query.map_err(|rejection| ApiError::Validation(rejection.body_text()))?;
+    let failed = query.parse()?;
+    let page = api
+        .service
+        .list_failed(&tenant, failed.since, failed.limit, failed.after.as_ref())
+        .await?;
+    Ok(Json(page.into()))
 }
 
 async fn get_schedule(

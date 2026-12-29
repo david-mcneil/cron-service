@@ -365,6 +365,8 @@ where
 
 struct Outcome {
     schedules: Vec<Schedule>,
+    /// The names in the lists of failed schedules.
+    listed_as_failed: Vec<Name>,
     attempts: Vec<Attempt>,
 }
 
@@ -413,10 +415,12 @@ async fn simulate(seed: u64) -> Outcome {
                         .unwrap(),
                 );
             }
-            if schedules.iter().all(|s| s.progress.finished_at().is_some()) {
-                return schedules;
-            }
+            let finished = schedules.iter().all(|s| s.progress.finished_at().is_some());
+            // Also long enough for the indexes to catch up.
             tokio::time::sleep(Duration::from_secs(30)).await;
+            if finished {
+                return (schedules, list_failed(&service).await);
+            }
             assert!(
                 world.clock.now() < seconds(4 * 60 * 60),
                 "some schedules never finish: {schedules:#?}"
@@ -424,19 +428,51 @@ async fn simulate(seed: u64) -> Outcome {
         }
     };
     let workers = join_all((0..WORKERS).map(|_| world.run_unreliable_worker()));
-    let schedules = tokio::select! {
+    let (schedules, listed_as_failed) = tokio::select! {
         biased;
-        schedules = client => schedules,
+        result = client => result,
         _ = workers => unreachable!("workers run forever"),
     };
     let attempts = world.target.attempts.lock().unwrap().clone();
     Outcome {
         schedules,
+        listed_as_failed,
         attempts,
     }
 }
 
+/// Reads all pages of the lists of failed schedules, for both tenants.
+async fn list_failed(service: &ScheduleService) -> Vec<Name> {
+    let mut listed = Vec::new();
+    for tenant in ["acme", "globex"].map(name) {
+        let mut after = None;
+        loop {
+            let page = until_answered(|| service.list_failed(&tenant, None, 3, after.as_ref()))
+                .await
+                .unwrap();
+            listed.extend(page.schedules.into_iter().map(|schedule| schedule.name));
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+    }
+    listed.sort();
+    listed
+}
+
 fn check(outcome: &Outcome) {
+    let failed = outcome
+        .schedules
+        .iter()
+        .filter(|schedule| matches!(schedule.progress.state, State::Failed { .. }));
+    let mut failed: Vec<_> = failed.map(|schedule| schedule.name.clone()).collect();
+    failed.sort();
+    assert_eq!(
+        outcome.listed_as_failed, failed,
+        "the wrong ones are listed"
+    );
+
     for schedule in &outcome.schedules {
         let attempts: Vec<_> = outcome
             .attempts

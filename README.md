@@ -35,12 +35,13 @@ The inbox is a target built into development mode. Add `?status=503&times=2` to 
 
 ## API
 
-Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and tenants cannot see each other's schedules. The JSON follows EventBridge Scheduler's `CreateSchedule`.
+Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and tenants cannot see each other's schedules. The JSON follows EventBridge Scheduler's `CreateSchedule` and `ListSchedules`.
 
 | Request | Effect |
 |---|---|
 | `POST /schedules/{Name}` | Creates a schedule |
 | `GET /schedules/{Name}` | Returns it, with its state, attempts and last error |
+| `GET /schedules?State=FAILED` | Lists the schedules that have failed, latest first |
 | `DELETE /schedules/{Name}` | Cancels it; status 409 while a delivery is in progress |
 | `GET /health`, `GET /metrics` | For operators, without a key; do not expose them publicly |
 
@@ -63,6 +64,16 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 - With `MaximumRetryAttempts` set to 0, an event is attempted at most once. If a server crashes just before it sends the event, the event fails without having been sent.
 - Repeating a create call with the same `ClientToken` returns the existing schedule. After a timeout or status 503, repeat the call.
 - A finished schedule can be read for 7 days, and its name can be used again after that.
+
+### Finding failed events
+
+`GET /schedules?State=FAILED` returns `Schedules`, each as in `GET /schedules/{Name}` but without its `Input`, and a `NextToken` if there may be more. A failed schedule is listed for 7 days. These parameters are optional:
+
+- `Since=2027-01-05T13:00:00`: only those that failed at this time or later.
+- `MaxResults`: 1 to 100, and 20 if it is left out. A page can have fewer schedules, or none, and still come with a `NextToken`.
+- `NextToken`: continues after the page that returned it.
+
+A new failure can take about a second to appear. To send a failed event again, create a schedule with another name.
 
 ### What a target receives
 
@@ -118,13 +129,14 @@ target/release/cron-service serve --config config.toml
 
 - **Run at least three servers** in different availability zones, all with the same configuration. Each serves the API and delivers events. The servers divide the deliveries evenly between them, and do so again whenever one is added, stops or crashes. An added server gets its share after about 20 seconds. The ones left after losing a zone have to be able to carry the whole load. More than 16 servers add no delivery capacity, because there are 16 shards to divide.
 - **Use the DynamoDB store.** The in-memory store loses every schedule when the process stops.
-- **Give a server access to the whole table:** `GetItem`, `Query` (also on the index), `PutItem`, `UpdateItem`, `DeleteItem` and `DescribeTimeToLive`, and with `create_table` also `CreateTable`, `DescribeTable` and `UpdateTimeToLive`. It tests its access when it starts, and exits if something is missing.
+- **Give a server access to the whole table:** `GetItem`, `Query` (also on the indexes), `PutItem`, `UpdateItem`, `DeleteItem` and `DescribeTimeToLive`, and with `create_table` also `CreateTable`, `DescribeTable` and `UpdateTimeToLive`. It tests its access when it starts, and exits if something is missing.
 - **Set the limit on open files** well above `api.max_connections`, `dispatcher.max_in_flight` and the connections to DynamoDB together.
 - **To stop a server,** take it out of the load balancer, then send SIGTERM. Allow it 25 seconds before you kill it. A server that is killed loses nothing, but callers with a request in flight have to repeat it.
 - **To replace all servers,** for example with a new version, start and stop them one at a time, about 20 seconds apart. A new server needs that long to get its share of the shards. If you go faster, few servers do all the deliveries for a while.
 - **Alert on `cron_start_delay_seconds`,** which grows when events start late, on `cron_oldest_due_seconds`, which is how long the longest waiting event in the shards of a server has been due, on `cron_shards_held`, added up over all servers, staying below 16 for a minute, which means that nobody polls some shards, and on `cron_shard_polls_total{result="error"}`, which counts polls that failed. No single one of them covers every failure.
 - **Capacity:** a server makes at most `max_in_flight` deliveries at once, and `max_in_flight_per_tenant` for one tenant. The second has to be smaller, so that no tenant can use everything. A server starts the next delivery as soon as one finishes. A poll reads at most `poll_limit` index entries per shard, and the next one continues where it ended. While there is more to find, the server polls ten times as often. With the default settings, a backlog of a million events in one shard therefore delays a new event there by a few minutes.
 - **Limit of the due index:** about 4,000 events per second for the whole service, however many servers there are. This is calculated and not measured. DynamoDB allows 1,000 writes per second to one partition of an index, there are 16 shards, and an event takes four index writes: one when it is created, two when it is claimed and one when it finishes. A retry adds four. Beyond that, DynamoDB also refuses writes to the table, so create calls fail with status 503. More shards raise the limit, and each adds a query per poll interval.
+- **Limit of failures:** about 1,000 per second for one tenant, by the same calculation, because the index of failed schedules has one partition for each tenant. Beyond that, some outcomes of this tenant are not stored, and those events may be sent again.
 
 ### Upgrades that change the stored form
 
@@ -133,11 +145,11 @@ The item of a schedule has two JSON attributes: `schedule`, which holds what was
 - **A new attribute** is ignored and kept by servers that do not know it. This suits data that an older server can safely ignore.
 - **A new field in `schedule` or `progress`** makes an older server refuse the schedule, because it would otherwise deliver something other than what was asked for, or erase the field. Such a change takes two deployments: first a version that can read the new form, and once all servers run it, a version that writes it.
 
-Earlier commits in this repository stored schedules in another form, so do not use a table that they have written to. `SHARD_COUNT` in `repository/mod.rs` describes how to add shards.
+Earlier commits in this repository stored schedules in another form or had no `failed` index, so do not use a table that they created. A server does not start if an index is missing. `SHARD_COUNT` in `repository/mod.rs` describes how to add shards.
 
 ## Not included yet
 
-Recurring schedules, time zones, listing and updating schedules, targets other than HTTP, signed deliveries, and a limit on how many schedules a tenant can have pending.
+Recurring schedules, time zones, listing schedules in other states, updating schedules, a notification when an event fails, targets other than HTTP, signed deliveries, and a limit on how many schedules a tenant can have pending.
 
 ## License
 
