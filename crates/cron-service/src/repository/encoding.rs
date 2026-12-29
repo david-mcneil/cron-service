@@ -7,7 +7,7 @@ use kv::{Attributes, Changes, Cursor, IndexEntry, Key, KvError, StoredItem};
 use serde::{Deserialize, Serialize};
 
 use super::schedules::{DueSchedule, RepositoryError};
-use super::{SHARDS_IN_USE, attribute, attributes};
+use super::{SHARDS_IN_USE, attribute, to_attributes};
 use crate::domain::{EventId, FailedPosition, Name, Progress, Request, Schedule, State, Timestamp};
 
 const PARTITION_PREFIX: &str = "schedule#";
@@ -57,7 +57,7 @@ pub fn encode(
         accepted.request.target.input.clear();
     }
     let shard = shard_of(&schedule.tenant, &schedule.name);
-    let mut attributes = attributes([
+    let mut attributes = to_attributes([
         (attribute::TENANT, schedule.tenant.as_str().into()),
         (attribute::CREATED_AT, created_at.as_millis().into()),
         (attribute::DUE_SHARD, i64::from(shard).into()),
@@ -177,7 +177,7 @@ pub fn schedule_key(tenant: &Name, name: &Name) -> Key {
     Key::new(format!("{PARTITION_PREFIX}{tenant}#{name}"), SORT_KEY)
 }
 
-/// The key names the tenant, so a worker can apply the tenant's limit without
+/// The key names the tenant, so a server can apply the tenant's limit without
 /// reading the schedule.
 pub fn to_due(entry: IndexEntry) -> Option<DueSchedule> {
     let tenant = entry

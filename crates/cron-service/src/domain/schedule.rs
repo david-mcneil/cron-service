@@ -49,8 +49,8 @@ pub struct Progress {
 }
 
 /// `Scheduled` and `Delivering` are the states with work left to do, and both
-/// carry the time at which a worker has to look at the schedule next. A
-/// delivery whose worker crashed therefore comes due again like any other.
+/// carry the time at which a server has to look at the schedule next. A
+/// delivery whose server crashed therefore comes due again like any other.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum State {
@@ -58,11 +58,11 @@ pub enum State {
     Scheduled {
         due_at: Timestamp,
     },
-    /// A worker has claimed the schedule and may be calling the target. After
-    /// `claimed_until`, any worker may claim it again.
+    /// A server has claimed the schedule and may be calling the target. After
+    /// `claimed_until`, any server may claim it again.
     Delivering {
         claimed_until: Timestamp,
-        /// New for every claim. A worker that got no answer to its claim can
+        /// New for every claim. A server that got no answer to its claim can
         /// tell from this whether the claim was stored.
         claim_id: ClaimId,
     },
@@ -80,7 +80,7 @@ pub enum State {
 /// Everything that can happen to a schedule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// A worker found the schedule due and wants to attempt delivery.
+    /// A server found the schedule due and wants to attempt delivery.
     Claim { until: Timestamp, claim_id: ClaimId },
     /// The target accepted the event.
     Accept,
@@ -173,7 +173,7 @@ impl Schedule {
     fn start_attempt(&self, until: Timestamp, claim_id: ClaimId, now: Timestamp) -> Progress {
         let progress = &self.progress;
         // Attempts are counted when they start. A delivery that crashes its
-        // worker every time therefore still runs out of attempts.
+        // server every time therefore still runs out of attempts.
         if progress.attempts >= self.request.retry.max_attempts() {
             return progress.with_error(
                 "the last attempt ended without a known outcome".to_owned(),
@@ -209,7 +209,7 @@ impl Progress {
         }
     }
 
-    /// When a worker has to look at the schedule next. `None` once it has
+    /// When a server has to look at the schedule next. `None` once it has
     /// finished.
     pub fn due_at(&self) -> Option<Timestamp> {
         match self.state {

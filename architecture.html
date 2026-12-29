@@ -662,13 +662,13 @@ ol.steps .where{display:block;font-size:.92rem}
       </tr>
       <tr>
         <td>Shard lease</td>
-        <td><code>workers</code></td>
+        <td><code>servers</code></td>
         <td><code>shard#00</code> to <code>shard#15</code></td>
       </tr>
       <tr>
         <td>Running server</td>
-        <td><code>workers</code></td>
-        <td><code>worker#&lt;server ID></code></td>
+        <td><code>servers</code></td>
+        <td><code>server#&lt;server ID></code></td>
       </tr>
     </tbody>
   </table>
@@ -1664,7 +1664,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td><a href="https://david-mcneil.github.io/reliable-services/#190-deterministic-simulation">Deterministic simulation</a></td>
         <td class="st">● In the code</td>
         <td>
-          <a href="crates/cron-service/src/dispatcher/simulation.rs"><code>dispatcher/simulation.rs</code></a> runs whole workers in simulated time, and repeats any run from its seed.
+          <a href="crates/cron-service/src/dispatcher/simulation.rs"><code>dispatcher/simulation.rs</code></a> runs whole servers in simulated time, and repeats any run from its seed.
           It also checks fairness between tenants.
         </td>
       </tr>

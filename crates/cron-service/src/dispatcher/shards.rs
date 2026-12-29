@@ -6,43 +6,43 @@ use futures_util::future::{join, join_all, join3};
 use kv::{KvError, Version};
 
 use crate::clock::Clock;
-use crate::domain::{Timestamp, WorkerId};
+use crate::domain::{ServerId, Timestamp};
 use crate::random::Random;
 use crate::repository::{Lease, LeaseRepository, Leases, Presence, SHARD_COUNT};
 
-/// How long after a worker's entry has run out the others remove it. By then it
-/// has run out by every worker's clock.
+/// How long after a server's entry has run out the others remove it. By then it
+/// has run out by every server's clock.
 const LEFTOVER_AFTER: Duration = Duration::from_secs(60);
 
-/// The most entries of crashed workers that one refresh removes.
+/// The most entries of crashed servers that one refresh removes.
 const LEFTOVERS_PER_REFRESH: usize = 10;
 
-/// The shards that this worker polls.
+/// The shards that this server polls.
 ///
-/// Every worker keeps an entry in a list of running workers. From that list,
-/// each works out how many shards every worker should have. All of them apply
+/// Every server keeps an entry in a list of running servers. From that list,
+/// each works out how many shards every server should have. All of them apply
 /// the same rules to the same list, so nobody has to coordinate them:
 ///
-/// - A worker takes every shard that is free, even beyond its own quota. A
+/// - A server takes every shard that is free, even beyond its own quota. A
 ///   shard is therefore never left alone to keep the numbers even.
-/// - A worker below its quota takes shards from workers above theirs. The
+/// - A server below its quota takes shards from servers above theirs. The
 ///   previous holder goes on polling until it notices, so there is no gap.
-/// - A worker never gives up a shard in the hope that another will take it.
-/// - A worker that has just started has to prove itself first, see [`quotas`].
+/// - A server never gives up a shard in the hope that another will take it.
+/// - A server that has just started has to prove itself first, see [`quotas`].
 ///
-/// A worker that crashes stops renewing its entry and its leases, and they run
+/// A server that crashes stops renewing its entry and its leases, and they run
 /// out together.
 pub struct ShardLeases {
     repository: LeaseRepository,
-    /// New for every process, so that a restarted worker does not mistake its
+    /// New for every process, so that a restarted server does not mistake its
     /// predecessor's leases for its own.
-    id: WorkerId,
+    id: ServerId,
     since: Timestamp,
     lease_length: Duration,
     /// Always [`SHARD_COUNT`], except in a test.
     shard_count: u32,
     held: BTreeMap<u32, HeldLease>,
-    /// The version of this worker's entry in the list of running workers.
+    /// The version of this server's entry in the list of running servers.
     entry: Option<Version>,
     next_refresh: Timestamp,
     clock: Arc<dyn Clock>,
@@ -104,9 +104,9 @@ impl ShardLeases {
     async fn refresh(&mut self, now: Timestamp) -> Result<(), KvError> {
         let stored = self.repository.list().await?;
         let wanted = self.choose(&stored, now);
-        let entry = stored.workers.get(&self.id).map(|entry| &entry.version);
+        let entry = stored.servers.get(&self.id).map(|entry| &entry.version);
 
-        // Leases are counted from before the request, so this worker never
+        // Leases are counted from before the request, so this server never
         // believes that it has longer than the table says. The entry gets the
         // same end, so that the others notice both at once after a crash.
         let until = now.plus(self.lease_length);
@@ -118,7 +118,7 @@ impl ShardLeases {
             owner: self.id.clone(),
             until,
         };
-        let put_entry = self.repository.put_worker(&self.id, &presence, entry);
+        let put_entry = self.repository.put_server(&self.id, &presence, entry);
         let put_shards =
             join_all(wanted.iter().map(|(shard, version)| {
                 self.repository.put_shard(*shard, &lease, version.as_ref())
@@ -130,7 +130,7 @@ impl ShardLeases {
         match entry_result {
             Ok(version) => self.entry = Some(version),
             // The next refresh reads what the table has and tries again.
-            Err(error) => tracing::warn!(%error, "could not renew this worker's entry"),
+            Err(error) => tracing::warn!(%error, "could not renew this server's entry"),
         }
         let mut held = BTreeMap::new();
         for ((shard, _), result) in wanted.into_iter().zip(shard_results) {
@@ -138,7 +138,7 @@ impl ShardLeases {
                 Ok(version) => {
                     held.insert(shard, HeldLease { until, version });
                 }
-                // Another worker was faster.
+                // Another server was faster.
                 Err(KvError::Conflict) => {}
                 Err(error) => {
                     tracing::warn!(shard, %error, "could not write a shard lease");
@@ -156,17 +156,17 @@ impl ShardLeases {
     /// The shards to lease or keep, going by what is in the table.
     fn choose(&self, stored: &Leases, now: Timestamp) -> Vec<Wanted> {
         let others = stored
-            .workers
+            .servers
             .iter()
             .filter(|(id, other)| **id != self.id && now < other.presence.until)
             .map(|(id, other)| (id, other.presence.since));
         let running = others.chain([(&self.id, self.since)]).collect();
         let quotas = quotas(self.shard_count, &running, now, self.lease_length);
 
-        // The table decides who holds a shard. It may say that this worker
+        // The table decides who holds a shard. It may say that this server
         // lost one, or that a write whose answer was lost did succeed.
         let (mut wanted, mut free) = (Vec::new(), Vec::new());
-        let mut of_others: BTreeMap<&WorkerId, Vec<Wanted>> = BTreeMap::new();
+        let mut of_others: BTreeMap<&ServerId, Vec<Wanted>> = BTreeMap::new();
         for shard in 0..self.shard_count {
             let Some(current) = stored.shards.get(&shard) else {
                 free.push((shard, None));
@@ -192,7 +192,7 @@ impl ShardLeases {
         let mut surplus = Vec::new();
         for (owner, mut shards) in of_others {
             let quota = quotas.get(owner).copied().unwrap_or(0);
-            // Random, so that workers do not all try to take the same ones.
+            // Random, so that servers do not all try to take the same ones.
             self.random.shuffle(&mut shards);
             surplus.extend(shards.into_iter().skip(quota));
         }
@@ -202,11 +202,11 @@ impl ShardLeases {
         wanted
     }
 
-    /// Removes the entries of workers that crashed. They have no effect any
-    /// more, but every refresh of every worker has to read them.
+    /// Removes the entries of servers that crashed. They have no effect any
+    /// more, but every refresh of every server has to read them.
     async fn remove_leftovers(&self, stored: &Leases, now: Timestamp) {
         let mut leftovers: Vec<_> = stored
-            .workers
+            .servers
             .iter()
             .filter(|(id, other)| {
                 **id != self.id && other.presence.until.plus(LEFTOVER_AFTER) <= now
@@ -216,14 +216,14 @@ impl ShardLeases {
         let deletes = leftovers
             .into_iter()
             .take(LEFTOVERS_PER_REFRESH)
-            .map(|(id, other)| self.repository.delete_worker(id, &other.version));
+            .map(|(id, other)| self.repository.delete_server(id, &other.version));
         for error in join_all(deletes).await.into_iter().filter_map(Result::err) {
-            // Usually another worker has done it already.
-            tracing::debug!(%error, "could not remove the entry of a crashed worker");
+            // Usually another server has done it already.
+            tracing::debug!(%error, "could not remove the entry of a crashed server");
         }
     }
 
-    /// Gives up all shards and leaves the list of running workers. Whatever
+    /// Gives up all shards and leaves the list of running servers. Whatever
     /// fails here runs out by itself.
     pub async fn release(&mut self) {
         let held = std::mem::take(&mut self.held);
@@ -234,7 +234,7 @@ impl ShardLeases {
         );
         let delete_entry = async {
             match &entry {
-                Some(version) => self.repository.delete_worker(&self.id, version).await,
+                Some(version) => self.repository.delete_server(&self.id, version).await,
                 None => Ok(()),
             }
         };
@@ -247,19 +247,19 @@ impl ShardLeases {
     }
 }
 
-/// How many shards each worker should have. The quotas add up to `shards` and
-/// differ by one at most. With more workers than shards, some get none.
+/// How many shards each server should have. The quotas add up to `shards` and
+/// differ by one at most. With more servers than shards, some get none.
 ///
-/// A worker counts once it has run for `probation`. Otherwise one that crashes
+/// A server counts once it has run for `probation`. Otherwise one that crashes
 /// again and again, soon after each start, would keep taking shards with it.
-/// Workers that started within that time of the oldest one also count, so
+/// Servers that started within that time of the oldest one also count, so
 /// that a new fleet divides the shards from the beginning.
 fn quotas<'a>(
     shards: u32,
-    running: &BTreeMap<&'a WorkerId, Timestamp>,
+    running: &BTreeMap<&'a ServerId, Timestamp>,
     now: Timestamp,
     probation: Duration,
-) -> BTreeMap<&'a WorkerId, usize> {
+) -> BTreeMap<&'a ServerId, usize> {
     let Some(oldest) = running.values().min() else {
         return BTreeMap::new();
     };
@@ -306,7 +306,7 @@ mod tests {
             }
         }
 
-        fn worker(&self) -> ShardLeases {
+        fn server(&self) -> ShardLeases {
             ShardLeases::new(
                 LeaseRepository::new(self.store.clone()),
                 LEASE,
@@ -316,15 +316,15 @@ mod tests {
         }
     }
 
-    /// Lets the workers run for some time. Returns the longest time that any
+    /// Lets the servers run for some time. Returns the longest time that any
     /// shard went without a holder, in seconds.
-    async fn run(workers: &mut [ShardLeases], time: Duration) -> u64 {
+    async fn run(servers: &mut [ShardLeases], time: Duration) -> u64 {
         let mut gaps = Gaps::default();
         for _ in 0..time.as_secs() {
-            for worker in workers.iter_mut() {
-                worker.refresh_if_due().await;
+            for server in servers.iter_mut() {
+                server.refresh_if_due().await;
             }
-            gaps.observe(workers);
+            gaps.observe(servers);
             tokio::time::advance(Duration::from_secs(1)).await;
         }
         gaps.longest
@@ -338,8 +338,8 @@ mod tests {
     }
 
     impl Gaps {
-        fn observe(&mut self, workers: &[ShardLeases]) {
-            let all = all_held(workers);
+        fn observe(&mut self, servers: &[ShardLeases]) {
+            let all = all_held(servers);
             for shard in 0..SHARD_COUNT {
                 let gap = self.current.entry(shard).or_default();
                 *gap = if all.contains(&shard) { 0 } else { *gap + 1 };
@@ -348,33 +348,33 @@ mod tests {
         }
     }
 
-    fn all_held(workers: &[ShardLeases]) -> Vec<u32> {
-        let mut all: Vec<_> = workers.iter().flat_map(ShardLeases::held).collect();
+    fn all_held(servers: &[ShardLeases]) -> Vec<u32> {
+        let mut all: Vec<_> = servers.iter().flat_map(ShardLeases::held).collect();
         all.sort();
         all
     }
 
-    /// Checks that every shard has one holder and returns how many each worker
+    /// Checks that every shard has one holder and returns how many each server
     /// has, largest first.
-    fn shares(workers: &[ShardLeases]) -> Vec<usize> {
-        let count = workers[0].shard_count;
-        assert_eq!(all_held(workers), (0..count).collect::<Vec<_>>());
-        let mut shares: Vec<_> = workers.iter().map(|worker| worker.held().len()).collect();
+    fn shares(servers: &[ShardLeases]) -> Vec<usize> {
+        let count = servers[0].shard_count;
+        assert_eq!(all_held(servers), (0..count).collect::<Vec<_>>());
+        let mut shares: Vec<_> = servers.iter().map(|server| server.held().len()).collect();
         shares.sort_by(|a, b| b.cmp(a));
         shares
     }
 
-    /// Until a worker's probation has ended and all have refreshed twice.
+    /// Until a server's probation has ended and all have refreshed twice.
     const JOIN: Duration = Duration::from_secs(15 + 12);
 
     #[test]
     fn quotas_add_up_and_differ_by_one_at_most() {
         for shards in [1, 16, 32] {
-            for workers in 1..=40 {
-                let ids: Vec<WorkerId> = (0..workers).map(|id| format!("{id:02}").into()).collect();
+            for servers in 1..=40 {
+                let ids: Vec<ServerId> = (0..servers).map(|id| format!("{id:02}").into()).collect();
                 let running = ids.iter().map(|id| (id, seconds(0))).collect();
                 let quotas = quotas(shards, &running, seconds(0), LEASE);
-                assert_eq!(quotas.len(), workers);
+                assert_eq!(quotas.len(), servers);
                 assert_eq!(quotas.values().sum::<usize>(), shards as usize);
                 let (most, least) = (quotas.values().max(), quotas.values().min());
                 assert!(most.unwrap() - least.unwrap() <= 1, "{quotas:?}");
@@ -383,9 +383,9 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_counts_once_it_has_run_for_a_while() {
+    fn a_server_counts_once_it_has_run_for_a_while() {
         let counted = |running: &[(&'static str, i64)], now| {
-            let running: Vec<(WorkerId, _)> = running
+            let running: Vec<(ServerId, _)> = running
                 .iter()
                 .map(|(id, at)| (id.to_string().into(), seconds(*at)))
                 .collect();
@@ -393,7 +393,7 @@ mod tests {
             let quotas = quotas(16, &running, seconds(now), LEASE);
             quotas
                 .into_keys()
-                .map(WorkerId::to_string)
+                .map(ServerId::to_string)
                 .collect::<Vec<_>>()
         };
         // A fleet that starts together.
@@ -406,125 +406,126 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_worker_on_its_own_holds_every_shard() {
-        let mut workers = [Fixture::new().worker()];
-        workers[0].refresh_if_due().await;
-        assert_eq!(shares(&workers), [16]);
+    async fn a_server_on_its_own_holds_every_shard() {
+        let mut servers = [Fixture::new().server()];
+        servers[0].refresh_if_due().await;
+        assert_eq!(shares(&servers), [16]);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_new_worker_gets_its_share_without_a_gap() {
+    async fn a_new_server_gets_its_share_without_a_gap() {
         let fixture = Fixture::new();
-        let mut workers = vec![fixture.worker()];
-        run(&mut workers, Duration::from_secs(30)).await;
+        let mut servers = vec![fixture.server()];
+        run(&mut servers, Duration::from_secs(30)).await;
         for expected in [vec![8, 8], vec![6, 5, 5], vec![4; 4], vec![4, 3, 3, 3, 3]] {
-            workers.push(fixture.worker());
-            assert_eq!(run(&mut workers, JOIN).await, 0);
-            assert_eq!(shares(&workers), expected);
+            servers.push(fixture.server());
+            assert_eq!(run(&mut servers, JOIN).await, 0);
+            assert_eq!(shares(&servers), expected);
         }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn workers_that_start_together_share_from_the_beginning() {
+    async fn servers_that_start_together_share_from_the_beginning() {
         let fixture = Fixture::new();
-        let mut workers: Vec<_> = (0..4).map(|_| fixture.worker()).collect();
-        assert_eq!(run(&mut workers, Duration::from_secs(12)).await, 0);
-        assert_eq!(shares(&workers), [4; 4]);
+        let mut servers: Vec<_> = (0..4).map(|_| fixture.server()).collect();
+        assert_eq!(run(&mut servers, Duration::from_secs(12)).await, 0);
+        assert_eq!(shares(&servers), [4; 4]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn shards_stay_where_they_are_while_nothing_changes() {
         let fixture = Fixture::new();
-        let mut workers = [fixture.worker(), fixture.worker(), fixture.worker()];
-        run(&mut workers, Duration::from_secs(30)).await;
-        assert_eq!(shares(&workers), [6, 5, 5]);
-        let held = |workers: &[ShardLeases]| workers.iter().map(|w| w.held()).collect::<Vec<_>>();
-        let before = held(&workers);
+        let mut servers = [fixture.server(), fixture.server(), fixture.server()];
+        run(&mut servers, Duration::from_secs(30)).await;
+        assert_eq!(shares(&servers), [6, 5, 5]);
+        let held =
+            |servers: &[ShardLeases]| servers.iter().map(ShardLeases::held).collect::<Vec<_>>();
+        let before = held(&servers);
         for _ in 0..100 {
-            run(&mut workers, Duration::from_secs(1)).await;
-            assert_eq!(held(&workers), before);
+            run(&mut servers, Duration::from_secs(1)).await;
+            assert_eq!(held(&servers), before);
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn the_others_take_over_after_a_crash() {
         let fixture = Fixture::new();
-        let mut workers = vec![fixture.worker(), fixture.worker(), fixture.worker()];
-        run(&mut workers, Duration::from_secs(30)).await;
-        let slow = workers.remove(1);
+        let mut servers = vec![fixture.server(), fixture.server(), fixture.server()];
+        run(&mut servers, Duration::from_secs(30)).await;
+        let slow = servers.remove(1);
         // Until the leases have run out, and then one refresh.
-        let gap = run(&mut workers, LEASE + Duration::from_secs(12)).await;
+        let gap = run(&mut servers, LEASE + Duration::from_secs(12)).await;
         assert!((10..=21).contains(&gap), "{gap} s");
-        assert_eq!(shares(&workers), [8, 8]);
+        assert_eq!(shares(&servers), [8, 8]);
 
-        // The worker was only slow. It finds out that it lost its shards, and
+        // The server was only slow. It finds out that it lost its shards, and
         // gets a share again.
         assert!(slow.held().is_empty());
-        workers.push(slow);
-        assert_eq!(run(&mut workers, Duration::from_secs(12)).await, 0);
-        assert_eq!(shares(&workers), [6, 5, 5]);
+        servers.push(slow);
+        assert_eq!(run(&mut servers, Duration::from_secs(12)).await, 0);
+        assert_eq!(shares(&servers), [6, 5, 5]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn the_others_take_over_sooner_after_an_orderly_stop() {
         let fixture = Fixture::new();
-        let mut workers = vec![fixture.worker(), fixture.worker()];
-        run(&mut workers, Duration::from_secs(30)).await;
-        let mut stopping = workers.remove(0);
+        let mut servers = vec![fixture.server(), fixture.server()];
+        run(&mut servers, Duration::from_secs(30)).await;
+        let mut stopping = servers.remove(0);
         stopping.release().await;
         assert!(stopping.held().is_empty());
-        let gap = run(&mut workers, Duration::from_secs(7)).await;
+        let gap = run(&mut servers, Duration::from_secs(7)).await;
         assert!(gap <= 6, "{gap} s");
-        assert_eq!(shares(&workers), [16]);
+        assert_eq!(shares(&servers), [16]);
     }
 
-    /// A worker that crashes soon after every start, each time with a new ID,
+    /// A server that crashes soon after every start, each time with a new ID,
     /// must not cost the others a single shard.
     #[tokio::test(start_paused = true)]
-    async fn a_worker_that_keeps_crashing_takes_no_shards_along() {
+    async fn a_server_that_keeps_crashing_takes_no_shards_along() {
         for every in [1, 2, 4, 7, 10, 14] {
             for seed in 0..10 {
                 let mut fixture = Fixture::new();
                 fixture.random = Arc::new(Random::from_seed(seed));
-                let mut workers = vec![fixture.worker(), fixture.worker(), fixture.worker()];
-                run(&mut workers, Duration::from_secs(30)).await;
+                let mut servers = vec![fixture.server(), fixture.server(), fixture.server()];
+                run(&mut servers, Duration::from_secs(30)).await;
                 for _ in 0..300 / every {
                     // The last one is replaced without having released anything.
-                    workers.truncate(3);
-                    workers.push(fixture.worker());
-                    let gap = run(&mut workers, Duration::from_secs(every)).await;
+                    servers.truncate(3);
+                    servers.push(fixture.server());
+                    let gap = run(&mut servers, Duration::from_secs(every)).await;
                     assert_eq!(gap, 0, "restarted every {every} s, seed {seed}");
                 }
             }
         }
     }
 
-    /// Whatever the workers do, a shard waits no longer than it takes a lease
-    /// to run out and the next worker to notice.
+    /// Whatever the servers do, a shard waits no longer than it takes a lease
+    /// to run out and the next server to notice.
     #[tokio::test(start_paused = true)]
     async fn no_shard_waits_longer_than_after_one_crash() {
         for seed in 0..100 {
             let mut fixture = Fixture::new();
             fixture.random = Arc::new(Random::from_seed(seed));
             // One that never stops, so that somebody is there to take over.
-            let mut workers = vec![fixture.worker()];
+            let mut servers = vec![fixture.server()];
             let mut gaps = Gaps::default();
             for _ in 0..600 {
                 if fixture.random.fraction() < 0.1 {
-                    workers.push(fixture.worker());
+                    servers.push(fixture.server());
                 }
-                if workers.len() > 1 && fixture.random.fraction() < 0.1 {
-                    let last = workers.len() - 1;
+                if servers.len() > 1 && fixture.random.fraction() < 0.1 {
+                    let last = servers.len() - 1;
                     let index = 1 + (fixture.random.fraction() * last as f64) as usize;
-                    let mut stopped = workers.remove(index);
+                    let mut stopped = servers.remove(index);
                     if fixture.random.fraction() < 0.5 {
                         stopped.release().await;
                     }
                 }
-                for worker in &mut workers {
-                    worker.refresh_if_due().await;
+                for server in &mut servers {
+                    server.refresh_if_due().await;
                 }
-                gaps.observe(&workers);
+                gaps.observe(&servers);
                 tokio::time::advance(Duration::from_secs(1)).await;
             }
             assert!(gaps.longest <= 21, "{} s, seed {seed}", gaps.longest);
@@ -532,45 +533,45 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_entries_of_crashed_workers_are_removed() {
+    async fn the_entries_of_crashed_servers_are_removed() {
         let fixture = Fixture::new();
         for _ in 0..50 {
-            fixture.worker().refresh_if_due().await;
+            fixture.server().refresh_if_due().await;
         }
         let repository = LeaseRepository::new(fixture.store.clone());
-        assert_eq!(repository.list().await.unwrap().workers.len(), 50);
+        assert_eq!(repository.list().await.unwrap().servers.len(), 50);
 
-        let mut workers = vec![fixture.worker(), fixture.worker()];
-        run(&mut workers, Duration::from_secs(60)).await;
-        assert_eq!(repository.list().await.unwrap().workers.len(), 52);
-        run(&mut workers, Duration::from_secs(45)).await;
-        assert_eq!(repository.list().await.unwrap().workers.len(), 2);
+        let mut servers = vec![fixture.server(), fixture.server()];
+        run(&mut servers, Duration::from_secs(60)).await;
+        assert_eq!(repository.list().await.unwrap().servers.len(), 52);
+        run(&mut servers, Duration::from_secs(45)).await;
+        assert_eq!(repository.list().await.unwrap().servers.len(), 2);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn with_more_workers_than_shards_some_have_none() {
+    async fn with_more_servers_than_shards_some_have_none() {
         let fixture = Fixture::new();
-        let mut workers: Vec<_> = (0..20).map(|_| fixture.worker()).collect();
-        run(&mut workers, Duration::from_secs(60)).await;
-        assert_eq!(shares(&workers), [vec![1; 16], vec![0; 4]].concat());
+        let mut servers: Vec<_> = (0..20).map(|_| fixture.server()).collect();
+        run(&mut servers, Duration::from_secs(60)).await;
+        assert_eq!(shares(&servers), [vec![1; 16], vec![0; 4]].concat());
     }
 
-    /// The first of the two deployments that add shards. Old workers do not
+    /// The first of the two deployments that add shards. Old servers do not
     /// know about the new shards, and must not be left alone with the old ones.
     #[tokio::test(start_paused = true)]
     async fn shards_in_use_have_a_holder_while_more_are_being_added() {
         let fixture = Fixture::new();
-        let mut workers = vec![fixture.worker(), fixture.worker(), fixture.worker()];
-        run(&mut workers, Duration::from_secs(30)).await;
-        for index in 0..workers.len() {
-            workers[index].release().await;
-            workers[index] = fixture.worker();
-            workers[index].shard_count = 2 * SHARD_COUNT;
-            // Only counts the shards that old workers know.
-            let gap = run(&mut workers, JOIN).await;
+        let mut servers = vec![fixture.server(), fixture.server(), fixture.server()];
+        run(&mut servers, Duration::from_secs(30)).await;
+        for index in 0..servers.len() {
+            servers[index].release().await;
+            servers[index] = fixture.server();
+            servers[index].shard_count = 2 * SHARD_COUNT;
+            // Only counts the shards that old servers know.
+            let gap = run(&mut servers, JOIN).await;
             assert!(gap <= 6, "{gap} s");
         }
-        run(&mut workers, JOIN).await;
-        assert_eq!(shares(&workers), [11, 11, 10]);
+        run(&mut servers, JOIN).await;
+        assert_eq!(shares(&servers), [11, 11, 10]);
     }
 }

@@ -12,7 +12,7 @@ mod time;
 mod window;
 
 pub use failed::{FailedPage, FailedPosition};
-pub use id::{ClaimId, EventId, WorkerId};
+pub use id::{ClaimId, EventId, ServerId};
 pub use name::Name;
 pub use retry::{RetryPolicy, retry_delay};
 pub use schedule::{Event, Progress, Refusal, Request, Schedule, State, Target};

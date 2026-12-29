@@ -12,7 +12,7 @@ use super::encoding::{
     decode_item, encode, encode_progress, failed_order, has_expired, schedule_key, text, to_due,
     to_failed_position, unreadable,
 };
-use super::{DUE_INDEX, FAILED_INDEX, attribute, attributes};
+use super::{DUE_INDEX, FAILED_INDEX, attribute, to_attributes};
 use crate::domain::{FailedPage, FailedPosition, Name, Progress, Schedule, State, Timestamp};
 
 /// Inputs longer than this many bytes get an item of their own. Stores charge
@@ -328,7 +328,7 @@ impl ScheduleRepository {
             format!("input#{}", schedule.event_id),
         );
         let expires_at = schedule.deadline().plus(self.retention).plus(INPUT_MARGIN);
-        let attributes = attributes([
+        let attributes = to_attributes([
             (attribute::INPUT, input.as_str().into()),
             (attribute::EXPIRES_AT, expires_at.as_seconds().into()),
         ]);

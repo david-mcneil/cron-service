@@ -1,4 +1,4 @@
-//! Runs whole workers against a store and a target that misbehave, and checks
+//! Runs whole servers against a store and a target that misbehave, and checks
 //! that every promise still holds.
 //!
 //! Time is simulated and every random choice comes from one seed, so a run
@@ -31,7 +31,7 @@ use crate::test_support::{name, seconds, test_request};
 
 const SEEDS: u64 = 40;
 const SCHEDULES: usize = 40;
-const WORKERS: usize = 3;
+const SERVERS: usize = 3;
 
 fn settings() -> Settings {
     Settings {
@@ -47,7 +47,7 @@ fn settings() -> Settings {
 }
 
 /// A store whose calls are slow, fail, or succeed without saying so. Some take
-/// longer than a claim lasts, as if the worker's machine had been suspended.
+/// longer than a claim lasts, as if the server's machine had been suspended.
 struct FaultyStore {
     inner: MemoryStore,
     random: Arc<Random>,
@@ -58,7 +58,7 @@ struct FaultyStore {
     answers_to_lose: Mutex<u32>,
     /// Fails every write of a schedule, as if the table was throttled.
     refuses_writes: AtomicBool,
-    /// Is cancelled as soon as a worker polls.
+    /// Is cancelled as soon as a server polls.
     stop_at_poll: Mutex<Option<CancellationToken>>,
     counts: Counts,
 }
@@ -182,7 +182,7 @@ struct Attempt {
     started: Timestamp,
     /// When the claim that the attempt was made under runs out.
     claimed_until: Timestamp,
-    /// `None` if the worker stopped before the attempt ended.
+    /// `None` if the server stopped before the attempt ended.
     ended: Option<Timestamp>,
     result: Option<Result<(), DeliveryError>>,
 }
@@ -234,7 +234,7 @@ impl Deliver for RecordingTarget {
             c if c < 0.60 => Ok(()),
             c if c < 0.85 => Err(DeliveryError::Temporary("status 503".to_owned())),
             c if c < 0.90 => Err(DeliveryError::Permanent("status 400".to_owned())),
-            // Never answers, so the worker has to give up.
+            // Never answers, so the server has to give up.
             _ => std::future::pending().await,
         };
         let mut attempts = self.attempts.lock().unwrap();
@@ -265,7 +265,7 @@ impl World {
             .with_clock(move || {
                 UNIX_EPOCH + Duration::from_millis(store_clock.now().as_millis() as u64)
             })
-            // Longer than a poll interval, so that workers see schedules
+            // Longer than a poll interval, so that servers see schedules
             // that they have just claimed or finished.
             .with_index_lag(Duration::from_secs(3));
         Self {
@@ -302,11 +302,11 @@ impl World {
         ScheduleService::new(self.repository(), self.clock.clone(), self.random.clone())
     }
 
-    fn start_worker(&self, settings: Settings) -> (JoinHandle<()>, CancellationToken) {
-        self.start_worker_with(self.target.clone(), settings)
+    fn start_server(&self, settings: Settings) -> (JoinHandle<()>, CancellationToken) {
+        self.start_server_with(self.target.clone(), settings)
     }
 
-    fn start_worker_with(
+    fn start_server_with(
         &self,
         target: Arc<dyn Deliver>,
         settings: Settings,
@@ -326,18 +326,18 @@ impl World {
         (tokio::spawn(dispatcher.run(stop.clone())), stop)
     }
 
-    /// Runs a worker that keeps crashing, or stopping in an orderly way, and
+    /// Runs a server that keeps crashing, or stopping in an orderly way, and
     /// coming back.
-    async fn run_unreliable_worker(&self) {
+    async fn run_unreliable_server(&self) {
         loop {
-            let (worker, stop) = self.start_worker(settings());
+            let (server, stop) = self.start_server(settings());
             self.sleep_up_to(Duration::from_secs(120)).await;
             if self.random.fraction() < 0.5 {
-                worker.abort();
+                server.abort();
             } else {
                 stop.cancel();
             }
-            let _ = worker.await;
+            let _ = server.await;
             self.sleep_up_to(Duration::from_secs(20)).await;
         }
     }
@@ -370,7 +370,7 @@ struct Outcome {
     attempts: Vec<Attempt>,
 }
 
-/// Creates schedules, cancels some of them, and runs unreliable workers until
+/// Creates schedules, cancels some of them, and runs unreliable servers until
 /// every schedule has finished.
 async fn simulate(seed: u64) -> Outcome {
     let world = World::new(seed, false);
@@ -427,11 +427,11 @@ async fn simulate(seed: u64) -> Outcome {
             );
         }
     };
-    let workers = join_all((0..WORKERS).map(|_| world.run_unreliable_worker()));
+    let servers = join_all((0..SERVERS).map(|_| world.run_unreliable_server()));
     let (schedules, listed_as_failed) = tokio::select! {
         biased;
         result = client => result,
-        _ = workers => unreachable!("workers run forever"),
+        _ = servers => unreachable!("servers run forever"),
     };
     let attempts = world.target.attempts.lock().unwrap().clone();
     Outcome {
@@ -572,7 +572,7 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 
 /// The promise behind the margin that `Window` keeps free at its end.
 #[tokio::test(start_paused = true)]
-async fn events_stay_in_their_window_when_a_worker_crashes() {
+async fn events_stay_in_their_window_when_a_server_crashes() {
     let world = World::new(1, true);
     let service = world.service();
     let start = seconds(100);
@@ -588,9 +588,9 @@ async fn events_stay_in_their_window_when_a_worker_crashes() {
         max_in_flight_per_tenant: 100,
         ..settings()
     };
-    let (crashing, _) = world.start_worker(everything.clone());
+    let (crashing, _) = world.start_server(everything.clone());
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let (_spare, _) = world.start_worker(everything);
+    let (_spare, _) = world.start_server(everything);
 
     let until_crash = seconds(115).since(world.clock.now());
     tokio::time::sleep(until_crash).await;
@@ -613,7 +613,7 @@ async fn events_stay_in_their_window_when_a_worker_crashes() {
 }
 
 /// Room for 50 deliveries of each tenant.
-fn large_worker() -> Settings {
+fn large_server() -> Settings {
     Settings {
         poll_limit: 100,
         max_in_flight: 200,
@@ -649,7 +649,7 @@ fn progress(world: &World, tenant: &str, from: Timestamp) -> (Duration, usize) {
     (last.since(from), of_tenant.count())
 }
 
-/// Tenants with random backlogs and targets of random speed share a worker.
+/// Tenants with random backlogs and targets of random speed share a server.
 /// Each has to get through its backlog about as fast as its own limit allows,
 /// whatever the others do, and no event may be written to while it waits.
 #[test]
@@ -680,12 +680,12 @@ async fn check_capacity(seed: u64) {
         create_many(&world, tenant, count, 1000).await;
         tenants.push((tenant, answer, count));
     }
-    // The worker may also come late, after an outage.
+    // The server may also come late, after an outage.
     let late = Duration::from_secs((world.random.fraction() * 3000.0) as u64);
     let begin = start.plus(late);
     sleep_until(&world, begin).await;
     let writes_before = world.store.counts.schedule_writes.load(Relaxed);
-    let _worker = world.start_worker(large_worker());
+    let _server = world.start_server(large_server());
     tokio::time::sleep(Duration::from_secs(120)).await;
 
     for (tenant, answer, count) in &tenants {
@@ -715,13 +715,13 @@ async fn a_late_backlog_does_not_expire_while_there_is_capacity() {
     let deadline = seconds(1000).plus(test_request(seconds(1000)).retry.max_age());
     let begin = Timestamp::from_millis(deadline.as_millis() - 30_000);
     sleep_until(&world, begin).await;
-    let _worker = world.start_worker(large_worker());
+    let _server = world.start_server(large_server());
     sleep_until(&world, deadline.plus(Duration::from_secs(60))).await;
     let (took, attempted) = progress(&world, "acme", begin);
     assert_eq!(attempted, 3000, "after {took:?}");
 }
 
-/// A worker keeps a limited number of schedules in memory for each tenant.
+/// A server keeps a limited number of schedules in memory for each tenant.
 /// Once those have started it has to look for more, and not wait for the next
 /// regular poll.
 #[tokio::test(start_paused = true)]
@@ -729,10 +729,10 @@ async fn a_tenant_does_not_run_dry_between_polls() {
     let world = World::with_target(1, true, Duration::from_millis(20));
     create_many(&world, "acme", 3000, 1000).await;
     sleep_until(&world, seconds(1000)).await;
-    let _worker = world.start_worker(Settings {
+    let _server = world.start_server(Settings {
         poll_interval: Duration::from_secs(5),
         poll_limit: 500,
-        ..large_worker()
+        ..large_server()
     });
     tokio::time::sleep(Duration::from_secs(60)).await;
     let (took, attempted) = progress(&world, "acme", seconds(1000));
@@ -752,7 +752,7 @@ async fn failing_writes_do_not_cause_more_load() {
         }
         world.store.refuses_writes.store(true, Relaxed);
         sleep_until(&world, seconds(1000)).await;
-        let _worker = world.start_worker(large_worker());
+        let _server = world.start_server(large_server());
         tokio::time::sleep(Duration::from_secs(5)).await;
         let before = world.store.counts.all.load(Relaxed);
         tokio::time::sleep(Duration::from_secs(20)).await;
@@ -769,9 +769,9 @@ async fn failing_writes_do_not_cause_more_load() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_idle_worker_makes_the_same_few_calls_all_the_time() {
+async fn an_idle_server_makes_the_same_few_calls_all_the_time() {
     let world = World::new(1, true);
-    let _worker = world.start_worker(large_worker());
+    let _server = world.start_server(large_server());
     tokio::time::sleep(Duration::from_secs(20)).await;
     let counts = &world.store.counts;
     let read = || [&counts.index_queries, &counts.partition_queries].map(|c| c.load(Relaxed));
@@ -803,9 +803,9 @@ async fn unreadable_schedules_do_not_block_their_shard() {
     }
     create_many(&world, "good", 100, 1000).await;
     sleep_until(&world, seconds(1000)).await;
-    let _worker = world.start_worker(Settings {
+    let _server = world.start_server(Settings {
         poll_limit: 10,
-        ..large_worker()
+        ..large_server()
     });
     tokio::time::sleep(Duration::from_secs(60)).await;
     let (took, attempted) = progress(&world, "good", seconds(1000));
@@ -829,7 +829,7 @@ async fn the_metric_shows_how_long_the_oldest_event_has_waited() {
     let world = World::with_target(1, true, Duration::from_secs(9));
     create_many(&world, "slow", 3000, 1000).await;
     sleep_until(&world, seconds(1000)).await;
-    let _worker = world.start_worker(large_worker());
+    let _server = world.start_server(large_server());
     for waited in [30, 60, 120] {
         sleep_until(&world, seconds(1000 + waited)).await;
         let shown = oldest_due(&world);
@@ -838,19 +838,19 @@ async fn the_metric_shows_how_long_the_oldest_event_has_waited() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn nothing_starts_after_a_worker_was_told_to_stop() {
+async fn nothing_starts_after_a_server_was_told_to_stop() {
     let world = World::new(1, true);
     create_many(&world, "acme", 100, 1000).await;
     sleep_until(&world, seconds(1000)).await;
-    let (worker, stop) = world.start_worker(large_worker());
+    let (server, stop) = world.start_server(large_server());
     *world.store.stop_at_poll.lock().unwrap() = Some(stop);
-    worker.await.unwrap();
+    server.await.unwrap();
     assert!(world.store.counts.index_queries.load(Relaxed) > 0);
     assert_eq!(world.target.attempts.lock().unwrap().len(), 0);
 }
 
-/// Workers join, stop and crash at random while the store misbehaves. Once that
-/// ends, every shard has a holder and the running workers have equal shares.
+/// Servers join, stop and crash at random while the store misbehaves. Once that
+/// ends, every shard has a holder and the running servers have equal shares.
 #[test]
 fn shards_are_shared_evenly_once_things_settle() {
     std::thread::scope(|scope| {
@@ -862,28 +862,28 @@ fn shards_are_shared_evenly_once_things_settle() {
 
 async fn check_sharing(seed: u64) {
     let world = World::new(seed, false);
-    let mut workers = Vec::new();
+    let mut servers = Vec::new();
     let most = 1 + (world.random.fraction() * 20.0) as usize;
     for _ in 0..60 {
-        if workers.len() < most && world.random.fraction() < 0.6 {
-            workers.push(world.start_worker(settings()));
-        } else if !workers.is_empty() {
-            let index = (world.random.fraction() * workers.len() as f64) as usize;
-            let (worker, stop) = workers.swap_remove(index);
+        if servers.len() < most && world.random.fraction() < 0.6 {
+            servers.push(world.start_server(settings()));
+        } else if !servers.is_empty() {
+            let index = (world.random.fraction() * servers.len() as f64) as usize;
+            let (server, stop) = servers.swap_remove(index);
             if world.random.fraction() < 0.5 {
-                worker.abort();
+                server.abort();
             } else {
                 stop.cancel();
             }
         }
         world.sleep_up_to(Duration::from_secs(10)).await;
     }
-    if workers.is_empty() {
-        workers.push(world.start_worker(settings()));
+    if servers.is_empty() {
+        servers.push(world.start_server(settings()));
     }
     world.store.has_recovered.store(true, Relaxed);
     // A call that hung before the recovery may take another 80 seconds. After
-    // that, leases of crashed workers run out or a new worker starts to count,
+    // that, leases of crashed servers run out or a new server starts to count,
     // and two refreshes follow.
     tokio::time::sleep(Duration::from_secs(80 + 15 + 12)).await;
 
@@ -891,12 +891,12 @@ async fn check_sharing(seed: u64) {
     let now = world.clock.now();
     let leases = leases.list().await.unwrap();
     let mut shares: BTreeMap<_, _> = leases
-        .workers
+        .servers
         .iter()
         .filter(|(_, entry)| now < entry.presence.until)
         .map(|(id, _)| (id.clone(), 0))
         .collect();
-    assert_eq!(shares.len(), workers.len(), "seed {seed}");
+    assert_eq!(shares.len(), servers.len(), "seed {seed}");
     assert_eq!(leases.shards.len(), 16, "seed {seed}");
     for (shard, stored) in &leases.shards {
         assert!(now < stored.lease.until, "seed {seed}: {shard} is free");
@@ -907,7 +907,7 @@ async fn check_sharing(seed: u64) {
     assert!(difference <= 1, "seed {seed}: {shares:?}");
 }
 
-/// A target that a worker cannot reach, like every other.
+/// A target that a server cannot reach, like every other.
 struct Unreachable;
 
 #[async_trait]
@@ -918,9 +918,9 @@ impl Deliver for Unreachable {
     }
 }
 
-/// One of three workers has no network. Its events are retried by the others.
+/// One of three servers has no network. Its events are retried by the others.
 #[tokio::test(start_paused = true)]
-async fn a_worker_without_a_network_does_not_fail_its_events() {
+async fn a_server_without_a_network_does_not_fail_its_events() {
     let world = World::new(1, true);
     let service = world.service();
     let event = |index: usize| name(&format!("event{index}"));
@@ -932,8 +932,8 @@ async fn a_worker_without_a_network_does_not_fail_its_events() {
             .await
             .unwrap();
     }
-    let _good = [(); 2].map(|()| world.start_worker(large_worker()));
-    let _bad = world.start_worker_with(Arc::new(Unreachable), large_worker());
+    let _good = [(); 2].map(|()| world.start_server(large_server()));
+    let _bad = world.start_server_with(Arc::new(Unreachable), large_server());
     sleep_until(&world, seconds(1400)).await;
 
     let (mut failed, mut retried) = (0, 0);
@@ -946,15 +946,15 @@ async fn a_worker_without_a_network_does_not_fail_its_events() {
             _ => panic!("not finished: {schedule:?}"),
         }
     }
-    assert!(retried > 200, "the bad worker had only {retried} events");
-    // With 6 of the 16 shards, the bad worker makes all five attempts of about
+    assert!(retried > 200, "the bad server had only {retried} events");
+    // With 6 of the 16 shards, the bad server makes all five attempts of about
     // 7 events in 1000.
     assert!(failed <= 15, "{failed} events failed");
 }
 
-/// Adding a worker while there is a backlog adds its slots to the others'.
+/// Adding a server while there is a backlog adds its slots to the others'.
 #[tokio::test(start_paused = true)]
-async fn an_added_worker_helps_with_a_backlog() {
+async fn an_added_server_helps_with_a_backlog() {
     let world = World::new(1, true);
     let answer = Duration::from_secs(5);
     let tenants = ["a", "b"];
@@ -975,11 +975,11 @@ async fn an_added_worker_helps_with_a_backlog() {
             .filter(|t| (seconds(from)..seconds(to)).contains(t))
             .count()
     };
-    let _first = world.start_worker(large_worker());
+    let _first = world.start_server(large_server());
     sleep_until(&world, seconds(1060)).await;
-    let _second = world.start_worker(large_worker());
+    let _second = world.start_server(large_server());
     sleep_until(&world, seconds(1140)).await;
-    // Each worker has 50 slots for each tenant.
+    // Each server has 50 slots for each tenant.
     let (alone, together) = (started_from(1020, 1060), started_from(1100, 1140));
     assert!(together * 10 > alone * 18, "{alone}, then {together}");
 }
@@ -1012,7 +1012,7 @@ async fn a_tenant_with_a_backlog_does_not_block_others() {
         max_in_flight_per_tenant: 1,
         ..settings()
     };
-    let (_worker, _) = world.start_worker(one_at_a_time);
+    let (_server, _) = world.start_server(one_at_a_time);
     // The event fires within the 60 seconds of its window.
     tokio::time::sleep(Duration::from_secs(60 + 60 + 5)).await;
     let attempts = world.target.attempts.lock().unwrap().clone();
@@ -1034,7 +1034,7 @@ async fn an_event_is_sent_when_the_answer_to_its_claim_is_lost() {
         .unwrap();
     *world.store.answers_to_lose.lock().unwrap() = 1;
 
-    let (_worker, _) = world.start_worker(Settings { ..settings() });
+    let (_server, _) = world.start_server(Settings { ..settings() });
     tokio::time::sleep(Duration::from_secs(200)).await;
     assert_eq!(world.target.attempts.lock().unwrap().len(), 1);
     let schedule = service.get(&tenant, &name).await.unwrap();
@@ -1052,7 +1052,7 @@ async fn delay_behind_a_backlog(longest_answer: Duration) -> (Duration, usize) {
     let start = 1000;
     create_many(&world, "noisy", 3000, start).await;
     create_many(&world, "quiet", 1, start + 1).await;
-    let (_worker, _) = world.start_worker(large_worker());
+    let (_server, _) = world.start_server(large_server());
     tokio::time::sleep(seconds(start + 60).since(world.clock.now())).await;
     let attempts = world.target.attempts.lock().unwrap();
     let is_running = |attempt: &Attempt, now| {

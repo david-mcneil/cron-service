@@ -1,29 +1,29 @@
 //! Finds due schedules and delivers them.
 //!
-//! Any number of workers can run this against the same table:
+//! Any number of servers can run this against the same table:
 //!
-//! 1. The workers divide the shards of the due index evenly, by means of leases,
+//! 1. The servers divide the shards of the due index evenly, by means of leases,
 //!    and each polls only its own, see [`ShardLeases`]. This saves duplicate
 //!    polling, and nothing depends on it for correctness: for a few seconds
-//!    after a shard has moved, two workers poll it.
-//! 2. Before calling a target, a worker claims the schedule with a
-//!    compare-and-swap, so of all the workers that found it, one goes ahead.
-//! 3. The claim has a time limit. If the worker disappears, the schedule comes
+//!    after a shard has moved, two servers poll it.
+//! 2. Before calling a target, a server claims the schedule with a
+//!    compare-and-swap, so of all the servers that found it, one goes ahead.
+//! 3. The claim has a time limit. If the server disappears, the schedule comes
 //!    due again and the next poll finds it, exactly as if it were new.
 //!
-//! A worker keeps what it found in memory and starts the next schedule whenever
+//! A server keeps what it found in memory and starts the next schedule whenever
 //! it has room. Tenants take turns and each has a limit, see [`Backlog`]. Polls
 //! read on through the index, past schedules that have to wait, so what waits
 //! hides nothing and never has to be written to.
 //!
-//! An event can be delivered more than once, for example if a worker stops
+//! An event can be delivered more than once, for example if a server stops
 //! after the target answered and before the outcome was stored.
 
 mod backlog;
 mod shards;
 #[cfg(test)]
 mod simulation;
-mod tenants;
+mod tenant_slots;
 mod worker;
 
 use std::collections::BTreeMap;
@@ -59,9 +59,9 @@ pub struct Settings {
     pub poll_interval: Duration,
     /// The most schedules one poll of one shard returns.
     pub poll_limit: usize,
-    /// The most deliveries this worker makes at once.
+    /// The most deliveries this server makes at once.
     pub max_in_flight: usize,
-    /// The most deliveries this worker makes at once for one tenant, so that
+    /// The most deliveries this server makes at once for one tenant, so that
     /// a tenant whose target is slow cannot use up all of `max_in_flight`.
     pub max_in_flight_per_tenant: usize,
     pub delivery_timeout: Duration,
@@ -142,7 +142,7 @@ impl Dispatcher {
     }
 
     /// Runs until `stop` is cancelled. Dropping the returned future stops the
-    /// worker and its deliveries on the spot, which loses nothing.
+    /// server and its deliveries on the spot, which loses nothing.
     pub async fn run(mut self, stop: CancellationToken) {
         // Dropping the set aborts its tasks.
         let mut tasks = JoinSet::new();
@@ -159,7 +159,7 @@ impl Dispatcher {
                 .await;
         }
 
-        // Another worker can take the shards while this one finishes.
+        // Another server can take the shards while this one finishes.
         self.shards.release().await;
         let drain = async {
             while let Some(result) = tasks.join_next().await {
@@ -230,7 +230,7 @@ impl Dispatcher {
         let sooner = Instant::now() + pause / CATCH_UP_FACTOR;
         let is_between_pages = self.positions.values().any(|p| p.next.is_some());
         // This is the only place that starts work, so nothing starts once the
-        // worker has been told to stop.
+        // server has been told to stop.
         while !stop.is_cancelled() {
             self.start_tasks(tasks);
             let more_to_find = is_between_pages || self.backlog.has_run_dry();

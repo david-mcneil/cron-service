@@ -83,15 +83,15 @@ A 2xx answer accepts the event. Status 408, 409, 425, 429 and 5xx, and connectio
 
 ## How it works
 
-Each schedule is one item in a key-value table. While it has work left to do, it has a `dueAt` time, which places it in a sparse index. Workers poll that index.
+Each schedule is one item in a key-value table. While it has work left to do, it has a `dueAt` time, which places it in a sparse index. Servers poll that index.
 
 | State | `dueAt` | Next states |
 |---|---|---|
 | Scheduled | the fire time, or the next retry | Delivering, Cancelled |
-| Delivering | when the worker's claim runs out | Delivered, Scheduled, Failed |
+| Delivering | when the server's claim runs out | Delivered, Scheduled, Failed |
 | Delivered, Failed, Cancelled | none | deleted after the retention time |
 
-If a worker crashes during a delivery, its claim runs out and the schedule is due again. The same poll that finds new work finds it, so there is no recovery code that runs only after a failure.
+If a server crashes during a delivery, its claim runs out and the schedule is due again. The same poll that finds new work finds it, so there is no recovery code that runs only after a failure.
 
 | Where | What it does |
 |---|---|
@@ -116,7 +116,7 @@ DYNAMODB_LOCAL_DIR=<directory> scripts/test-dynamodb.sh   # the DynamoDB tests; 
 SIMULATION_SEED=17 cargo test simulation             # replay one simulated run
 ```
 
-The simulation runs several workers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation. Other tests in the same file check that one tenant's backlog does not hold up another tenant.
+The simulation runs several servers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation. Other tests in the same file check that one tenant's backlog does not hold up another tenant.
 
 ## Running it in production
 

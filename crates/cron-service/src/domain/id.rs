@@ -37,23 +37,23 @@ impl From<String> for ClaimId {
     }
 }
 
-/// Identifies a worker for as long as its process runs.
+/// Identifies a server for as long as its process runs.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct WorkerId(String);
+pub struct ServerId(String);
 
-impl From<String> for WorkerId {
+impl From<String> for ServerId {
     fn from(id: String) -> Self {
         Self(id)
     }
 }
 
-impl fmt::Display for WorkerId {
+impl fmt::Display for ServerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl WorkerId {
+impl ServerId {
     pub fn as_str(&self) -> &str {
         &self.0
     }

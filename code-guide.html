@@ -136,7 +136,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         <rect class="b r" x="520" y="140" width="220" height="226" rx="7"/>
         <text class="t m" x="534" y="166">dispatcher</text>
         <text class="d" x="534" y="187">shards: which parts of the</text>
-        <text class="d" x="534" y="205">index this worker polls</text>
+        <text class="d" x="534" y="205">index this server polls</text>
         <text class="d" x="534" y="223"></text>
         <text class="d" x="534" y="241">mod: the poll loop</text>
         <text class="d" x="534" y="259"></text>
@@ -270,8 +270,8 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
   </figcaption>
 </figure>
 <p>
-  A worker that claims a schedule sets its due time to the moment the claim runs out.
-  If the worker crashes, the schedule comes due again and the usual poll finds it.
+  A server that claims a schedule sets its due time to the moment the claim runs out.
+  If the server crashes, the schedule comes due again and the usual poll finds it.
   This is why the code has no recovery job, and why an event can be delivered twice.
 </p>
 
@@ -294,10 +294,10 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
   <li>If the name was taken, compare the client token and details, to tell a repeated request from a conflict.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · match_repeat</code></a></span></li>
 </ol>
 <h2 id="deliver">Delivering an event</h2>
-<p>What each worker does about once a second:</p>
+<p>What each server does about once a second:</p>
 <ol class="steps run">
   <li>
-    When it is time, which is every few seconds, renew this worker’s shard leases, and take shards that are free or that a worker with more than its share holds.
+    When it is time, which is every few seconds, renew this server’s shard leases, and take shards that are free or that a server with more than its share holds.
     A shard is one of 16 parts of the due index, and a lease is a claim on it that runs out unless renewed.<span class="where"><a href="crates/cron-service/src/dispatcher/shards.rs"><code>dispatcher/shards.rs · refresh_if_due</code></a></span>
   </li>
   <li>Query each leased shard once for schedules that are due, starting where the last query ended.<span class="where"><a href="crates/cron-service/src/dispatcher/mod.rs"><code>dispatcher/mod.rs · Dispatcher::poll</code></a></span></li>
@@ -309,7 +309,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
   <li>Read the schedule again, because the index can be out of date.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · try_handle</code></a></span></li>
   <li>
     Claim it with a conditional write.
-    If several workers found the same schedule, only one of these writes succeeds.
+    If several servers found the same schedule, only one of these writes succeeds.
     If the answer is lost, read the schedule to see whether the claim was stored.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · claim</code></a></span>
   </li>
   <li>Send the request, once.<span class="where"><a href="crates/cron-service/src/delivery/http.rs"><code>delivery/http.rs · HttpTarget::deliver</code></a></span></li>
@@ -741,7 +741,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         <td><a href="crates/cron-service/src/domain/schedule.rs"><code>every_event_has_an_answer_in_every_state</code></a> is the state machine as a table.</td>
       </tr>
       <tr>
-        <td>Workers that crash, on a store that fails</td>
+        <td>Servers that crash, on a store that fails</td>
         <td><a href="crates/cron-service/src/dispatcher/simulation.rs"><code>dispatcher/simulation.rs</code></a></td>
         <td>
           Simulated time and one random seed for each run.

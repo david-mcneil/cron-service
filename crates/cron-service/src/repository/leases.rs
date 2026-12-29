@@ -3,19 +3,19 @@ use std::sync::Arc;
 
 use kv::{Attributes, Condition, Key, KvError, KvStore, PartitionQuery, StoredItem, Version};
 
-use super::{attribute, attributes};
-use crate::domain::{Timestamp, WorkerId};
+use super::{attribute, to_attributes};
+use crate::domain::{ServerId, Timestamp};
 
-/// Everything that workers tell each other is in one partition, so that a
+/// Everything that servers tell each other is in one partition, so that a
 /// single query reads it all.
-const PARTITION: &str = "workers";
+const PARTITION: &str = "servers";
 const SHARD_PREFIX: &str = "shard#";
-const WORKER_PREFIX: &str = "worker#";
+const SERVER_PREFIX: &str = "server#";
 
-/// A worker's claim on polling one shard, which ends by itself at `until`.
+/// A server's claim on polling one shard, which ends by itself at `until`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lease {
-    pub owner: WorkerId,
+    pub owner: ServerId,
     pub until: Timestamp,
 }
 
@@ -25,7 +25,7 @@ pub struct StoredLease {
     pub version: Version,
 }
 
-/// A worker's entry in the list of running workers. After `until`, the worker
+/// A server's entry in the list of running servers. After `until`, the server
 /// counts as crashed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Presence {
@@ -39,13 +39,13 @@ pub struct StoredPresence {
     pub version: Version,
 }
 
-/// What all workers have written.
+/// What all servers have written.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Leases {
     /// By shard. Shards that nobody has a lease on may be missing.
     pub shards: BTreeMap<u32, StoredLease>,
-    /// By worker ID. Workers that have crashed may still be here.
-    pub workers: BTreeMap<WorkerId, StoredPresence>,
+    /// By server ID. Servers that have crashed may still be here.
+    pub servers: BTreeMap<ServerId, StoredPresence>,
 }
 
 pub struct LeaseRepository {
@@ -86,25 +86,25 @@ impl LeaseRepository {
         lease: &Lease,
         current: Option<&Version>,
     ) -> Result<Version, KvError> {
-        let attributes = attributes([
+        let attributes = to_attributes([
             (attribute::LEASE_OWNER, lease.owner.as_str().into()),
             (attribute::LEASE_UNTIL, lease.until.as_millis().into()),
         ]);
         self.put(&shard_key(shard), attributes, current).await
     }
 
-    /// Adds a worker to the list of running workers, or renews its entry.
-    pub async fn put_worker(
+    /// Adds a server to the list of running servers, or renews its entry.
+    pub async fn put_server(
         &self,
-        id: &WorkerId,
+        id: &ServerId,
         presence: &Presence,
         current: Option<&Version>,
     ) -> Result<Version, KvError> {
-        let attributes = attributes([
+        let attributes = to_attributes([
             (attribute::RUNNING_SINCE, presence.since.as_millis().into()),
             (attribute::LEASE_UNTIL, presence.until.as_millis().into()),
         ]);
-        self.put(&worker_key(id), attributes, current).await
+        self.put(&server_key(id), attributes, current).await
     }
 
     async fn put(
@@ -120,14 +120,14 @@ impl LeaseRepository {
         self.store.put(key, attributes, condition).await
     }
 
-    /// Gives up a shard, so that another worker can take it at once.
+    /// Gives up a shard, so that another server can take it at once.
     pub async fn delete_shard(&self, shard: u32, version: &Version) -> Result<(), KvError> {
         self.store.delete(&shard_key(shard), version).await
     }
 
-    /// Removes the entry of a worker that has stopped or crashed.
-    pub async fn delete_worker(&self, id: &WorkerId, version: &Version) -> Result<(), KvError> {
-        self.store.delete(&worker_key(id), version).await
+    /// Removes the entry of a server that has stopped or crashed.
+    pub async fn delete_server(&self, id: &ServerId, version: &Version) -> Result<(), KvError> {
+        self.store.delete(&server_key(id), version).await
     }
 }
 
@@ -135,15 +135,15 @@ impl Leases {
     fn add(&mut self, item: StoredItem) {
         let sort = item.key.sort.as_str();
         let version = item.version;
-        if let Some(id) = sort.strip_prefix(WORKER_PREFIX) {
+        if let Some(id) = sort.strip_prefix(SERVER_PREFIX) {
             // A damaged entry counts as one that ran out long ago, which other
-            // workers remove.
+            // servers remove.
             let long_ago = Timestamp::from_millis(0);
             let presence = decode_presence(&item.attributes).unwrap_or(Presence {
                 since: long_ago,
                 until: long_ago,
             });
-            self.workers
+            self.servers
                 .insert(id.to_owned().into(), StoredPresence { presence, version });
         } else if let Some(shard) = sort
             .strip_prefix(SHARD_PREFIX)
@@ -167,8 +167,8 @@ fn shard_key(shard: u32) -> Key {
     Key::new(PARTITION, format!("{SHARD_PREFIX}{shard:02}"))
 }
 
-fn worker_key(id: &WorkerId) -> Key {
-    Key::new(PARTITION, format!("{WORKER_PREFIX}{id}"))
+fn server_key(id: &ServerId) -> Key {
+    Key::new(PARTITION, format!("{SERVER_PREFIX}{id}"))
 }
 
 fn decode_presence(attributes: &Attributes) -> Option<Presence> {
@@ -197,13 +197,13 @@ mod tests {
     use crate::repository::table_schema;
     use crate::test_support::seconds;
 
-    fn worker(id: &str) -> WorkerId {
+    fn server(id: &str) -> ServerId {
         id.to_owned().into()
     }
 
     fn lease(owner: &str) -> Lease {
         Lease {
-            owner: worker(owner),
+            owner: server(owner),
             until: seconds(10),
         }
     }
@@ -232,7 +232,7 @@ mod tests {
         assert_eq!(listed.shards.len(), 1);
         assert_eq!(listed.shards[&3].lease, lease("b"));
         assert_eq!(listed.shards[&3].version, second);
-        assert!(listed.workers.is_empty());
+        assert!(listed.servers.is_empty());
 
         assert_eq!(
             repository.delete_shard(3, &first).await,
@@ -250,54 +250,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_worker_can_be_added_renewed_and_removed() {
+    async fn a_server_can_be_added_renewed_and_removed() {
         let (_, repository) = new_repository();
         let first = repository
-            .put_worker(&worker("a"), &presence(10), None)
+            .put_server(&server("a"), &presence(10), None)
             .await
             .unwrap();
         let second = repository
-            .put_worker(&worker("a"), &presence(20), Some(&first))
+            .put_server(&server("a"), &presence(20), Some(&first))
             .await
             .unwrap();
         let listed = repository.list().await.unwrap();
         assert!(listed.shards.is_empty());
-        assert_eq!(listed.workers[&worker("a")].presence, presence(20));
-        assert_eq!(listed.workers[&worker("a")].version, second);
+        assert_eq!(listed.servers[&server("a")].presence, presence(20));
+        assert_eq!(listed.servers[&server("a")].version, second);
 
         repository
-            .delete_worker(&worker("a"), &second)
+            .delete_server(&server("a"), &second)
             .await
             .unwrap();
         assert_eq!(repository.list().await.unwrap(), Leases::default());
     }
 
     #[tokio::test]
-    async fn lists_more_workers_than_fit_on_a_page() {
+    async fn lists_more_servers_than_fit_on_a_page() {
         let (_, repository) = new_repository();
         for id in 0..1001 {
-            let id = worker(&format!("w{id}"));
+            let id = server(&format!("s{id}"));
             repository
-                .put_worker(&id, &presence(10), None)
+                .put_server(&id, &presence(10), None)
                 .await
                 .unwrap();
         }
-        assert_eq!(repository.list().await.unwrap().workers.len(), 1001);
+        assert_eq!(repository.list().await.unwrap().servers.len(), 1001);
     }
 
     #[tokio::test]
-    async fn a_damaged_worker_entry_counts_as_run_out() {
+    async fn a_damaged_server_entry_counts_as_run_out() {
         let (store, repository) = new_repository();
         store
             .put(
-                &worker_key(&worker("a")),
+                &server_key(&server("a")),
                 Attributes::new(),
                 Condition::Absent,
             )
             .await
             .unwrap();
         let listed = repository.list().await.unwrap();
-        assert_eq!(listed.workers[&worker("a")].presence.until, seconds(0));
+        assert_eq!(listed.servers[&server("a")].presence.until, seconds(0));
     }
 
     #[tokio::test]

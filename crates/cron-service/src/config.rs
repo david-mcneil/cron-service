@@ -281,7 +281,7 @@ impl ConfigFile {
             format!(
                 "dispatcher.claim_ms must be greater than {}, which is \
                  delivery.timeout_ms plus four store calls; otherwise a second \
-                 worker could deliver an event while the first still is",
+                 server could deliver an event while the first still is",
                 needed.as_millis()
             )
         })?;
@@ -292,7 +292,7 @@ impl ConfigFile {
              dispatcher.poll_interval_ms plus store.call_timeout_ms"
                 .to_owned()
         })?;
-        // After a crash, another worker notices at its next renewal that the
+        // After a crash, another server notices at its next renewal that the
         // leases have run out, and then polls. The 10% are for random timing.
         let takeover = dispatcher
             .lease
@@ -301,7 +301,7 @@ impl ConfigFile {
         require(takeover <= END_MARGIN.div_f64(1.1), || {
             format!(
                 "dispatcher.lease_ms and dispatcher.poll_interval_ms are too long: another \
-                 worker has to take over within the {} seconds that are kept free at the \
+                 server has to take over within the {} seconds that are kept free at the \
                  end of a time window",
                 END_MARGIN.as_secs()
             )

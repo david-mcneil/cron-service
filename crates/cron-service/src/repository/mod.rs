@@ -6,8 +6,8 @@
 //! |---|---|---|
 //! | Schedule | `schedule#<tenant>#<name>` | `schedule` |
 //! | Large input | `schedule#<tenant>#<name>` | `input#<event id>` |
-//! | Shard lease | `workers` | `shard#<shard>` |
-//! | Running worker | `workers` | `worker#<worker id>` |
+//! | Shard lease | `servers` | `shard#<shard>` |
+//! | Running server | `servers` | `server#<server id>` |
 //!
 //! The item of a schedule keeps what was accepted (`schedule`) apart from how
 //! far its delivery has got (`progress`). A change writes `progress` and the
@@ -44,7 +44,7 @@ pub use schedules::{
     CreateOutcome, DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule,
 };
 
-/// How many parts the due index is split into. Workers divide the shards
+/// How many parts the due index is split into. Servers divide the shards
 /// between them, and a store's limits on one index key apply to each shard.
 ///
 /// This can be raised but not lowered: nobody would look at the schedules in
@@ -80,7 +80,7 @@ mod attribute {
     pub const RUNNING_SINCE: &str = "runningSince";
 }
 
-fn attributes<const N: usize>(pairs: [(&str, Value); N]) -> Attributes {
+fn to_attributes<const N: usize>(pairs: [(&str, Value); N]) -> Attributes {
     pairs.map(|(name, value)| (name.to_owned(), value)).into()
 }
 

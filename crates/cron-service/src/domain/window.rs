@@ -16,7 +16,7 @@ const MAX_LENGTH: Duration = Duration::from_secs(24 * 60 * 60);
 const LATE_REQUEST_GRACE: Duration = Duration::from_secs(60);
 
 /// Time kept free at the end of a window, so that an event is still on time
-/// when another worker has to take over the shard it is in.
+/// when another server has to take over the shard it is in.
 pub const END_MARGIN: Duration = Duration::from_secs(30);
 
 /// The period in which an event should be delivered. A window whose start and

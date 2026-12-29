@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::tenants::{TenantSlot, TenantSlots};
+use super::tenant_slots::{TenantSlot, TenantSlots};
 use crate::domain::Name;
 use crate::repository::DueSchedule;
 

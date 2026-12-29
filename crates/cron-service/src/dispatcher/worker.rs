@@ -21,8 +21,9 @@ const RECORD_ATTEMPTS: u32 = 3;
 /// or another release to change that.
 const UNREADABLE_PAUSE: Duration = Duration::from_secs(10 * 60);
 
-/// Does the work on one schedule at a time. Who gets a turn, and how many run
-/// at once, is up to the dispatcher.
+/// The part of a server that carries out deliveries. Each call does the work on
+/// one schedule. Who gets a turn, and how many run at once, is up to the
+/// dispatcher.
 pub struct Worker {
     pub schedules: Arc<ScheduleRepository>,
     pub target: Arc<dyn Deliver>,
@@ -56,7 +57,7 @@ impl Worker {
         // Also runs if the task is aborted or panics.
         let _in_flight = OnDrop(|| self.metrics.in_flight.dec());
         match self.try_handle(&started.due).await {
-            // After a conflict, another worker or a caller has changed it.
+            // After a conflict, another server or a caller has changed it.
             Ok(Outcome::Settled) | Err(RepositoryError::Store(KvError::Conflict)) => {
                 started.settled();
             }
@@ -83,7 +84,7 @@ impl Worker {
         };
 
         // The claim may have taken long to write. An attempt that could
-        // outlast it might overlap with another worker's attempt.
+        // outlast it might overlap with another server's attempt.
         let now = self.clock.now();
         if now.plus(self.delivery_timeout) > claimed_until {
             self.metrics.attempt(AttemptOutcome::Skipped);
@@ -197,8 +198,8 @@ impl Worker {
             "attempted delivery"
         );
 
-        // A retry goes to a random shard, which another worker probably polls.
-        // Otherwise a worker that cannot reach any target, for example because
+        // A retry goes to a random shard, which another server probably polls.
+        // Otherwise a server that cannot reach any target, for example because
         // of its network, would make all the attempts of its events and fail.
         let retry_shard = matches!(next.state, State::Scheduled { .. })
             .then(|| pick_shard(self.random.fraction()));
@@ -215,7 +216,7 @@ impl Worker {
             match updated {
                 Ok(_) => return Ok(()),
                 // Either an earlier try of this loop did succeed, or the claim
-                // ran out and another worker has the schedule now.
+                // ran out and another server has the schedule now.
                 Err(RepositoryError::Store(KvError::Conflict)) => return Ok(()),
                 Err(error) if attempt >= RECORD_ATTEMPTS || self.clock.now() >= claimed_until => {
                     return Err(error);

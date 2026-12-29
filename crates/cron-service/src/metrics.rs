@@ -13,17 +13,17 @@ pub struct Metrics {
     /// up without an attempt. It says nothing about events that are still
     /// waiting, so alert on `oldest_due` and `polls` as well.
     start_delay: Histogram,
-    /// How long the schedule that has waited longest in this worker's shards
+    /// How long the schedule that has waited longest in this server's shards
     /// has been due. Waiting does not change when a schedule is due, so this
     /// grows for as long as an event waits, whatever it waits for.
     oldest_due: Gauge,
     /// Attempts by outcome.
     attempts: IntCounterVec,
     pub in_flight: IntGauge,
-    /// Added up over all workers, this is at least the number of shards while
+    /// Added up over all servers, this is at least the number of shards while
     /// the service is healthy. Less means that nobody polls some of them.
     pub shards_held: IntGauge,
-    /// Polls of a shard, by result. The rate of one worker changes whenever
+    /// Polls of a shard, by result. The rate of one server changes whenever
     /// shards move, and all rates rise while there is a backlog.
     polls: IntCounterVec,
     /// API requests by status code.
@@ -83,7 +83,7 @@ impl Metrics {
             &["outcome"],
         )?;
         let in_flight = IntGauge::new("cron_in_flight", "Schedules being worked on now")?;
-        let shards_held = IntGauge::new("cron_shards_held", "Shards this worker polls")?;
+        let shards_held = IntGauge::new("cron_shards_held", "Shards this server polls")?;
         let polls = IntCounterVec::new(
             Opts::new("cron_shard_polls_total", "Polls of a shard by result"),
             &["result"],
