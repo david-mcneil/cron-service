@@ -21,8 +21,9 @@ pub struct Metrics {
     pub attempts: IntCounterVec,
     pub in_flight: IntGauge,
     pub shards_held: IntGauge,
-    /// Polls of a shard, by result. The rate is constant while the service is
-    /// healthy, so a drop means that some shards are not being polled.
+    /// Polls of a shard, by result. Added up over all workers, the rate does
+    /// not drop below one per shard and poll interval while the service is
+    /// healthy. The rate of one worker changes whenever shards move.
     pub polls: IntCounterVec,
     /// API requests by status code.
     pub requests: IntCounterVec,

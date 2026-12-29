@@ -303,12 +303,20 @@ impl World {
     }
 
     fn start_worker(&self, settings: Settings) -> (JoinHandle<()>, CancellationToken) {
+        self.start_worker_with(self.target.clone(), settings)
+    }
+
+    fn start_worker_with(
+        &self,
+        target: Arc<dyn Deliver>,
+        settings: Settings,
+    ) -> (JoinHandle<()>, CancellationToken) {
         let dispatcher = Dispatcher::new(
             settings,
             Dependencies {
                 schedules: self.repository(),
                 leases: LeaseRepository::new(self.store.clone()),
-                target: self.target.clone(),
+                target,
                 clock: self.clock.clone(),
                 random: self.random.clone(),
                 metrics: self.metrics.clone(),
@@ -839,7 +847,8 @@ async fn check_sharing(seed: u64) {
     }
     world.store.has_recovered.store(true, Relaxed);
     // A call that hung before the recovery may take another 80 seconds. After
-    // that, leases of crashed workers run out and two refreshes follow.
+    // that, leases of crashed workers run out or a new worker starts to count,
+    // and two refreshes follow.
     tokio::time::sleep(Duration::from_secs(80 + 15 + 12)).await;
 
     let leases = LeaseRepository::new(world.store.clone());
@@ -847,9 +856,9 @@ async fn check_sharing(seed: u64) {
     let leases = leases.list().await.unwrap();
     let mut shares: HashMap<_, _> = leases
         .workers
-        .values()
-        .filter(|entry| now < entry.lease.until)
-        .map(|entry| (entry.lease.owner.clone(), 0))
+        .iter()
+        .filter(|(_, entry)| now < entry.presence.until)
+        .map(|(id, _)| (id.clone(), 0))
         .collect();
     assert_eq!(shares.len(), workers.len(), "seed {seed}");
     assert_eq!(leases.shards.len(), 16, "seed {seed}");
@@ -860,6 +869,51 @@ async fn check_sharing(seed: u64) {
     let (most, least) = (shares.values().max(), shares.values().min());
     let difference = most.unwrap() - least.unwrap();
     assert!(difference <= 1, "seed {seed}: {shares:?}");
+}
+
+/// A target that a worker cannot reach, like every other.
+struct Unreachable;
+
+#[async_trait]
+impl Deliver for Unreachable {
+    async fn deliver(&self, _: &Schedule) -> Result<(), DeliveryError> {
+        let message = "could not connect to the target";
+        Err(DeliveryError::Temporary(message.to_owned()))
+    }
+}
+
+/// One of three workers has no network. Its events are retried by the others.
+#[tokio::test(start_paused = true)]
+async fn a_worker_without_a_network_does_not_fail_its_events() {
+    let world = World::new(1, true);
+    let service = world.service();
+    let event = |index: usize| name(&format!("event{index}"));
+    for index in 0..1000 {
+        let mut request = test_request(seconds(1000));
+        request.retry.max_retries = 4;
+        service
+            .create(name("acme"), event(index), request, None)
+            .await
+            .unwrap();
+    }
+    let _good = [(); 2].map(|()| world.start_worker(large_worker()));
+    let _bad = world.start_worker_with(Arc::new(Unreachable), large_worker());
+    sleep_until(&world, seconds(1400)).await;
+
+    let (mut failed, mut retried) = (0, 0);
+    for index in 0..1000 {
+        let schedule = service.get(&name("acme"), &event(index)).await.unwrap();
+        retried += usize::from(schedule.progress.attempts > 1);
+        match schedule.progress.state {
+            State::Delivered { .. } => {}
+            State::Failed { .. } => failed += 1,
+            _ => panic!("not finished: {schedule:?}"),
+        }
+    }
+    assert!(retried > 200, "the bad worker had only {retried} events");
+    // With 6 of the 16 shards, the bad worker makes all five attempts of about
+    // 7 events in 1000.
+    assert!(failed <= 15, "{failed} events failed");
 }
 
 /// Adding a worker while there is a backlog adds its slots to the others'.

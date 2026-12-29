@@ -11,7 +11,8 @@
 //!
 //! The item of a schedule keeps what was accepted (`schedule`) apart from how
 //! far its delivery has got (`progress`). A change writes `progress` and the
-//! attributes that follow from it, and leaves all others as they are.
+//! attributes that follow from it, moves the schedule to another shard before a
+//! retry, and leaves all other attributes as they are.
 //!
 //! Releases that share a table have to respect each other's data:
 //!
@@ -34,22 +35,22 @@ use kv::{
     TableSchema, ValueType, Version,
 };
 
-pub use leases::{Lease, LeaseRepository, StoredLease};
+pub use leases::{Lease, LeaseRepository, Leases, Presence};
 pub use schedules::{
-    CreateOutcome, DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule,
+    CreateOutcome, DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule, pick_shard,
 };
 
 /// How many parts the due index is split into. Workers divide the shards
 /// between them, and a store's limits on one index key apply to each shard.
 ///
-/// A schedule stays in the shard it was created in, so this can be raised but
-/// not lowered: nobody would look at the shards that were removed. Raising it
+/// This can be raised but not lowered: nobody would look at the schedules in
+/// the shards that were removed. Raising it
 /// takes two deployments. First raise this number. Once every server runs that
 /// version, raise [`SHARDS_IN_USE`].
 pub const SHARD_COUNT: u32 = 16;
 
-/// How many of the shards new schedules are spread over.
-pub const SHARDS_IN_USE: u32 = 16;
+/// How many of the shards schedules are put in.
+const SHARDS_IN_USE: u32 = 16;
 const _: () = assert!(SHARDS_IN_USE <= SHARD_COUNT);
 
 const DUE_INDEX: &str = "due";
@@ -68,6 +69,7 @@ mod attribute {
 
     pub const LEASE_OWNER: &str = "leaseOwner";
     pub const LEASE_UNTIL: &str = "leaseUntil";
+    pub const RUNNING_SINCE: &str = "runningSince";
 }
 
 /// The table that this service needs.
@@ -89,6 +91,7 @@ pub fn table_schema(table_name: &str) -> TableSchema {
         (attribute::INPUT, String),
         (attribute::LEASE_OWNER, String),
         (attribute::LEASE_UNTIL, Integer),
+        (attribute::RUNNING_SINCE, Integer),
     ];
     TableSchema {
         name: table_name.to_owned(),

@@ -9,7 +9,9 @@ use crate::delivery::{Deliver, DeliveryError};
 use crate::domain::{Event, Schedule, State, Timestamp, retry_delay};
 use crate::metrics::Metrics;
 use crate::random::Random;
-use crate::repository::{DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule};
+use crate::repository::{
+    DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule, pick_shard,
+};
 
 /// How often the outcome of a delivery is written before giving up. Losing it
 /// means that the event is delivered again.
@@ -195,9 +197,22 @@ impl Worker {
             "attempted delivery"
         );
 
+        // A retry goes to a random shard, which another worker probably polls.
+        // Otherwise a worker that cannot reach any target, for example because
+        // of its network, would make all the attempts of its events and fail.
+        let retry_shard = matches!(next.state, State::Scheduled { .. })
+            .then(|| pick_shard(self.random.fraction()));
         let mut attempt = 1;
         loop {
-            match self.schedules.update(&claimed, next.clone()).await {
+            let updated = match retry_shard {
+                Some(shard) => {
+                    self.schedules
+                        .update_and_move(&claimed, next.clone(), shard)
+                        .await
+                }
+                None => self.schedules.update(&claimed, next.clone()).await,
+            };
+            match updated {
                 Ok(_) => return Ok(()),
                 // Either an earlier try of this loop did succeed, or the claim
                 // ran out and another worker has the schedule now.

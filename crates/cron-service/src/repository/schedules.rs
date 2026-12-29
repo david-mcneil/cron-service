@@ -163,8 +163,34 @@ impl ScheduleRepository {
         current: &StoredSchedule,
         progress: Progress,
     ) -> Result<StoredSchedule, RepositoryError> {
-        let key = schedule_key(&current.schedule.tenant, &current.schedule.name);
         let changes = self.encode_progress(&progress)?;
+        self.write(current, progress, changes).await
+    }
+
+    /// Like [`Self::update`], and also moves the schedule to another shard. The
+    /// index entry moves anyway when the due time changes, so this costs
+    /// nothing extra.
+    pub async fn update_and_move(
+        &self,
+        current: &StoredSchedule,
+        progress: Progress,
+        shard: u32,
+    ) -> Result<StoredSchedule, RepositoryError> {
+        let mut changes = self.encode_progress(&progress)?;
+        changes.insert(
+            attribute::DUE_SHARD.to_owned(),
+            Some(i64::from(shard).into()),
+        );
+        self.write(current, progress, changes).await
+    }
+
+    async fn write(
+        &self,
+        current: &StoredSchedule,
+        progress: Progress,
+        changes: Changes,
+    ) -> Result<StoredSchedule, RepositoryError> {
+        let key = schedule_key(&current.schedule.tenant, &current.schedule.name);
         let version = self.store.update(&key, changes, &current.version).await?;
         Ok(StoredSchedule {
             schedule: Schedule {
@@ -413,6 +439,12 @@ fn shard_of(tenant: &Name, name: &Name) -> u32 {
     hash % SHARDS_IN_USE
 }
 
+/// One of the shards that schedules are put in, given a `fraction` from 0 up
+/// to, but not including, 1.
+pub fn pick_shard(fraction: f64) -> u32 {
+    ((fraction * f64::from(SHARDS_IN_USE)) as u32).min(SHARDS_IN_USE - 1)
+}
+
 fn state_name(state: &State) -> &'static str {
     match state {
         State::Scheduled { .. } => "scheduled",
@@ -626,7 +658,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_schedule_stays_in_its_shard() {
+    async fn an_update_moves_a_schedule_only_when_asked_to() {
         let (store, repository) = new_repository();
         let schedule = test_schedule("a");
         repository.create(&schedule, seconds(0)).await.unwrap();
@@ -637,6 +669,20 @@ mod tests {
         repository.update(&stored, cancelled("a", 1)).await.unwrap();
         let item = store.get(&key(&schedule)).await.unwrap().unwrap();
         assert_eq!(item.attributes[attribute::DUE_SHARD], 1.into());
+
+        let schedule = test_schedule("b");
+        repository.create(&schedule, seconds(0)).await.unwrap();
+        for shard in [3, 4] {
+            let stored = get(&repository, "b", 0).await.unwrap();
+            let progress = Progress::waiting_until(seconds(5));
+            repository
+                .update_and_move(&stored, progress, shard)
+                .await
+                .unwrap();
+            let page = repository.find_due(shard, seconds(5), 10, None).await;
+            assert_eq!(page.unwrap().schedules, vec![due(&schedule, 5)]);
+            assert_eq!(find_due_anywhere(&repository, 5).await.len(), 1);
+        }
     }
 
     fn with_large_input(name: &str) -> Schedule {
@@ -675,6 +721,14 @@ mod tests {
         assert!(matches!(outcome, CreateOutcome::Exists(existing) if *existing == first));
         let unused = Key::new(key(&first).partition, "input#other");
         assert_eq!(store.get(&unused).await, Ok(None));
+    }
+
+    #[test]
+    fn every_shard_in_use_can_be_picked() {
+        let picked: std::collections::BTreeSet<_> =
+            (0..100).map(|i| pick_shard(f64::from(i) / 100.0)).collect();
+        assert_eq!(picked, (0..SHARDS_IN_USE).collect());
+        assert_eq!(pick_shard(1.0), SHARDS_IN_USE - 1);
     }
 
     #[test]

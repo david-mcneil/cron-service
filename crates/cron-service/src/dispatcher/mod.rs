@@ -3,8 +3,9 @@
 //! Any number of workers can run this against the same table:
 //!
 //! 1. The workers divide the shards of the due index evenly, by means of leases,
-//!    and each polls only its own, see [`ShardLeases`].
-//!    This saves duplicate polling, and nothing depends on it for correctness.
+//!    and each polls only its own, see [`ShardLeases`]. This saves duplicate
+//!    polling, and nothing depends on it for correctness: for a few seconds
+//!    after a shard has moved, two workers poll it.
 //! 2. Before calling a target, a worker claims the schedule with a
 //!    compare-and-swap, so of all the workers that found it, one goes ahead.
 //! 3. The claim has a time limit. If the worker disappears, the schedule comes
