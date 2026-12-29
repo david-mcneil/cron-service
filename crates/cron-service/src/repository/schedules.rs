@@ -6,14 +6,14 @@ use kv::{
     Attributes, Changes, Condition, Cursor, IndexEntry, IndexQuery, Key, KvError, KvStore,
     StoredItem, Version,
 };
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::{DUE_INDEX, FAILED_INDEX, SHARDS_IN_USE, attribute};
-use crate::domain::{Name, Progress, Request, Schedule, State, Timestamp};
-
-const PARTITION_PREFIX: &str = "schedule#";
-const SORT_KEY: &str = "schedule";
+use super::encoding::{
+    decode_item, encode, encode_progress, failed_order, has_expired, schedule_key, text, to_due,
+    to_failed_position, unreadable,
+};
+use super::{DUE_INDEX, FAILED_INDEX, attribute, attributes};
+use crate::domain::{FailedPage, FailedPosition, Name, Progress, Schedule, State, Timestamp};
 
 /// Inputs longer than this many bytes get an item of their own. Stores charge
 /// for the size of the whole item even if an update changes little of it.
@@ -51,20 +51,6 @@ pub struct StoredSchedule {
     version: Version,
 }
 
-/// The stored form of everything about a schedule that never changes. The
-/// input is empty here if it has an item of its own.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Accepted {
-    tenant: Name,
-    name: Name,
-    request: Request,
-    client_token: Option<String>,
-    event_id: String,
-    created_at: Timestamp,
-    fire_at: Timestamp,
-}
-
 #[derive(Debug)]
 pub enum CreateOutcome {
     Created,
@@ -89,24 +75,6 @@ pub struct DuePage {
     pub next: Option<Cursor>,
 }
 
-/// Some of the failed schedules of a tenant, latest failure first.
-#[derive(Debug)]
-pub struct FailedPage {
-    /// Their inputs are left out, and are empty here.
-    pub schedules: Vec<Schedule>,
-    /// Where the next page starts, if there may be more. A page can be short,
-    /// or even empty, and still have this.
-    pub next: Option<FailedPosition>,
-}
-
-/// A place in the list of a tenant's failed schedules. It does not say which
-/// tenant, so a position that a caller made up only leads to its own schedules.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FailedPosition {
-    pub failed_at: Timestamp,
-    pub name: Name,
-}
-
 impl ScheduleRepository {
     pub fn new(store: Arc<dyn KvStore>, retention: Duration) -> Self {
         Self { store, retention }
@@ -120,7 +88,7 @@ impl ScheduleRepository {
     ) -> Result<CreateOutcome, RepositoryError> {
         let input = self.store_large_input(schedule).await?;
         let input_key = input.as_ref().map(|(key, _)| key.sort.as_str());
-        let attributes = self.encode(schedule, input_key)?;
+        let attributes = encode(schedule, input_key, self.retention)?;
         let outcome = self.create_item(schedule, attributes, now).await;
         // After an unclear answer the input has to stay, since the schedule
         // may exist. If it does not, the input expires.
@@ -185,7 +153,7 @@ impl ScheduleRepository {
         current: &StoredSchedule,
         progress: Progress,
     ) -> Result<StoredSchedule, RepositoryError> {
-        let changes = self.encode_progress(&progress)?;
+        let changes = encode_progress(&progress, self.retention)?;
         self.write(current, progress, changes).await
     }
 
@@ -198,7 +166,7 @@ impl ScheduleRepository {
         progress: Progress,
         shard: u32,
     ) -> Result<StoredSchedule, RepositoryError> {
-        let mut changes = self.encode_progress(&progress)?;
+        let mut changes = encode_progress(&progress, self.retention)?;
         changes.insert(
             attribute::DUE_SHARD.to_owned(),
             Some(i64::from(shard).into()),
@@ -360,91 +328,12 @@ impl ScheduleRepository {
             format!("input#{}", schedule.event_id),
         );
         let expires_at = schedule.deadline().plus(self.retention).plus(INPUT_MARGIN);
-        let attributes = Attributes::from([
-            (attribute::INPUT.to_owned(), input.as_str().into()),
-            (
-                attribute::EXPIRES_AT.to_owned(),
-                expires_at.as_seconds().into(),
-            ),
+        let attributes = attributes([
+            (attribute::INPUT, input.as_str().into()),
+            (attribute::EXPIRES_AT, expires_at.as_seconds().into()),
         ]);
         let version = self.store.put(&key, attributes, Condition::Absent).await?;
         Ok(Some((key, version)))
-    }
-
-    /// The item of a new schedule.
-    fn encode(&self, schedule: &Schedule, input_key: Option<&str>) -> Result<Attributes, KvError> {
-        // Names every field, so a new one cannot be forgotten here.
-        let Schedule {
-            tenant,
-            name,
-            request,
-            client_token,
-            event_id,
-            created_at,
-            fire_at,
-            progress,
-        } = schedule.clone();
-        let mut accepted = Accepted {
-            tenant,
-            name,
-            request,
-            client_token,
-            event_id,
-            created_at,
-            fire_at,
-        };
-        if input_key.is_some() {
-            accepted.request.target.input.clear();
-        }
-        let shard = shard_of(&schedule.tenant, &schedule.name);
-        let mut attributes = Attributes::from([
-            (
-                attribute::TENANT.to_owned(),
-                schedule.tenant.as_str().into(),
-            ),
-            (
-                attribute::CREATED_AT.to_owned(),
-                created_at.as_millis().into(),
-            ),
-            (attribute::DUE_SHARD.to_owned(), i64::from(shard).into()),
-            (attribute::SCHEDULE.to_owned(), to_json(&accepted)?.into()),
-        ]);
-        if let Some(input_key) = input_key {
-            attributes.insert(attribute::INPUT_KEY.to_owned(), input_key.into());
-        }
-        let changing = self.encode_progress(&progress)?;
-        attributes.extend(
-            changing
-                .into_iter()
-                .filter_map(|(name, value)| Some((name, value?))),
-        );
-        Ok(attributes)
-    }
-
-    /// The attributes that follow from the progress of a schedule. This names
-    /// all of them every time, so none keeps a value from an earlier state.
-    fn encode_progress(&self, progress: &Progress) -> Result<Changes, KvError> {
-        let due_at = progress.due_at().map(|at| at.as_millis().into());
-        let expires_at = progress
-            .finished_at()
-            .map(|at| at.plus(self.retention).as_seconds().into());
-        let failed_order = match progress.state {
-            State::Failed { at } => Some(failed_order(at).into()),
-            _ => None,
-        };
-        Ok(Changes::from([
-            (
-                attribute::STATE.to_owned(),
-                Some(state_name(&progress.state).into()),
-            ),
-            (
-                attribute::PROGRESS.to_owned(),
-                Some(to_json(progress)?.into()),
-            ),
-            (attribute::DUE_AT.to_owned(), due_at),
-            (attribute::FAILED_ORDER.to_owned(), failed_order),
-            (attribute::EXPIRES_AT.to_owned(), expires_at),
-        ]))
     }
 
     /// Rebuilds a schedule from its item, and from its input's item if it has
@@ -464,137 +353,6 @@ impl ScheduleRepository {
             schedule,
             version: item.version.clone(),
         })
-    }
-}
-
-/// Rebuilds a schedule from its item alone. The input is empty if it has an
-/// item of its own.
-fn decode_item(item: &StoredItem) -> Result<Schedule, RepositoryError> {
-    let Accepted {
-        tenant,
-        name,
-        request,
-        client_token,
-        event_id,
-        created_at,
-        fire_at,
-    } = serde_json::from_str(text(item, attribute::SCHEDULE)?)
-        .map_err(|error| unreadable(item, error.to_string()))?;
-    let progress = serde_json::from_str(text(item, attribute::PROGRESS)?)
-        .map_err(|error| unreadable(item, error.to_string()))?;
-    Ok(Schedule {
-        tenant,
-        name,
-        request,
-        client_token,
-        event_id,
-        created_at,
-        fire_at,
-        progress,
-    })
-}
-
-fn text<'a>(item: &'a StoredItem, name: &str) -> Result<&'a str, RepositoryError> {
-    item.attributes
-        .get(name)
-        .and_then(|value| value.as_str())
-        .ok_or_else(|| unreadable(item, format!("it has no {name:?}")))
-}
-
-fn unreadable(item: &StoredItem, reason: String) -> RepositoryError {
-    RepositoryError::Unreadable {
-        key: item.key.clone(),
-        reason,
-    }
-}
-
-/// See [`attribute::FAILED_ORDER`].
-fn failed_order(at: Timestamp) -> i64 {
-    at.as_millis().saturating_neg()
-}
-
-fn to_failed_position(tenant: &Name, cursor: &Cursor) -> Result<FailedPosition, KvError> {
-    let (order, key) = cursor.index_position()?;
-    let order: Option<i64> = order.parse().ok();
-    let name = key
-        .partition
-        .strip_prefix(&format!("{PARTITION_PREFIX}{tenant}#"))
-        .and_then(|name| name.try_into().ok());
-    match (order, name) {
-        (Some(order), Some(name)) => Ok(FailedPosition {
-            failed_at: Timestamp::from_millis(order.saturating_neg()),
-            name,
-        }),
-        _ => Err(KvError::Invalid(format!(
-            "the index of failed schedules lists {key:?}, which is not one"
-        ))),
-    }
-}
-
-fn to_json(value: &impl Serialize) -> Result<String, KvError> {
-    serde_json::to_string(value).map_err(|error| KvError::Invalid(error.to_string()))
-}
-
-fn has_expired(item: &StoredItem, now: Timestamp) -> bool {
-    item.attributes
-        .get(attribute::EXPIRES_AT)
-        .and_then(|value| value.as_integer())
-        .is_some_and(|expires_at| expires_at <= now.as_seconds())
-}
-
-/// Each schedule has a partition to itself, so writes spread over the store
-/// however the schedules are divided between tenants.
-fn schedule_key(tenant: &Name, name: &Name) -> Key {
-    Key::new(format!("{PARTITION_PREFIX}{tenant}#{name}"), SORT_KEY)
-}
-
-/// The key names the tenant, so a worker can apply the tenant's limit without
-/// reading the schedule.
-fn to_due(entry: IndexEntry) -> Option<DueSchedule> {
-    let tenant = entry
-        .key
-        .partition
-        .strip_prefix(PARTITION_PREFIX)
-        .and_then(|rest| rest.split_once('#'))
-        .and_then(|(tenant, _)| tenant.try_into().ok());
-    let (Some(tenant), Some(due_at)) = (tenant, entry.sort.as_integer()) else {
-        tracing::warn!(key = ?entry.key, "the due index lists something that is not a schedule");
-        return None;
-    };
-    Some(DueSchedule {
-        key: entry.key,
-        tenant,
-        due_at: Timestamp::from_millis(due_at),
-    })
-}
-
-/// The shard for a new schedule: the FNV-1a hash of its tenant and name. It
-/// is simple and, unlike the standard library's hasher, never changes.
-fn shard_of(tenant: &Name, name: &Name) -> u32 {
-    let bytes = tenant
-        .as_str()
-        .bytes()
-        .chain(*b"#")
-        .chain(name.as_str().bytes());
-    let hash = bytes.fold(0x811c_9dc5_u32, |hash, byte| {
-        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
-    });
-    hash % SHARDS_IN_USE
-}
-
-/// One of the shards that schedules are put in, given a `fraction` from 0 up
-/// to, but not including, 1.
-pub fn pick_shard(fraction: f64) -> u32 {
-    ((fraction * f64::from(SHARDS_IN_USE)) as u32).min(SHARDS_IN_USE - 1)
-}
-
-fn state_name(state: &State) -> &'static str {
-    match state {
-        State::Scheduled { .. } => "scheduled",
-        State::Delivering { .. } => "delivering",
-        State::Delivered { .. } => "delivered",
-        State::Failed { .. } => "failed",
-        State::Cancelled { .. } => "cancelled",
     }
 }
 
@@ -679,7 +437,7 @@ mod tests {
         let (_, repository) = new_repository();
         let first = test_schedule("a");
         let second = Schedule {
-            event_id: "other".into(),
+            event_id: "other".to_owned().into(),
             ..first.clone()
         };
         repository.create(&first, seconds(0)).await.unwrap();
@@ -774,7 +532,7 @@ mod tests {
 
         let claim = Event::Claim {
             until: seconds(1030),
-            claim_id: "c".into(),
+            claim_id: "c".to_owned().into(),
         };
         let events = [(claim, 1000), (Event::Accept, 1001)];
         for (event, now) in events {
@@ -858,7 +616,7 @@ mod tests {
         let first = with_large_input("a");
         repository.create(&first, seconds(0)).await.unwrap();
         let second = Schedule {
-            event_id: "other".into(),
+            event_id: "other".to_owned().into(),
             ..first.clone()
         };
         let outcome = repository.create(&second, seconds(0)).await.unwrap();
@@ -950,7 +708,7 @@ mod tests {
             (
                 Event::Claim {
                     until: seconds(1030),
-                    claim_id: "c".into(),
+                    claim_id: "c".to_owned().into(),
                 },
                 0,
             ),
@@ -1027,23 +785,6 @@ mod tests {
             .await
             .unwrap();
         assert!(page.schedules.is_empty() && page.next.is_none());
-    }
-
-    #[test]
-    fn every_shard_in_use_can_be_picked() {
-        let picked: std::collections::BTreeSet<_> =
-            (0..100).map(|i| pick_shard(f64::from(i) / 100.0)).collect();
-        assert_eq!(picked, (0..SHARDS_IN_USE).collect());
-        assert_eq!(pick_shard(1.0), SHARDS_IN_USE - 1);
-    }
-
-    #[test]
-    fn shards_are_stable_and_all_used() {
-        let shard = |name: &str| shard_of(&"acme".try_into().unwrap(), &name.try_into().unwrap());
-        let used: std::collections::BTreeSet<_> =
-            (0..1000).map(|i| shard(&format!("job-{i}"))).collect();
-        assert_eq!(used.len(), SHARDS_IN_USE as usize);
-        assert_eq!([shard("a"), shard("b"), shard("invoice-42")], [15, 2, 12]);
     }
 
     /// Schedules already in a table look like this. If this test fails, a new

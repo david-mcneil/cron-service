@@ -13,8 +13,10 @@ use url::Url;
 
 use super::error::ApiError;
 use crate::delivery::TargetPolicy;
-use crate::domain::{Name, Request, RetryPolicy, Schedule, State, Target, Timestamp, Window};
-use crate::repository::{FailedPage, FailedPosition};
+use crate::domain::{
+    EventId, FailedPage, FailedPosition, Name, Request, RetryPolicy, Schedule, State, Target,
+    Timestamp, Window,
+};
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_TOKEN_LENGTH: usize = 64;
@@ -314,7 +316,7 @@ pub struct ScheduleBody {
     flexible_time_window: FlexibleTimeWindow,
     target: ScheduleTarget,
     /// Identifies the event. Its receiver sees it as the idempotency key.
-    event_id: String,
+    event_id: EventId,
     creation_time: String,
     /// The moment picked within the window.
     fire_time: String,

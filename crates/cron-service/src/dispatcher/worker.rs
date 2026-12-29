@@ -6,8 +6,8 @@ use kv::KvError;
 use super::backlog::Started;
 use crate::clock::Clock;
 use crate::delivery::{Deliver, DeliveryError};
-use crate::domain::{Event, Schedule, State, Timestamp, retry_delay};
-use crate::metrics::Metrics;
+use crate::domain::{ClaimId, Event, Schedule, State, Timestamp, retry_delay};
+use crate::metrics::{AttemptOutcome, Metrics};
 use crate::random::Random;
 use crate::repository::{
     DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule, pick_shard,
@@ -86,7 +86,7 @@ impl Worker {
         // outlast it might overlap with another worker's attempt.
         let now = self.clock.now();
         if now.plus(self.delivery_timeout) > claimed_until {
-            self.metrics.attempt("skipped");
+            self.metrics.attempt(AttemptOutcome::Skipped);
             // The target was not called, so the attempt should not count. This
             // puts back the schedule as it was before the claim.
             self.schedules
@@ -119,7 +119,7 @@ impl Worker {
     ) -> Result<Option<(StoredSchedule, Timestamp)>, RepositoryError> {
         let now = self.clock.now();
         let until = now.plus(self.claim_length);
-        let claim_id = self.random.id();
+        let claim_id: ClaimId = self.random.id();
         let event = Event::Claim {
             until,
             claim_id: claim_id.clone(),
@@ -140,7 +140,7 @@ impl Worker {
         };
         let schedule = &claimed.schedule;
         if let State::Failed { .. } = schedule.progress.state {
-            self.metrics.attempt("expired");
+            self.metrics.attempt(AttemptOutcome::Expired);
             if schedule.progress.attempts == 0 {
                 self.observe_start(schedule, now);
             }
@@ -182,9 +182,9 @@ impl Worker {
             return Ok(());
         };
         let outcome = match next.state {
-            State::Delivered { .. } => "delivered",
-            State::Scheduled { .. } => "retried",
-            _ => "failed",
+            State::Delivered { .. } => AttemptOutcome::Delivered,
+            State::Scheduled { .. } => AttemptOutcome::Retried,
+            _ => AttemptOutcome::Failed,
         };
         self.metrics.attempt(outcome);
         tracing::info!(
@@ -192,7 +192,7 @@ impl Worker {
             schedule = %claimed.schedule.name,
             event_id = %claimed.schedule.event_id,
             attempt = next.attempts,
-            outcome,
+            outcome = outcome.as_str(),
             error = next.last_error,
             "attempted delivery"
         );
@@ -229,7 +229,7 @@ impl Worker {
     }
 }
 
-fn has_claim(schedule: &Schedule, id: &str) -> bool {
+fn has_claim(schedule: &Schedule, id: &ClaimId) -> bool {
     matches!(&schedule.progress.state, State::Delivering { claim_id, .. } if claim_id == id)
 }
 

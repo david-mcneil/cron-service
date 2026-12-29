@@ -10,7 +10,7 @@ use kv::{KvError, KvStore, MemoryStore};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::api;
 use crate::clock::{Clock, SystemClock};
@@ -25,31 +25,35 @@ use crate::service::ScheduleService;
 
 const MEMORY_TABLE: &str = "schedules";
 
+/// Why a server did not start. The messages leave out the cause, which is in
+/// [`source`](std::error::Error::source).
 #[derive(Debug, Error)]
 pub enum StartError {
-    #[error("the configuration is invalid: {0}")]
+    #[error("the configuration is invalid")]
     Config(#[from] ConfigError),
-    #[error("the store is not ready: {0}")]
+    #[error("the store is not ready")]
     Store(#[from] KvError),
     #[error("this build has no DynamoDB support; build it with --features dynamodb")]
     NoDynamoDb,
-    #[error("cannot listen on {address}: {error}")]
+    #[error("cannot listen on {address}")]
     Listen {
         address: SocketAddr,
-        error: io::Error,
+        source: io::Error,
     },
-    #[error("cannot set up the HTTP client: {0}")]
+    #[error("cannot set up the HTTP client")]
     HttpClient(#[from] reqwest::Error),
-    #[error("cannot set up metrics: {0}")]
+    #[error("cannot set up metrics")]
     Metrics(#[from] prometheus::Error),
 }
 
 /// A server that is accepting requests and delivering events.
 ///
-/// Dropping it leaves it running. Call [`Server::stop`] to stop it.
+/// Dropping it also stops it, in the background. Use [`Server::stop`] to wait
+/// until the work in progress has finished.
 pub struct Server {
     address: SocketAddr,
-    stop: CancellationToken,
+    /// Tells all parts to stop when it is dropped.
+    stop: DropGuard,
     api: JoinHandle<()>,
     dispatcher: JoinHandle<()>,
     drain_timeout: Duration,
@@ -65,7 +69,6 @@ impl Server {
         config: Config,
         extra_routes: Router,
     ) -> Result<Self, StartError> {
-        config.validate()?;
         let store = open_store(&config.store).await?;
         // Without this, a server that cannot use the store would look healthy,
         // and a deployment could replace every working server with one.
@@ -74,13 +77,12 @@ impl Server {
         let random = Arc::new(Random::from_system());
         let metrics = Metrics::new()?;
         let stop = CancellationToken::new();
-        let schedules = Arc::new(ScheduleRepository::new(store.clone(), config.retention()));
+        let schedules = Arc::new(ScheduleRepository::new(store.clone(), config.retention));
 
-        let settings = config.dispatcher_settings();
-        let drain_timeout = settings.drain_timeout;
-        let target = HttpTarget::new(config.target_policy(), settings.delivery_timeout)?;
+        let drain_timeout = config.dispatcher.drain_timeout;
+        let target = HttpTarget::new(config.api.target_policy, config.dispatcher.delivery_timeout)?;
         let dispatcher = Dispatcher::new(
-            settings,
+            config.dispatcher,
             Dependencies {
                 schedules: schedules.clone(),
                 leases: LeaseRepository::new(store),
@@ -92,21 +94,15 @@ impl Server {
         );
         let router = api::router(
             ScheduleService::new(schedules, clock, random),
-            config.parsed_api_keys()?,
+            config.api_keys,
             metrics,
-            api::Settings {
-                request_timeout: Duration::from_millis(config.api.request_timeout_ms),
-                max_concurrent_requests: config.api.max_concurrent_requests,
-                requests_per_second: config.api.requests_per_second,
-                burst: config.api.burst,
-                target_policy: config.target_policy(),
-            },
+            config.api,
         )
         .merge(extra_routes);
 
-        let listen_error = |error| StartError::Listen {
+        let listen_error = |source| StartError::Listen {
             address: config.listen,
-            error,
+            source,
         };
         let listener = TcpListener::bind(config.listen)
             .await
@@ -116,7 +112,7 @@ impl Server {
             listener,
             router,
             connections::Limits {
-                max_connections: config.api.max_connections,
+                max_connections: config.max_connections,
                 header_timeout: connections::HEADER_TIMEOUT,
                 write_timeout: connections::WRITE_TIMEOUT,
             },
@@ -126,7 +122,7 @@ impl Server {
             address,
             api,
             dispatcher: tokio::spawn(dispatcher.run(stop.clone())),
-            stop,
+            stop: stop.drop_guard(),
             drain_timeout,
         })
     }
@@ -152,7 +148,7 @@ impl Server {
     /// is killed instead: callers repeat unanswered requests, and unfinished
     /// deliveries come due again.
     pub async fn stop(self) {
-        self.stop.cancel();
+        drop(self.stop);
         let close_connections = async {
             if tokio::time::timeout(self.drain_timeout, self.api)
                 .await
@@ -181,12 +177,12 @@ async fn open_store(config: &StoreConfig) -> Result<Arc<dyn KvStore>, StartError
             table,
             endpoint,
             create_table,
-            call_timeout_ms,
+            call_timeout,
         } => {
             let store = kv_dynamodb::DynamoDbStore::connect(
                 table_schema(table),
                 endpoint.as_deref(),
-                Duration::from_millis(*call_timeout_ms),
+                *call_timeout,
             )
             .await;
             if *create_table {

@@ -6,7 +6,7 @@ use futures_util::future::{join, join_all, join3};
 use kv::{KvError, Version};
 
 use crate::clock::Clock;
-use crate::domain::Timestamp;
+use crate::domain::{Timestamp, WorkerId};
 use crate::random::Random;
 use crate::repository::{Lease, LeaseRepository, Leases, Presence, SHARD_COUNT};
 
@@ -36,7 +36,7 @@ pub struct ShardLeases {
     repository: LeaseRepository,
     /// New for every process, so that a restarted worker does not mistake its
     /// predecessor's leases for its own.
-    id: String,
+    id: WorkerId,
     since: Timestamp,
     lease_length: Duration,
     /// Always [`SHARD_COUNT`], except in a test.
@@ -159,14 +159,14 @@ impl ShardLeases {
             .workers
             .iter()
             .filter(|(id, other)| **id != self.id && now < other.presence.until)
-            .map(|(id, other)| (id.as_str(), other.presence.since));
-        let running = others.chain([(self.id.as_str(), self.since)]).collect();
+            .map(|(id, other)| (id, other.presence.since));
+        let running = others.chain([(&self.id, self.since)]).collect();
         let quotas = quotas(self.shard_count, &running, now, self.lease_length);
 
         // The table decides who holds a shard. It may say that this worker
         // lost one, or that a write whose answer was lost did succeed.
         let (mut wanted, mut free) = (Vec::new(), Vec::new());
-        let mut of_others: BTreeMap<&str, Vec<Wanted>> = BTreeMap::new();
+        let mut of_others: BTreeMap<&WorkerId, Vec<Wanted>> = BTreeMap::new();
         for shard in 0..self.shard_count {
             let Some(current) = stored.shards.get(&shard) else {
                 free.push((shard, None));
@@ -178,11 +178,13 @@ impl ShardLeases {
             } else if current.lease.until <= now {
                 free.push(found);
             } else {
-                let owner = current.lease.owner.as_str();
-                of_others.entry(owner).or_default().push(found);
+                of_others
+                    .entry(&current.lease.owner)
+                    .or_default()
+                    .push(found);
             }
         }
-        let Some(quota) = quotas.get(self.id.as_str()) else {
+        let Some(quota) = quotas.get(&self.id) else {
             return wanted;
         };
         wanted.extend(free);
@@ -254,10 +256,10 @@ impl ShardLeases {
 /// that a new fleet divides the shards from the beginning.
 fn quotas<'a>(
     shards: u32,
-    running: &BTreeMap<&'a str, Timestamp>,
+    running: &BTreeMap<&'a WorkerId, Timestamp>,
     now: Timestamp,
     probation: Duration,
-) -> BTreeMap<&'a str, usize> {
+) -> BTreeMap<&'a WorkerId, usize> {
     let Some(oldest) = running.values().min() else {
         return BTreeMap::new();
     };
@@ -369,8 +371,8 @@ mod tests {
     fn quotas_add_up_and_differ_by_one_at_most() {
         for shards in [1, 16, 32] {
             for workers in 1..=40 {
-                let ids: Vec<_> = (0..workers).map(|index| format!("{index:02}")).collect();
-                let running = ids.iter().map(|id| (id.as_str(), seconds(0))).collect();
+                let ids: Vec<WorkerId> = (0..workers).map(|id| format!("{id:02}").into()).collect();
+                let running = ids.iter().map(|id| (id, seconds(0))).collect();
                 let quotas = quotas(shards, &running, seconds(0), LEASE);
                 assert_eq!(quotas.len(), workers);
                 assert_eq!(quotas.values().sum::<usize>(), shards as usize);
@@ -383,9 +385,16 @@ mod tests {
     #[test]
     fn a_worker_counts_once_it_has_run_for_a_while() {
         let counted = |running: &[(&'static str, i64)], now| {
-            let running = running.iter().map(|(id, at)| (*id, seconds(*at))).collect();
+            let running: Vec<(WorkerId, _)> = running
+                .iter()
+                .map(|(id, at)| (id.to_string().into(), seconds(*at)))
+                .collect();
+            let running = running.iter().map(|(id, at)| (id, *at)).collect();
             let quotas = quotas(16, &running, seconds(now), LEASE);
-            quotas.into_keys().collect::<Vec<_>>()
+            quotas
+                .into_keys()
+                .map(WorkerId::to_string)
+                .collect::<Vec<_>>()
         };
         // A fleet that starts together.
         assert_eq!(counted(&[("a", 0), ("b", 9)], 9), ["a", "b"]);

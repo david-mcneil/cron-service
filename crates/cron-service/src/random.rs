@@ -24,9 +24,9 @@ impl Random {
         self.rng().random()
     }
 
-    /// 128 random bits as 32 hexadecimal digits.
-    pub fn id(&self) -> String {
-        format!("{:032x}", self.rng().random::<u128>())
+    /// 128 random bits as 32 hexadecimal digits, for any type of ID.
+    pub fn id<T: From<String>>(&self) -> T {
+        format!("{:032x}", self.rng().random::<u128>()).into()
     }
 
     /// Up to 10% more or less than `interval`, so that processes started
@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn a_seed_repeats_its_choices() {
         let (a, b) = (Random::from_seed(7), Random::from_seed(7));
-        assert_eq!(a.id(), b.id());
+        assert_eq!(a.id::<String>(), b.id::<String>());
         assert_eq!(a.fraction(), b.fraction());
     }
 
@@ -66,6 +66,6 @@ mod tests {
 
     #[test]
     fn ids_have_a_fixed_length() {
-        assert_eq!(Random::from_seed(1).id().len(), 32);
+        assert_eq!(Random::from_seed(1).id::<String>().len(), 32);
     }
 }

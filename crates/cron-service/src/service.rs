@@ -6,11 +6,12 @@ use kv::KvError;
 use thiserror::Error;
 
 use crate::clock::Clock;
-use crate::domain::{Event, Name, Progress, Refusal, Request, Schedule, Timestamp, WindowError};
-use crate::random::Random;
-use crate::repository::{
-    CreateOutcome, FailedPage, FailedPosition, RepositoryError, ScheduleRepository,
+use crate::domain::{
+    Event, FailedPage, FailedPosition, Name, Progress, Refusal, Request, Schedule, Timestamp,
+    WindowError,
 };
+use crate::random::Random;
+use crate::repository::{CreateOutcome, RepositoryError, ScheduleRepository};
 
 /// How often a cancellation is tried again when something else changes the
 /// schedule at the same moment.
@@ -332,7 +333,7 @@ mod tests {
         fixture
             .apply(Event::Claim {
                 until,
-                claim_id: "claim".into(),
+                claim_id: "claim".to_owned().into(),
             })
             .await;
         assert_eq!(

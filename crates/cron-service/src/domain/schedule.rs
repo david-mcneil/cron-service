@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
-use super::{Name, RetryPolicy, Timestamp, Window};
+use super::{ClaimId, EventId, Name, RetryPolicy, Timestamp, Window};
 
 /// What a caller asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,7 +31,7 @@ pub struct Schedule {
     /// Identifies the create call, so that a repeat of it is recognised.
     pub client_token: Option<String>,
     /// Sent with every attempt, so that the receiver can recognise repeats.
-    pub event_id: String,
+    pub event_id: EventId,
     pub created_at: Timestamp,
     /// The moment picked within the window. It does not change on a retry.
     pub fire_at: Timestamp,
@@ -64,7 +64,7 @@ pub enum State {
         claimed_until: Timestamp,
         /// New for every claim. A worker that got no answer to its claim can
         /// tell from this whether the claim was stored.
-        claim_id: String,
+        claim_id: ClaimId,
     },
     Delivered {
         at: Timestamp,
@@ -81,7 +81,7 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A worker found the schedule due and wants to attempt delivery.
-    Claim { until: Timestamp, claim_id: String },
+    Claim { until: Timestamp, claim_id: ClaimId },
     /// The target accepted the event.
     Accept,
     /// The attempt failed and may be repeated at `retry_at`.
@@ -170,7 +170,7 @@ impl Schedule {
         start.plus(self.request.retry.max_age())
     }
 
-    fn start_attempt(&self, until: Timestamp, claim_id: String, now: Timestamp) -> Progress {
+    fn start_attempt(&self, until: Timestamp, claim_id: ClaimId, now: Timestamp) -> Progress {
         let progress = &self.progress;
         // Attempts are counted when they start. A delivery that crashes its
         // worker every time therefore still runs out of attempts.
@@ -271,14 +271,14 @@ mod tests {
     fn delivering(claimed_until: i64) -> Schedule {
         in_state(State::Delivering {
             claimed_until: seconds(claimed_until),
-            claim_id: "old".into(),
+            claim_id: "old".to_owned().into(),
         })
     }
 
     fn claim() -> Event {
         Event::Claim {
             until: seconds(NOW + 30),
-            claim_id: "new".into(),
+            claim_id: "new".to_owned().into(),
         }
     }
 
@@ -306,7 +306,7 @@ mod tests {
         };
         let claimed = State::Delivering {
             claimed_until: seconds(NOW + 30),
-            claim_id: "new".into(),
+            claim_id: "new".to_owned().into(),
         };
         let delivered = State::Delivered { at: now };
         let failed = State::Failed { at: now };

@@ -39,6 +39,7 @@ use rate_limit::RateLimits;
 /// escaped it, which can turn one byte into six, and for the other fields.
 const MAX_BODY_BYTES: usize = 6 * MAX_INPUT_BYTES + 16 * 1024;
 
+#[derive(Debug, Clone)]
 pub struct Settings {
     pub request_timeout: Duration,
     pub max_concurrent_requests: usize,
@@ -104,10 +105,7 @@ async fn admit(State(api): State<Arc<Api>>, request: Request, next: Next) -> Res
         Err(error) => error.into_response(),
     };
     let status = response.status().as_u16();
-    api.metrics
-        .requests
-        .with_label_values(&[&status.to_string()])
-        .inc();
+    api.metrics.request(status);
     tracing::info!(
         %method,
         path,

@@ -9,7 +9,7 @@
 //! SIMULATION_SEED=17 cargo test -p cron-service simulation
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::UNIX_EPOCH;
@@ -890,7 +890,7 @@ async fn check_sharing(seed: u64) {
     let leases = LeaseRepository::new(world.store.clone());
     let now = world.clock.now();
     let leases = leases.list().await.unwrap();
-    let mut shares: HashMap<_, _> = leases
+    let mut shares: BTreeMap<_, _> = leases
         .workers
         .iter()
         .filter(|(_, entry)| now < entry.presence.until)

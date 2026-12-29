@@ -13,7 +13,6 @@
 //! - `DELETE /dev/inbox` empties the inbox.
 
 use std::collections::VecDeque;
-use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::extract::{Path, Query, State};
@@ -24,16 +23,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::hash_key;
 use crate::clock::{Clock, SystemClock};
-use crate::config::{
-    ApiConfig, ApiKeyConfig, Config, DeliveryConfig, DispatcherConfig, StoreConfig,
-};
+use crate::config::{Config, ConfigError};
 use crate::delivery::{IDEMPOTENCY_KEY, SCHEDULE_ATTEMPT, SCHEDULE_NAME};
-use crate::domain::InvalidName;
 use crate::server::{Server, StartError};
 
 /// The API key that development mode accepts.
 pub const API_KEY: &str = "dev";
-const TENANT: &str = "dev";
 
 /// The inbox drops its oldest events beyond this number.
 const INBOX_SIZE: usize = 1000;
@@ -41,35 +36,22 @@ const INBOX_SIZE: usize = 1000;
 /// Starts a development server on this machine's loopback address. Port 0
 /// picks a free port, so that tests can run side by side.
 pub async fn start(port: u16) -> Result<Server, StartError> {
-    let config = config(port)
-        .map_err(|error| crate::config::ConfigError::Invalid(format!("tenant {error}")))?;
-    Server::start_with(config, inbox_routes()).await
+    Server::start_with(config(port)?, inbox_routes()).await
 }
 
-fn config(port: u16) -> Result<Config, InvalidName> {
+fn config(port: u16) -> Result<Config, ConfigError> {
     let hash = hash_key(API_KEY).map(|byte| format!("{byte:02x}")).concat();
-    Ok(Config {
-        listen: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
-        store: StoreConfig::Memory {},
-        api_keys: vec![ApiKeyConfig {
-            tenant: TENANT.try_into()?,
-            sha256: hash,
-        }],
-        api: ApiConfig {
-            // Tests may create schedules as fast as they can.
-            requests_per_second: 100_000.0,
-            burst: 100_000,
-            ..ApiConfig::default()
-        },
-        delivery: DeliveryConfig {
-            allow_any_address: true,
-            ..DeliveryConfig::default()
-        },
-        dispatcher: DispatcherConfig {
-            poll_interval_ms: 50,
-            ..DispatcherConfig::default()
-        },
-    })
+    // Tests may create schedules as fast as they can.
+    Config::parse(&format!(
+        r#"
+        listen = "127.0.0.1:{port}"
+        store = {{ kind = "memory" }}
+        api_keys = [{{ tenant = "dev", sha256 = "{hash}" }}]
+        api = {{ requests_per_second = 100000.0, burst = 100000 }}
+        delivery = {{ allow_any_address = true }}
+        dispatcher = {{ poll_interval_ms = 50 }}
+        "#
+    ))
 }
 
 #[derive(Clone, Default)]

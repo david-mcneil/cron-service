@@ -2,30 +2,44 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
-use crate::api::ApiKey;
+use crate::api::{self, ApiKey};
 use crate::delivery::TargetPolicy;
 use crate::dispatcher;
 use crate::domain::{END_MARGIN, Name};
 
-/// The settings of a server, as read from a TOML file. `config.example.toml`
-/// lists them all.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The settings of a server. A value of this type has passed all checks.
+#[derive(Debug, Clone)]
 pub struct Config {
     pub(crate) listen: SocketAddr,
+    pub(crate) store: StoreConfig,
+    pub(crate) api_keys: Vec<ApiKey>,
+    pub(crate) max_connections: usize,
+    pub(crate) api: api::Settings,
+    pub(crate) dispatcher: dispatcher::Settings,
+    pub(crate) retention: Duration,
+}
+
+/// The configuration file as it is written, before any check that involves
+/// more than one setting. `config.example.toml` lists everything in it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigFile {
+    listen: SocketAddr,
     /// Has no default. A server that kept everything in memory because this
     /// was forgotten would look healthy until its next restart.
-    pub(crate) store: StoreConfig,
-    pub(crate) api_keys: Vec<ApiKeyConfig>,
+    store: StoreConfig,
+    api_keys: Vec<ApiKeyEntry>,
     #[serde(default)]
-    pub(crate) api: ApiConfig,
+    api: ApiSection,
     #[serde(default)]
-    pub(crate) delivery: DeliveryConfig,
+    delivery: DeliverySection,
     #[serde(default)]
-    pub(crate) dispatcher: DispatcherConfig,
+    dispatcher: DispatcherSection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -40,63 +54,74 @@ pub enum StoreConfig {
         endpoint: Option<String>,
         #[serde(default)]
         create_table: bool,
-        #[serde(default = "default_call_timeout_ms")]
-        call_timeout_ms: u64,
+        #[serde(
+            rename = "call_timeout_ms",
+            default = "default_call_timeout",
+            deserialize_with = "milliseconds"
+        )]
+        call_timeout: Duration,
     },
 }
 
-fn default_call_timeout_ms() -> u64 {
-    2_000
+fn default_call_timeout() -> Duration {
+    Duration::from_secs(2)
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ApiKeyConfig {
-    pub tenant: Name,
+struct ApiKeyEntry {
+    tenant: Name,
     /// The SHA-256 hash of the key in hexadecimal, so that somebody who reads
     /// the file cannot use the key.
-    pub sha256: String,
+    sha256: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct ApiConfig {
-    pub request_timeout_ms: u64,
+struct ApiSection {
+    #[serde(rename = "request_timeout_ms", deserialize_with = "milliseconds")]
+    request_timeout: Duration,
     /// Requests beyond this many at once are turned away.
-    pub max_concurrent_requests: usize,
+    max_concurrent_requests: usize,
     /// Connections beyond this many wait to be accepted.
-    pub max_connections: usize,
+    max_connections: usize,
     /// The steady rate each tenant may use on this server.
-    pub requests_per_second: f64,
+    requests_per_second: f64,
     /// How many requests a tenant that has been idle can make at once.
-    pub burst: u32,
+    burst: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct DeliveryConfig {
-    pub timeout_ms: u64,
+struct DeliverySection {
+    #[serde(rename = "timeout_ms", deserialize_with = "milliseconds")]
+    timeout: Duration,
     /// Allows plain HTTP and private addresses. For development only.
-    pub allow_any_address: bool,
-    pub retention_days: u32,
+    allow_any_address: bool,
+    #[serde(rename = "retention_days", deserialize_with = "days")]
+    retention: Duration,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct DispatcherConfig {
-    pub poll_interval_ms: u64,
-    pub poll_limit: usize,
-    pub max_in_flight: usize,
-    pub max_in_flight_per_tenant: usize,
-    pub claim_ms: u64,
-    pub lease_ms: u64,
-    pub drain_timeout_ms: u64,
+struct DispatcherSection {
+    #[serde(rename = "poll_interval_ms", deserialize_with = "milliseconds")]
+    poll_interval: Duration,
+    poll_limit: usize,
+    max_in_flight: usize,
+    max_in_flight_per_tenant: usize,
+    #[serde(rename = "claim_ms", deserialize_with = "milliseconds")]
+    claim: Duration,
+    #[serde(rename = "lease_ms", deserialize_with = "milliseconds")]
+    lease: Duration,
+    #[serde(rename = "drain_timeout_ms", deserialize_with = "milliseconds")]
+    drain_timeout: Duration,
 }
 
-impl Default for ApiConfig {
+impl Default for ApiSection {
     fn default() -> Self {
         Self {
-            request_timeout_ms: 5_000,
+            request_timeout: Duration::from_secs(5),
             max_concurrent_requests: 500,
             max_connections: 2_000,
             requests_per_second: 50.0,
@@ -105,28 +130,36 @@ impl Default for ApiConfig {
     }
 }
 
-impl Default for DeliveryConfig {
+impl Default for DeliverySection {
     fn default() -> Self {
         Self {
-            timeout_ms: 10_000,
+            timeout: Duration::from_secs(10),
             allow_any_address: false,
-            retention_days: 7,
+            retention: 7 * DAY,
         }
     }
 }
 
-impl Default for DispatcherConfig {
+impl Default for DispatcherSection {
     fn default() -> Self {
         Self {
-            poll_interval_ms: 1_000,
+            poll_interval: Duration::from_secs(1),
             poll_limit: 500,
             max_in_flight: 200,
             max_in_flight_per_tenant: 50,
-            claim_ms: 30_000,
-            lease_ms: 15_000,
-            drain_timeout_ms: 15_000,
+            claim: Duration::from_secs(30),
+            lease: Duration::from_secs(15),
+            drain_timeout: Duration::from_secs(15),
         }
     }
+}
+
+fn milliseconds<'de, D: Deserializer<'de>>(value: D) -> Result<Duration, D::Error> {
+    u64::deserialize(value).map(Duration::from_millis)
+}
+
+fn days<'de, D: Deserializer<'de>>(value: D) -> Result<Duration, D::Error> {
+    u32::deserialize(value).map(|days| days * DAY)
 }
 
 #[derive(Debug, Error)]
@@ -138,38 +171,86 @@ pub enum ConfigError {
 }
 
 impl Config {
+    /// Reads the text of a configuration file. A mistake in it stops the
+    /// server at startup and not during an incident.
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
-        let config: Self = toml::from_str(text)?;
-        config.validate()?;
-        Ok(config)
+        toml::from_str::<ConfigFile>(text)?.try_into()
     }
+}
 
-    /// Checks the rules between settings that the dispatcher relies on, so
-    /// that a mistake stops the server at startup and not during an incident.
-    pub fn validate(&self) -> Result<(), ConfigError> {
+impl TryFrom<ConfigFile> for Config {
+    type Error = ConfigError;
+
+    fn try_from(file: ConfigFile) -> Result<Self, ConfigError> {
+        file.check_limits()?;
+        file.check_timing()?;
+        let api_keys = parse_api_keys(&file.api_keys)?;
+        let ConfigFile {
+            listen,
+            store,
+            api_keys: _,
+            api,
+            delivery,
+            dispatcher,
+        } = file;
+        Ok(Self {
+            listen,
+            store,
+            api_keys,
+            max_connections: api.max_connections,
+            api: api::Settings {
+                request_timeout: api.request_timeout,
+                max_concurrent_requests: api.max_concurrent_requests,
+                requests_per_second: api.requests_per_second,
+                burst: api.burst,
+                target_policy: if delivery.allow_any_address {
+                    TargetPolicy::Any
+                } else {
+                    TargetPolicy::Public
+                },
+            },
+            dispatcher: dispatcher::Settings {
+                poll_interval: dispatcher.poll_interval,
+                poll_limit: dispatcher.poll_limit,
+                max_in_flight: dispatcher.max_in_flight,
+                max_in_flight_per_tenant: dispatcher.max_in_flight_per_tenant,
+                delivery_timeout: delivery.timeout,
+                claim_length: dispatcher.claim,
+                lease_length: dispatcher.lease,
+                drain_timeout: dispatcher.drain_timeout,
+            },
+            retention: delivery.retention,
+        })
+    }
+}
+
+impl ConfigFile {
+    fn check_limits(&self) -> Result<(), ConfigError> {
         let (api, delivery, dispatcher) = (&self.api, &self.delivery, &self.dispatcher);
+        let rate = api.requests_per_second;
         let positive = [
-            ("api.request_timeout_ms", api.request_timeout_ms > 0),
+            ("api.request_timeout_ms", !api.request_timeout.is_zero()),
             (
                 "api.max_concurrent_requests",
                 api.max_concurrent_requests > 0,
             ),
             ("api.max_connections", api.max_connections > 0),
-            (
-                "api.requests_per_second",
-                api.requests_per_second > 0.0 && api.requests_per_second.is_finite(),
-            ),
+            ("api.requests_per_second", rate > 0.0 && rate.is_finite()),
             ("api.burst", api.burst > 0),
-            ("delivery.timeout_ms", delivery.timeout_ms > 0),
-            ("delivery.retention_days", delivery.retention_days > 0),
+            ("delivery.timeout_ms", !delivery.timeout.is_zero()),
+            ("delivery.retention_days", !delivery.retention.is_zero()),
             (
                 "dispatcher.poll_interval_ms",
-                dispatcher.poll_interval_ms > 0,
+                !dispatcher.poll_interval.is_zero(),
             ),
             ("dispatcher.max_in_flight", dispatcher.max_in_flight > 0),
             (
                 "dispatcher.max_in_flight_per_tenant",
                 dispatcher.max_in_flight_per_tenant > 0,
+            ),
+            (
+                "store.call_timeout_ms",
+                self.call_timeout() != Some(Duration::ZERO),
             ),
         ];
         for (name, is_valid) in positive {
@@ -178,7 +259,6 @@ impl Config {
         require((1..=1000).contains(&dispatcher.poll_limit), || {
             "dispatcher.poll_limit must be between 1 and 1000".to_owned()
         })?;
-
         // Otherwise one tenant with a slow target could take every slot, and
         // hold up all the others.
         let leaves_room = dispatcher.max_in_flight_per_tenant < dispatcher.max_in_flight;
@@ -186,107 +266,75 @@ impl Config {
             "dispatcher.max_in_flight_per_tenant must be less than \
              dispatcher.max_in_flight, so that one tenant cannot use all of it"
                 .to_owned()
-        })?;
+        })
+    }
 
-        let call_timeout = match &self.store {
-            StoreConfig::Memory {} => 0,
-            StoreConfig::DynamoDb {
-                call_timeout_ms, ..
-            } => {
-                require(*call_timeout_ms > 0, || {
-                    "store.call_timeout_ms must be greater than 0".to_owned()
-                })?;
-                *call_timeout_ms
-            }
-        };
+    /// Checks the rules between times that the dispatcher relies on.
+    fn check_timing(&self) -> Result<(), ConfigError> {
+        let dispatcher = &self.dispatcher;
+        let call_timeout = self.call_timeout().unwrap_or_default();
         // One write claims the schedule and another records the outcome. If the
         // claim gets no answer, up to two reads find out whether it worked.
-        let needed = delivery
-            .timeout_ms
-            .saturating_add(call_timeout.saturating_mul(4));
-        require(dispatcher.claim_ms > needed, || {
+        let calls = call_timeout.saturating_mul(4);
+        let needed = self.delivery.timeout.saturating_add(calls);
+        require(dispatcher.claim > needed, || {
             format!(
-                "dispatcher.claim_ms must be greater than {needed}, which is \
+                "dispatcher.claim_ms must be greater than {}, which is \
                  delivery.timeout_ms plus four store calls; otherwise a second \
-                 worker could deliver an event while the first still is"
+                 worker could deliver an event while the first still is",
+                needed.as_millis()
             )
         })?;
         // Leases are renewed every third of their length, after a poll.
-        let slowest_renewal = dispatcher.poll_interval_ms.saturating_add(call_timeout);
-        require(dispatcher.lease_ms / 3 >= slowest_renewal, || {
+        let slowest_renewal = dispatcher.poll_interval.saturating_add(call_timeout);
+        require(dispatcher.lease / 3 >= slowest_renewal, || {
             "dispatcher.lease_ms must be at least three times \
              dispatcher.poll_interval_ms plus store.call_timeout_ms"
                 .to_owned()
         })?;
-
         // After a crash, another worker notices at its next renewal that the
         // leases have run out, and then polls. The 10% are for random timing.
-        let takeover =
-            (dispatcher.lease_ms as f64 * 4.0 / 3.0 + dispatcher.poll_interval_ms as f64) * 1.1;
-        require(takeover <= END_MARGIN.as_millis() as f64, || {
+        let takeover = dispatcher
+            .lease
+            .saturating_add(dispatcher.lease / 3)
+            .saturating_add(dispatcher.poll_interval);
+        require(takeover <= END_MARGIN.div_f64(1.1), || {
             format!(
                 "dispatcher.lease_ms and dispatcher.poll_interval_ms are too long: another \
                  worker has to take over within the {} seconds that are kept free at the \
                  end of a time window",
                 END_MARGIN.as_secs()
             )
+        })
+    }
+
+    /// `None` for a store that is never waited for.
+    fn call_timeout(&self) -> Option<Duration> {
+        match self.store {
+            StoreConfig::Memory {} => None,
+            StoreConfig::DynamoDb { call_timeout, .. } => Some(call_timeout),
+        }
+    }
+}
+
+fn parse_api_keys(entries: &[ApiKeyEntry]) -> Result<Vec<ApiKey>, ConfigError> {
+    require(!entries.is_empty(), || {
+        "at least one entry in api_keys is needed".to_owned()
+    })?;
+    let mut seen = HashSet::new();
+    let parse = |entry: &ApiKeyEntry| {
+        let tenant = entry.tenant.clone();
+        let hash = parse_sha256(&entry.sha256).ok_or_else(|| {
+            ConfigError::Invalid(format!(
+                "the sha256 of tenant {tenant} must be 64 hexadecimal digits"
+            ))
         })?;
-
-        require(!self.api_keys.is_empty(), || {
-            "at least one entry in api_keys is needed".to_owned()
+        require(seen.insert(hash), || {
+            format!("the API key of tenant {tenant} is used twice")
         })?;
-        let mut seen = HashSet::new();
-        for key in self.parsed_api_keys()? {
-            require(seen.insert(key.hash), || {
-                format!("the API key of tenant {} is used twice", key.tenant)
-            })?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn parsed_api_keys(&self) -> Result<Vec<ApiKey>, ConfigError> {
-        self.api_keys
-            .iter()
-            .map(|key| {
-                let hash = parse_sha256(&key.sha256).ok_or_else(|| {
-                    ConfigError::Invalid(format!(
-                        "the sha256 of tenant {} must be 64 hexadecimal digits",
-                        key.tenant
-                    ))
-                })?;
-                Ok(ApiKey {
-                    tenant: key.tenant.clone(),
-                    hash,
-                })
-            })
-            .collect()
-    }
-
-    pub(crate) fn target_policy(&self) -> TargetPolicy {
-        if self.delivery.allow_any_address {
-            TargetPolicy::Any
-        } else {
-            TargetPolicy::Public
-        }
-    }
-
-    pub(crate) fn retention(&self) -> Duration {
-        Duration::from_secs(u64::from(self.delivery.retention_days) * 24 * 60 * 60)
-    }
-
-    pub(crate) fn dispatcher_settings(&self) -> dispatcher::Settings {
-        let dispatcher = &self.dispatcher;
-        dispatcher::Settings {
-            poll_interval: Duration::from_millis(dispatcher.poll_interval_ms),
-            poll_limit: dispatcher.poll_limit,
-            max_in_flight: dispatcher.max_in_flight,
-            max_in_flight_per_tenant: dispatcher.max_in_flight_per_tenant,
-            delivery_timeout: Duration::from_millis(self.delivery.timeout_ms),
-            claim_length: Duration::from_millis(dispatcher.claim_ms),
-            lease_length: Duration::from_millis(dispatcher.lease_ms),
-            drain_timeout: Duration::from_millis(dispatcher.drain_timeout_ms),
-        }
-    }
+        Ok(ApiKey { tenant, hash })
+    };
+    entries.iter().map(parse).collect()
 }
 
 fn require(condition: bool, message: impl FnOnce() -> String) -> Result<(), ConfigError> {
@@ -319,8 +367,8 @@ mod tests {
         EXAMPLE.replace("REPLACE-WITH-A-HASH", &"ab".repeat(32))
     }
 
-    fn example() -> Config {
-        Config::parse(&example_text()).unwrap()
+    fn example() -> ConfigFile {
+        toml::from_str(&example_text()).unwrap()
     }
 
     /// Whoever copies the file must not end up with a key that is public.
@@ -336,23 +384,24 @@ mod tests {
         assert!(message.contains("max_in_flight_per_tenant"), "{message}");
     }
 
-    fn error_after(change: impl FnOnce(&mut Config)) -> String {
-        let mut config = example();
-        change(&mut config);
-        config.validate().unwrap_err().to_string()
+    fn error_after(change: impl FnOnce(&mut ConfigFile)) -> String {
+        let mut file = example();
+        change(&mut file);
+        Config::try_from(file).unwrap_err().to_string()
     }
 
     /// The example shows every default, so its values have to match.
     #[test]
     fn the_example_file_is_valid_and_shows_the_defaults() {
+        assert!(Config::parse(&example_text()).is_ok());
         let example = example();
         assert!(matches!(example.store, StoreConfig::DynamoDb { .. }));
         let debug = |value: &dyn std::fmt::Debug| format!("{value:?}");
-        assert_eq!(debug(&example.api), debug(&ApiConfig::default()));
-        assert_eq!(debug(&example.delivery), debug(&DeliveryConfig::default()));
+        assert_eq!(debug(&example.api), debug(&ApiSection::default()));
+        assert_eq!(debug(&example.delivery), debug(&DeliverySection::default()));
         assert_eq!(
             debug(&example.dispatcher),
-            debug(&DispatcherConfig::default())
+            debug(&DispatcherSection::default())
         );
     }
 
@@ -378,19 +427,19 @@ mod tests {
 
     #[test]
     fn a_claim_has_to_outlast_a_delivery() {
-        let message = error_after(|config| config.dispatcher.claim_ms = 14_000);
+        let message = error_after(|config| config.dispatcher.claim = Duration::from_secs(14));
         assert!(message.contains("claim_ms"), "{message}");
     }
 
     #[test]
     fn a_lease_has_to_outlast_a_few_polls() {
-        let message = error_after(|config| config.dispatcher.lease_ms = 8_000);
+        let message = error_after(|config| config.dispatcher.lease = Duration::from_secs(8));
         assert!(message.contains("lease_ms"), "{message}");
     }
 
     #[test]
     fn a_takeover_has_to_fit_in_the_margin_of_a_window() {
-        let message = error_after(|config| config.dispatcher.lease_ms = 25_000);
+        let message = error_after(|config| config.dispatcher.lease = Duration::from_secs(25));
         assert!(message.contains("take over"), "{message}");
     }
 
@@ -400,6 +449,20 @@ mod tests {
         assert!(message.contains("max_in_flight"), "{message}");
         let message = error_after(|config| config.api.requests_per_second = f64::NAN);
         assert!(message.contains("requests_per_second"), "{message}");
+    }
+
+    /// The largest numbers that the file can hold must not cause a panic.
+    #[test]
+    fn enormous_times_are_checked_too() {
+        let longest = Duration::from_millis(u64::MAX);
+        for change in [
+            |file: &mut ConfigFile, time| file.delivery.timeout = time,
+            |file: &mut ConfigFile, time| file.dispatcher.poll_interval = time,
+            |file: &mut ConfigFile, time| file.dispatcher.lease = time,
+        ] {
+            let message = error_after(|file| change(file, longest));
+            assert!(message.contains("dispatcher."), "{message}");
+        }
     }
 
     #[test]

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use kv::{Attributes, Condition, Key, KvError, KvStore, PartitionQuery, StoredItem, Version};
 
-use super::attribute;
-use crate::domain::Timestamp;
+use super::{attribute, attributes};
+use crate::domain::{Timestamp, WorkerId};
 
 /// Everything that workers tell each other is in one partition, so that a
 /// single query reads it all.
@@ -15,7 +15,7 @@ const WORKER_PREFIX: &str = "worker#";
 /// A worker's claim on polling one shard, which ends by itself at `until`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lease {
-    pub owner: String,
+    pub owner: WorkerId,
     pub until: Timestamp,
 }
 
@@ -45,7 +45,7 @@ pub struct Leases {
     /// By shard. Shards that nobody has a lease on may be missing.
     pub shards: BTreeMap<u32, StoredLease>,
     /// By worker ID. Workers that have crashed may still be here.
-    pub workers: BTreeMap<String, StoredPresence>,
+    pub workers: BTreeMap<WorkerId, StoredPresence>,
 }
 
 pub struct LeaseRepository {
@@ -86,15 +86,9 @@ impl LeaseRepository {
         lease: &Lease,
         current: Option<&Version>,
     ) -> Result<Version, KvError> {
-        let attributes = Attributes::from([
-            (
-                attribute::LEASE_OWNER.to_owned(),
-                lease.owner.as_str().into(),
-            ),
-            (
-                attribute::LEASE_UNTIL.to_owned(),
-                lease.until.as_millis().into(),
-            ),
+        let attributes = attributes([
+            (attribute::LEASE_OWNER, lease.owner.as_str().into()),
+            (attribute::LEASE_UNTIL, lease.until.as_millis().into()),
         ]);
         self.put(&shard_key(shard), attributes, current).await
     }
@@ -102,19 +96,13 @@ impl LeaseRepository {
     /// Adds a worker to the list of running workers, or renews its entry.
     pub async fn put_worker(
         &self,
-        id: &str,
+        id: &WorkerId,
         presence: &Presence,
         current: Option<&Version>,
     ) -> Result<Version, KvError> {
-        let attributes = Attributes::from([
-            (
-                attribute::RUNNING_SINCE.to_owned(),
-                presence.since.as_millis().into(),
-            ),
-            (
-                attribute::LEASE_UNTIL.to_owned(),
-                presence.until.as_millis().into(),
-            ),
+        let attributes = attributes([
+            (attribute::RUNNING_SINCE, presence.since.as_millis().into()),
+            (attribute::LEASE_UNTIL, presence.until.as_millis().into()),
         ]);
         self.put(&worker_key(id), attributes, current).await
     }
@@ -138,7 +126,7 @@ impl LeaseRepository {
     }
 
     /// Removes the entry of a worker that has stopped or crashed.
-    pub async fn delete_worker(&self, id: &str, version: &Version) -> Result<(), KvError> {
+    pub async fn delete_worker(&self, id: &WorkerId, version: &Version) -> Result<(), KvError> {
         self.store.delete(&worker_key(id), version).await
     }
 }
@@ -156,7 +144,7 @@ impl Leases {
                 until: long_ago,
             });
             self.workers
-                .insert(id.to_owned(), StoredPresence { presence, version });
+                .insert(id.to_owned().into(), StoredPresence { presence, version });
         } else if let Some(shard) = sort
             .strip_prefix(SHARD_PREFIX)
             .and_then(|shard| shard.parse().ok())
@@ -166,7 +154,7 @@ impl Leases {
             let lease = decode_lease(&item.attributes).unwrap_or_else(|| {
                 tracing::warn!(shard, "a shard lease cannot be read; it counts as free");
                 Lease {
-                    owner: String::new(),
+                    owner: String::new().into(),
                     until: Timestamp::from_millis(0),
                 }
             });
@@ -179,7 +167,7 @@ fn shard_key(shard: u32) -> Key {
     Key::new(PARTITION, format!("{SHARD_PREFIX}{shard:02}"))
 }
 
-fn worker_key(id: &str) -> Key {
+fn worker_key(id: &WorkerId) -> Key {
     Key::new(PARTITION, format!("{WORKER_PREFIX}{id}"))
 }
 
@@ -196,7 +184,7 @@ fn decode_lease(attributes: &Attributes) -> Option<Lease> {
     let owner = attributes.get(attribute::LEASE_OWNER)?.as_str()?;
     let until = attributes.get(attribute::LEASE_UNTIL)?.as_integer()?;
     Some(Lease {
-        owner: owner.to_owned(),
+        owner: owner.to_owned().into(),
         until: Timestamp::from_millis(until),
     })
 }
@@ -209,9 +197,13 @@ mod tests {
     use crate::repository::table_schema;
     use crate::test_support::seconds;
 
+    fn worker(id: &str) -> WorkerId {
+        id.to_owned().into()
+    }
+
     fn lease(owner: &str) -> Lease {
         Lease {
-            owner: owner.to_owned(),
+            owner: worker(owner),
             until: seconds(10),
         }
     }
@@ -261,19 +253,22 @@ mod tests {
     async fn a_worker_can_be_added_renewed_and_removed() {
         let (_, repository) = new_repository();
         let first = repository
-            .put_worker("a", &presence(10), None)
+            .put_worker(&worker("a"), &presence(10), None)
             .await
             .unwrap();
         let second = repository
-            .put_worker("a", &presence(20), Some(&first))
+            .put_worker(&worker("a"), &presence(20), Some(&first))
             .await
             .unwrap();
         let listed = repository.list().await.unwrap();
         assert!(listed.shards.is_empty());
-        assert_eq!(listed.workers["a"].presence, presence(20));
-        assert_eq!(listed.workers["a"].version, second);
+        assert_eq!(listed.workers[&worker("a")].presence, presence(20));
+        assert_eq!(listed.workers[&worker("a")].version, second);
 
-        repository.delete_worker("a", &second).await.unwrap();
+        repository
+            .delete_worker(&worker("a"), &second)
+            .await
+            .unwrap();
         assert_eq!(repository.list().await.unwrap(), Leases::default());
     }
 
@@ -281,7 +276,7 @@ mod tests {
     async fn lists_more_workers_than_fit_on_a_page() {
         let (_, repository) = new_repository();
         for id in 0..1001 {
-            let id = format!("w{id}");
+            let id = worker(&format!("w{id}"));
             repository
                 .put_worker(&id, &presence(10), None)
                 .await
@@ -294,11 +289,15 @@ mod tests {
     async fn a_damaged_worker_entry_counts_as_run_out() {
         let (store, repository) = new_repository();
         store
-            .put(&worker_key("a"), Attributes::new(), Condition::Absent)
+            .put(
+                &worker_key(&worker("a")),
+                Attributes::new(),
+                Condition::Absent,
+            )
             .await
             .unwrap();
         let listed = repository.list().await.unwrap();
-        assert_eq!(listed.workers["a"].presence.until, seconds(0));
+        assert_eq!(listed.workers[&worker("a")].presence.until, seconds(0));
     }
 
     #[tokio::test]

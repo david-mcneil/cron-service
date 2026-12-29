@@ -72,7 +72,7 @@ impl Deliver for HttpTarget {
             .client
             .post(target.url.clone())
             .header(CONTENT_TYPE, content_type(&target.input))
-            .header(IDEMPOTENCY_KEY, &schedule.event_id)
+            .header(IDEMPOTENCY_KEY, schedule.event_id.as_str())
             .header(SCHEDULE_NAME, schedule.name.as_str())
             .header(SCHEDULE_ATTEMPT, schedule.progress.attempts)
             .body(target.input.clone())

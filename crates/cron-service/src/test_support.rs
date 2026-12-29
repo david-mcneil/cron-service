@@ -34,7 +34,7 @@ pub fn test_schedule(schedule_name: &str) -> Schedule {
         name: name(schedule_name),
         request: test_request(seconds(1000)),
         client_token: Some("token".to_owned()),
-        event_id: format!("event-{schedule_name}"),
+        event_id: format!("event-{schedule_name}").into(),
         created_at: seconds(0),
         fire_at: seconds(1000),
         progress: Progress::waiting_until(seconds(1000)),

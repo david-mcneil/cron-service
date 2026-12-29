@@ -27,6 +27,7 @@
 //! One that has failed also has a `failedOrder` attribute, which puts it in the
 //! sparse `failed` index of its tenant.
 
+mod encoding;
 mod leases;
 mod schedules;
 
@@ -34,13 +35,13 @@ use std::collections::BTreeMap;
 
 use kv::{
     Attributes, Changes, Condition, IndexQuery, IndexSchema, Key, KvError, KvStore, PartitionQuery,
-    TableSchema, ValueType, Version,
+    TableSchema, Value, ValueType, Version,
 };
 
+pub use encoding::pick_shard;
 pub use leases::{Lease, LeaseRepository, Leases, Presence};
 pub use schedules::{
-    CreateOutcome, DueSchedule, FailedPage, FailedPosition, RepositoryError, ScheduleRepository,
-    StoredSchedule, pick_shard,
+    CreateOutcome, DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule,
 };
 
 /// How many parts the due index is split into. Workers divide the shards
@@ -77,6 +78,10 @@ mod attribute {
     pub const LEASE_OWNER: &str = "leaseOwner";
     pub const LEASE_UNTIL: &str = "leaseUntil";
     pub const RUNNING_SINCE: &str = "runningSince";
+}
+
+fn attributes<const N: usize>(pairs: [(&str, Value); N]) -> Attributes {
+    pairs.map(|(name, value)| (name.to_owned(), value)).into()
 }
 
 /// The table that this service needs.

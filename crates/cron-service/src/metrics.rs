@@ -18,16 +18,48 @@ pub struct Metrics {
     /// grows for as long as an event waits, whatever it waits for.
     oldest_due: Gauge,
     /// Attempts by outcome.
-    pub attempts: IntCounterVec,
+    attempts: IntCounterVec,
     pub in_flight: IntGauge,
     /// Added up over all workers, this is at least the number of shards while
     /// the service is healthy. Less means that nobody polls some of them.
     pub shards_held: IntGauge,
     /// Polls of a shard, by result. The rate of one worker changes whenever
     /// shards move, and all rates rise while there is a backlog.
-    pub polls: IntCounterVec,
+    polls: IntCounterVec,
     /// API requests by status code.
-    pub requests: IntCounterVec,
+    requests: IntCounterVec,
+}
+
+/// What became of an attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptOutcome {
+    Delivered,
+    /// It failed, and there will be another.
+    Retried,
+    Failed,
+    /// There was no time left for an attempt, so the event was given up.
+    Expired,
+    /// Writing the claim took so long that the attempt could have outlasted it.
+    /// The event is still due.
+    Skipped,
+}
+
+impl AttemptOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+            Self::Retried => "retried",
+            Self::Failed => "failed",
+            Self::Expired => "expired",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PollResult {
+    Ok,
+    Error,
 }
 
 impl Metrics {
@@ -79,12 +111,22 @@ impl Metrics {
         })
     }
 
-    pub fn attempt(&self, outcome: &str) {
-        self.attempts.with_label_values(&[outcome]).inc();
+    pub fn attempt(&self, outcome: AttemptOutcome) {
+        self.attempts.with_label_values(&[outcome.as_str()]).inc();
     }
 
-    pub fn poll(&self, result: &str) {
-        self.polls.with_label_values(&[result]).inc();
+    pub fn poll(&self, result: PollResult) {
+        let label = match result {
+            PollResult::Ok => "ok",
+            PollResult::Error => "error",
+        };
+        self.polls.with_label_values(&[label]).inc();
+    }
+
+    pub fn request(&self, status: u16) {
+        self.requests
+            .with_label_values(&[&status.to_string()])
+            .inc();
     }
 
     pub fn start_delay(&self, delay: Duration) {
@@ -110,7 +152,7 @@ mod tests {
     #[test]
     fn renders_what_was_recorded() {
         let metrics = Metrics::new().unwrap();
-        metrics.attempt("delivered");
+        metrics.attempt(AttemptOutcome::Delivered);
         metrics.start_delay(Duration::from_secs(1));
         let text = metrics.render().unwrap();
         assert!(text.contains(r#"cron_attempts_total{outcome="delivered"} 1"#));

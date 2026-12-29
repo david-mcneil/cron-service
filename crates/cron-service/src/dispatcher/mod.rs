@@ -40,7 +40,7 @@ use tokio_util::sync::CancellationToken;
 use crate::clock::Clock;
 use crate::delivery::Deliver;
 use crate::domain::Timestamp;
-use crate::metrics::Metrics;
+use crate::metrics::{Metrics, PollResult};
 use crate::random::Random;
 use crate::repository::{LeaseRepository, ScheduleRepository};
 
@@ -193,7 +193,7 @@ impl Dispatcher {
             let position = self.positions.entry(shard).or_default();
             match result {
                 Ok(page) => {
-                    self.metrics.poll("ok");
+                    self.metrics.poll(PollResult::Ok);
                     if position.next.is_none() {
                         position.front = page.schedules.first().map(|due| due.due_at);
                     }
@@ -202,7 +202,7 @@ impl Dispatcher {
                 }
                 Err(error) => {
                     failed = true;
-                    self.metrics.poll("error");
+                    self.metrics.poll(PollResult::Error);
                     tracing::warn!(shard, %error, "could not poll a shard");
                 }
             }

@@ -286,3 +286,18 @@ async fn a_server_can_be_stopped_with_deliveries_pending() {
     let url = format!("{}/health", server.url);
     assert!(server.client.get(url).send().await.is_err());
 }
+
+#[tokio::test]
+async fn a_dropped_server_stops() {
+    let TestServer {
+        server,
+        url,
+        client,
+    } = TestServer::start().await;
+    drop(server);
+    let started = Instant::now();
+    while client.get(format!("{url}/health")).send().await.is_ok() {
+        assert!(started.elapsed() < Duration::from_secs(5), "still running");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
