@@ -19,6 +19,11 @@ pub const SCHEDULE_ATTEMPT: HeaderName = HeaderName::from_static("x-schedule-att
 const MAX_IGNORED_BODY: usize = 64 * 1024;
 const MAX_IGNORED_BODY_TIME: Duration = Duration::from_secs(1);
 
+/// How long looking up and connecting to a target may take, including TLS. A
+/// server whose network drops packets then keeps its slots for this long and
+/// not for the whole delivery timeout, and the event can go to another server.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Idle connections kept per target host.
 const MAX_IDLE_CONNECTIONS: usize = 4;
 
@@ -37,6 +42,7 @@ impl HttpTarget {
         let client = Client::builder()
             .user_agent(concat!("cron-service/", env!("CARGO_PKG_VERSION")))
             .timeout(timeout)
+            .connect_timeout(CONNECT_TIMEOUT)
             // The dispatcher retries. A second layer would multiply attempts.
             .retry(retry::never())
             // A redirect could lead to an address that the policy refuses.
@@ -103,10 +109,11 @@ fn content_type(input: &str) -> &'static str {
 
 fn describe(error: &reqwest::Error) -> DeliveryError {
     tracing::debug!(error = ?error, "delivery failed");
-    let message = if error.is_timeout() {
-        "the target did not answer in time"
-    } else if error.is_connect() {
+    // A connection that took too long is both of the first two.
+    let message = if error.is_connect() {
         "could not connect to the target"
+    } else if error.is_timeout() {
+        "the target did not answer in time"
     } else {
         "the connection to the target failed"
     };
@@ -263,6 +270,23 @@ mod tests {
         let unreachable = local_target().deliver(&schedule_to(&url)).await;
         let message = "could not connect to the target".to_owned();
         assert_eq!(unreachable, Err(DeliveryError::Temporary(message)));
+    }
+
+    /// The listener accepts the connection and never takes part in the TLS
+    /// handshake, so the connection is never complete.
+    #[tokio::test]
+    async fn a_connection_that_hangs_is_given_up_early() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let started = std::time::Instant::now();
+        let result = local_target().deliver(&schedule_to(&url)).await;
+        let message = "could not connect to the target".to_owned();
+        assert_eq!(result, Err(DeliveryError::Temporary(message)));
+        let took = started.elapsed();
+        assert!(
+            took >= CONNECT_TIMEOUT && took < CONNECT_TIMEOUT * 2,
+            "{took:?}"
+        );
     }
 
     #[tokio::test]

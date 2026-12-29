@@ -20,10 +20,11 @@ pub struct Metrics {
     /// Attempts by outcome.
     pub attempts: IntCounterVec,
     pub in_flight: IntGauge,
+    /// Added up over all workers, this is at least the number of shards while
+    /// the service is healthy. Less means that nobody polls some of them.
     pub shards_held: IntGauge,
-    /// Polls of a shard, by result. Added up over all workers, the rate does
-    /// not drop below one per shard and poll interval while the service is
-    /// healthy. The rate of one worker changes whenever shards move.
+    /// Polls of a shard, by result. The rate of one worker changes whenever
+    /// shards move, and all rates rise while there is a backlog.
     pub polls: IntCounterVec,
     /// API requests by status code.
     pub requests: IntCounterVec,
