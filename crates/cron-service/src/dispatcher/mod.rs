@@ -13,52 +13,44 @@
 //!
 //! A server keeps what it found in memory and starts the next schedule whenever
 //! it has room. Tenants take turns, and each tenant and each of its targets has
-//! a limit, see [`Backlog`]. Polls
-//! read on through the index, past schedules that have to wait, so what waits
-//! hides nothing and never has to be written to.
+//! a limit, see [`Backlog`]. Polls read on through the index, past schedules
+//! that have to wait, so what waits hides nothing and never has to be written
+//! to.
 //!
 //! Polls also find what is due soon. The server then starts it at the right
-//! moment, and not when the next poll happens to come.
+//! moment, and not when the next poll happens to come. Starting it waits for
+//! no poll and no lease, so it is on time even if the store is slow just then.
 //!
 //! An event can be delivered more than once, for example if a server stops
 //! after the target answered and before the outcome was stored.
 
 mod backlog;
+mod polls;
 mod shards;
 #[cfg(test)]
 mod simulation;
 mod slots;
 mod worker;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::join_all;
-use kv::Cursor;
-use tokio::sync::Semaphore;
+use futures_util::future::join;
+use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::clock::Clock;
 use crate::delivery::Deliver;
-use crate::domain::Timestamp;
-use crate::metrics::{Metrics, PollResult};
+use crate::metrics::Metrics;
 use crate::random::Random;
 use crate::repository::{LeaseRepository, ScheduleRepository};
 
 use backlog::Backlog;
-use shards::ShardLeases;
+use polls::Polls;
+use shards::{HeldShards, ShardLeases};
 use worker::Worker;
-
-/// How much sooner than usual the next poll comes while there is more to find
-/// than the last one returned.
-const CATCH_UP_FACTOR: u32 = 10;
-
-/// How far ahead polls look, in poll intervals. One interval is not enough,
-/// because polls vary in timing and take a while, and an index can lag.
-const LOOK_AHEAD: u32 = 2;
 
 /// Every limit is fixed by configuration. None of them adapts to what the
 /// dispatcher observes, so its worst-case load on the store is known.
@@ -94,27 +86,14 @@ pub struct Dependencies {
     pub metrics: Metrics,
 }
 
-/// How far the polls of one shard have got. They go through it page by page,
-/// and start again at the front once they have reached the end of what they
-/// look for.
-#[derive(Default)]
-struct Position {
-    /// Where the next poll starts, or `None` for the front.
-    next: Option<Cursor>,
-    /// When the schedule at the front was due, as of the last poll there.
-    front: Option<Timestamp>,
-}
-
 pub struct Dispatcher {
     settings: Settings,
-    schedules: Arc<ScheduleRepository>,
-    shards: ShardLeases,
+    leases: ShardLeases,
+    polls: Polls,
     worker: Arc<Worker>,
     backlog: Backlog,
-    positions: BTreeMap<u32, Position>,
     delivery_slots: Arc<Semaphore>,
     clock: Arc<dyn Clock>,
-    random: Arc<Random>,
     metrics: Metrics,
 }
 
@@ -128,7 +107,6 @@ impl Dispatcher {
             random,
             metrics,
         } = dependencies;
-        let shards = ShardLeases::new(leases, settings.lease_length, clock.clone(), random.clone());
         let worker = Arc::new(Worker {
             schedules: schedules.clone(),
             target,
@@ -140,147 +118,99 @@ impl Dispatcher {
             failure_pause: settings.poll_interval,
         });
         Self {
+            leases: ShardLeases::new(leases, settings.lease_length, clock.clone(), random.clone()),
+            polls: Polls::new(
+                schedules,
+                settings.poll_interval,
+                settings.poll_limit,
+                clock.clone(),
+                random,
+                metrics.clone(),
+            ),
+            worker,
             backlog: Backlog::new(
                 settings.max_in_flight_per_tenant,
                 settings.max_in_flight_per_target,
             ),
-            positions: BTreeMap::new(),
             delivery_slots: Arc::new(Semaphore::new(settings.max_in_flight)),
             settings,
-            schedules,
-            shards,
-            worker,
             clock,
-            random,
             metrics,
         }
     }
 
     /// Runs until `stop` is cancelled. Dropping the returned future stops the
     /// server and its deliveries on the spot, which loses nothing.
-    pub async fn run(mut self, stop: CancellationToken) {
-        // Dropping the set aborts its tasks.
-        let mut tasks = JoinSet::new();
-        while !stop.is_cancelled() {
-            self.shards.refresh_if_due().await;
-            self.metrics
-                .shards_held
-                .set(self.shards.held().len() as i64);
-            if stop.is_cancelled() {
-                break;
-            }
-            let poll_failed = self.poll().await;
-            self.work_until_next_poll(poll_failed, &mut tasks, &stop)
-                .await;
-        }
+    pub async fn run(self, stop: CancellationToken) {
+        let Self {
+            settings,
+            leases,
+            mut polls,
+            worker,
+            mut backlog,
+            delivery_slots,
+            clock,
+            metrics,
+        } = self;
+        let (held_sender, mut held_leases) = watch::channel(HeldShards::default());
 
-        // Another server can take the shards while this one finishes.
-        self.shards.release().await;
-        let drain = async {
-            while let Some(result) = tasks.join_next().await {
-                log_panic(result);
+        let work = async {
+            // Dropping the set aborts its tasks.
+            let mut tasks = JoinSet::new();
+            // Everything that calls the store or a target runs beside this loop,
+            // so nothing slow can keep a due event from starting.
+            while !stop.is_cancelled() {
+                let now = clock.now();
+                let held = held_leases.borrow_and_update().at(now);
+                metrics.shards_held.set(held.len() as i64);
+                polls.start_due(&held, &mut backlog);
+                // This is the only place that starts deliveries, so none starts
+                // once the server has been told to stop.
+                while let Ok(server_slot) = delivery_slots.clone().try_acquire_owned()
+                    && let Some(started) = backlog.next_to_deliver(now)
+                {
+                    let worker = worker.clone();
+                    tasks.spawn(async move { worker.handle(started, server_slot).await });
+                }
+
+                let next_due = backlog
+                    .next_due(now)
+                    .map(|due_at| Instant::now() + due_at.since(now));
+                let next_poll = polls.next_start(&backlog);
+                let wake = next_due.into_iter().chain(next_poll).min();
+                tokio::select! {
+                    biased;
+                    () = stop.cancelled() => {}
+                    Ok(()) = held_leases.changed() => {}
+                    Some(found) = polls.next_finished() => backlog.add(found),
+                    () = sleep_until(wake) => {}
+                    Some(result) = tasks.join_next() => log_panic(result),
+                }
+            }
+
+            let drain = async {
+                while let Some(result) = tasks.join_next().await {
+                    log_panic(result);
+                }
+            };
+            if tokio::time::timeout(settings.drain_timeout, drain)
+                .await
+                .is_err()
+            {
+                tracing::warn!("stopped before all deliveries finished; they will be repeated");
             }
         };
-        if tokio::time::timeout(self.settings.drain_timeout, drain)
-            .await
-            .is_err()
-        {
-            tracing::warn!("stopped before all deliveries finished; they will be repeated");
-        }
+        // The leases are given up while the last deliveries finish, so another
+        // server can take the shards at once.
+        join(leases.run(held_sender, &stop), work).await;
     }
+}
 
-    /// Makes one query per shard, whether or not anything is due. Returns
-    /// whether any of them failed.
-    async fn poll(&mut self) -> bool {
-        let shards = self.shards.held();
-        self.positions.retain(|shard, _| shards.contains(shard));
-        self.backlog.prepare_for_poll();
-        let now = self.clock.now();
-        let look_ahead = now.plus(self.settings.poll_interval * LOOK_AHEAD);
-        let queries = shards.iter().map(|shard| {
-            let cursor = self.positions.get(shard).and_then(|p| p.next.clone());
-            self.schedules
-                .find_due(*shard, look_ahead, self.settings.poll_limit, cursor)
-        });
-        let results = join_all(queries).await;
-
-        let mut failed = false;
-        for (shard, result) in shards.into_iter().zip(results) {
-            let position = self.positions.entry(shard).or_default();
-            match result {
-                Ok(page) => {
-                    self.metrics.poll(PollResult::Ok);
-                    if position.next.is_none() {
-                        position.front = page.schedules.first().map(|due| due.due_at);
-                    }
-                    position.next = page.next;
-                    self.backlog.add(page.schedules);
-                }
-                Err(error) => {
-                    failed = true;
-                    self.metrics.poll(PollResult::Error);
-                    tracing::warn!(shard, %error, "could not poll a shard");
-                }
-            }
-        }
-        // If a poll fails, what it found last time keeps getting older.
-        let oldest = self.positions.values().filter_map(|p| p.front).min();
-        let age = oldest.map_or(Duration::ZERO, |due_at| now.since(due_at));
-        self.metrics.oldest_due(age);
-        failed
-    }
-
-    /// Starts tasks as schedules come due and room becomes free, until it is
-    /// time to poll again.
-    ///
-    /// The next poll comes sooner if there is more to find. Whether the work on
-    /// what was found succeeds makes no difference, so failures never lead to
-    /// more polls. A failed poll is not repeated sooner either.
-    async fn work_until_next_poll(
-        &mut self,
-        poll_failed: bool,
-        tasks: &mut JoinSet<()>,
-        stop: &CancellationToken,
-    ) {
-        let pause = self.random.around(self.settings.poll_interval);
-        let usual = Instant::now() + pause;
-        let sooner = Instant::now() + pause / CATCH_UP_FACTOR;
-        let is_between_pages = self.positions.values().any(|p| p.next.is_some());
-        // This is the only place that starts work, so nothing starts once the
-        // server has been told to stop.
-        while !stop.is_cancelled() {
-            let now = self.clock.now();
-            self.start_tasks(now, tasks);
-            let next_due = self
-                .backlog
-                .next_due(now)
-                .map_or(usual, |due_at| Instant::now() + due_at.since(now));
-            let more_to_find = is_between_pages || self.backlog.has_run_dry();
-            let next_poll = if more_to_find && !poll_failed {
-                sooner
-            } else {
-                usual
-            };
-            tokio::select! {
-                biased;
-                () = stop.cancelled() => {}
-                () = tokio::time::sleep_until(next_poll) => return,
-                () = tokio::time::sleep_until(next_due) => {}
-                Some(result) = tasks.join_next() => log_panic(result),
-            }
-        }
-    }
-
-    fn start_tasks(&mut self, now: Timestamp, tasks: &mut JoinSet<()>) {
-        while let Ok(slot) = self.delivery_slots.clone().try_acquire_owned()
-            && let Some(started) = self.backlog.next_to_deliver(now)
-        {
-            let worker = self.worker.clone();
-            tasks.spawn(async move {
-                let _slot = slot;
-                worker.handle(started).await;
-            });
-        }
+/// Waits for ever if there is no time.
+async fn sleep_until(time: Option<Instant>) {
+    match time {
+        Some(time) => tokio::time::sleep_until(time).await,
+        None => std::future::pending().await,
     }
 }
 

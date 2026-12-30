@@ -362,6 +362,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>
           Tasks share them.
           A waiting task does not occupy a thread.
+          Looking up a host name does, so there is one more thread for each delivery slot, started only when needed.
         </td>
       </tr>
     </tbody>
@@ -373,6 +374,7 @@ ol.steps .where{display:block;font-size:.92rem}
   An event holds a slot from just before it is claimed until its outcome is stored.
   A slot is a count in the memory of the server.
   It is not a thread or a connection.
+  If a lookup of the target’s host name is still running when the event is done with, the slot stays in use until the lookup ends.
   When no slot is free, due events wait.
 </p>
 <p>
@@ -1409,6 +1411,30 @@ ol.steps .where{display:block;font-size:.92rem}
           Other tenants are not affected.
         </td>
         <td>The number is calculated from DynamoDB’s limit of 1,000 writes per second for each partition.</td>
+      </tr>
+      <tr>
+        <td>The table answers slowly for one shard, or not at all</td>
+        <td>New events in that shard are found late.</td>
+        <td>
+          Each shard is polled independently, and events that were already found start without waiting for a poll.
+          In a simulation where every poll of one shard timed out, all events in the other shards started within 0.2 seconds.
+        </td>
+        <td>An alert on failed polls.</td>
+      </tr>
+      <tr>
+        <td>The host name of a target does not resolve, and the lookup hangs</td>
+        <td>
+          The attempt fails after 3 seconds.
+          Its slot stays in use until the operating system gives up, which can take 30 seconds.
+        </td>
+        <td>
+          The slots limit how many lookups run at once, for each target, each tenant and the server.
+          Other tenants keep their capacity.
+        </td>
+        <td>
+          Five such targets can use all 50 slots of their tenant, whose other targets then wait for up to 30 seconds.
+          Four such tenants can use all 200 slots of a server.
+        </td>
       </tr>
       <tr>
         <td>A target is slow</td>

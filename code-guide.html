@@ -138,8 +138,8 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         <text class="d" x="534" y="187">shards: which parts of the</text>
         <text class="d" x="534" y="205">index this server polls</text>
         <text class="d" x="534" y="223"></text>
-        <text class="d" x="534" y="241">mod: the poll loop</text>
-        <text class="d" x="534" y="259"></text>
+        <text class="d" x="534" y="241">polls: finds due events</text>
+        <text class="d" x="534" y="259">mod: the main loop</text>
         <text class="d" x="534" y="277">worker: claim, deliver,</text>
         <text class="d" x="534" y="295">store the outcome</text>
         <text class="d" x="534" y="313">backlog: what is waiting,</text>
@@ -294,15 +294,18 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
   <li>If the name was taken, compare the client token and details, to tell a repeated request from a conflict.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · match_repeat</code></a></span></li>
 </ol>
 <h2 id="deliver">Delivering an event</h2>
-<p>What each server does about once a second:</p>
+<p>
+  What each server does.
+  Steps 1 and 2 run side by side with the others, so a slow answer to one of them does not delay an event that has already been found.
+</p>
 <ol class="steps run">
   <li>
-    When it is time, which is every few seconds, renew this server’s shard leases, and take shards that are free or that a server with more than its share holds.
-    A shard is one of 16 parts of the due index, and a lease is a claim on it that runs out unless renewed.<span class="where"><a href="crates/cron-service/src/dispatcher/shards.rs"><code>dispatcher/shards.rs · refresh_if_due</code></a></span>
+    Every few seconds, renew this server’s shard leases, and take shards that are free or that a server with more than its share holds.
+    A shard is one of 16 parts of the due index, and a lease is a claim on it that runs out unless renewed.<span class="where"><a href="crates/cron-service/src/dispatcher/shards.rs"><code>dispatcher/shards.rs · ShardLeases::run</code></a></span>
   </li>
   <li>
-    Query each leased shard once for schedules that are due now or within two poll intervals, starting where the last query ended.
-    One that is not due yet waits in memory and starts at its time.<span class="where"><a href="crates/cron-service/src/dispatcher/mod.rs"><code>dispatcher/mod.rs · Dispatcher::poll</code></a></span>
+    About once a second, query each leased shard for schedules that are due now or within two poll intervals, starting where the last query ended.
+    One that is not due yet waits in memory and starts at its time.<span class="where"><a href="crates/cron-service/src/dispatcher/polls.rs"><code>dispatcher/polls.rs · start_due, next_finished</code></a></span>
   </li>
   <li>
     Keep what was found in memory, and start a task for the next schedule whenever a slot is free.
@@ -378,6 +381,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         </td>
         <td>
           <a href="crates/cron-service/src/dispatcher/mod.rs"><code>Dispatcher::run</code></a><br>
+          <a href="crates/cron-service/src/dispatcher/polls.rs"><code>Polls::start_due</code></a><br>
           <a href="crates/cron-service/src/dispatcher/worker.rs"><code>Worker::try_handle</code></a><br>
           <a href="crates/cron-service/src/dispatcher/shards.rs"><code>ShardLeases::refresh</code></a>
         </td>
@@ -566,7 +570,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
       <tr>
         <td><code>futures-util</code></td>
         <td>Waiting for several calls at once, such as the polls of all shards.</td>
-        <td><a href="crates/cron-service/src/dispatcher/shards.rs"><code>dispatcher/shards.rs</code></a></td>
+        <td><a href="crates/cron-service/src/dispatcher/polls.rs"><code>dispatcher/polls.rs</code></a></td>
       </tr>
       <tr>
         <td><code>axum</code></td>

@@ -1,9 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{join, join_all, join3};
 use kv::{KvError, Version};
+use tokio::sync::watch;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::clock::Clock;
 use crate::domain::{ServerId, Timestamp};
@@ -44,9 +47,24 @@ pub struct ShardLeases {
     held: BTreeMap<u32, HeldLease>,
     /// The version of this server's entry in the list of running servers.
     entry: Option<Version>,
-    next_refresh: Timestamp,
+    next_refresh: Instant,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
+}
+
+/// The shards that a server holds, each with the end of its lease.
+#[derive(Debug, Default)]
+pub struct HeldShards(BTreeMap<u32, Timestamp>);
+
+impl HeldShards {
+    /// Those whose lease has not run out.
+    pub fn at(&self, now: Timestamp) -> BTreeSet<u32> {
+        self.0
+            .iter()
+            .filter(|(_, until)| now < **until)
+            .map(|(shard, _)| *shard)
+            .collect()
+    }
 }
 
 struct HeldLease {
@@ -72,31 +90,40 @@ impl ShardLeases {
             shard_count: SHARD_COUNT,
             held: BTreeMap::new(),
             entry: None,
-            next_refresh: clock.now(),
+            next_refresh: Instant::now(),
             clock,
             random,
         }
     }
 
-    /// The shards whose lease has not run out.
-    pub fn held(&self) -> Vec<u32> {
-        let now = self.clock.now();
-        self.held
-            .iter()
-            .filter(|(_, lease)| now < lease.until)
-            .map(|(shard, _)| *shard)
-            .collect()
+    /// Keeps the leases until `stop` is cancelled and then gives them up.
+    /// Announces in `held` what this server holds.
+    pub async fn run(mut self, held: watch::Sender<HeldShards>, stop: &CancellationToken) {
+        while !stop.is_cancelled() {
+            // Is not interrupted, because an unfinished write could leave a
+            // lease that this server does not know it has to give up.
+            self.refresh_if_due().await;
+            held.send_replace(self.held());
+            let next_refresh = tokio::time::sleep_until(self.next_refresh);
+            stop.run_until_cancelled(next_refresh).await;
+        }
+        self.release().await;
+    }
+
+    fn held(&self) -> HeldShards {
+        let held = self.held.iter();
+        HeldShards(held.map(|(shard, lease)| (*shard, lease.until)).collect())
     }
 
     /// Renews leases and takes more shards if it should, about three times per
     /// lease length, so one refresh can fail without a lease running out.
-    pub async fn refresh_if_due(&mut self) {
-        let now = self.clock.now();
-        if now < self.next_refresh {
+    async fn refresh_if_due(&mut self) {
+        let started = Instant::now();
+        if started < self.next_refresh {
             return;
         }
-        self.next_refresh = now.plus(self.random.around(self.lease_length / 3));
-        if let Err(error) = self.refresh(now).await {
+        self.next_refresh = started + self.random.around(self.lease_length / 3);
+        if let Err(error) = self.refresh(self.clock.now()).await {
             tracing::warn!(%error, "could not read the shard leases");
         }
     }
@@ -225,7 +252,7 @@ impl ShardLeases {
 
     /// Gives up all shards and leaves the list of running servers. Whatever
     /// fails here runs out by itself.
-    pub async fn release(&mut self) {
+    async fn release(&mut self) {
         let held = std::mem::take(&mut self.held);
         let entry = self.entry.take();
         let delete_shards = join_all(
@@ -348,8 +375,12 @@ mod tests {
         }
     }
 
+    fn held_now(server: &ShardLeases) -> BTreeSet<u32> {
+        server.held().at(server.clock.now())
+    }
+
     fn all_held(servers: &[ShardLeases]) -> Vec<u32> {
-        let mut all: Vec<_> = servers.iter().flat_map(ShardLeases::held).collect();
+        let mut all: Vec<_> = servers.iter().flat_map(held_now).collect();
         all.sort();
         all
     }
@@ -359,7 +390,10 @@ mod tests {
     fn shares(servers: &[ShardLeases]) -> Vec<usize> {
         let count = servers[0].shard_count;
         assert_eq!(all_held(servers), (0..count).collect::<Vec<_>>());
-        let mut shares: Vec<_> = servers.iter().map(|server| server.held().len()).collect();
+        let mut shares: Vec<_> = servers
+            .iter()
+            .map(|server| held_now(server).len())
+            .collect();
         shares.sort_by(|a, b| b.cmp(a));
         shares
     }
@@ -438,8 +472,7 @@ mod tests {
         let mut servers = [fixture.server(), fixture.server(), fixture.server()];
         run(&mut servers, Duration::from_secs(30)).await;
         assert_eq!(shares(&servers), [6, 5, 5]);
-        let held =
-            |servers: &[ShardLeases]| servers.iter().map(ShardLeases::held).collect::<Vec<_>>();
+        let held = |servers: &[ShardLeases]| servers.iter().map(held_now).collect::<Vec<_>>();
         let before = held(&servers);
         for _ in 0..100 {
             run(&mut servers, Duration::from_secs(1)).await;
@@ -460,7 +493,7 @@ mod tests {
 
         // The server was only slow. It finds out that it lost its shards, and
         // gets a share again.
-        assert!(slow.held().is_empty());
+        assert!(held_now(&slow).is_empty());
         servers.push(slow);
         assert_eq!(run(&mut servers, Duration::from_secs(12)).await, 0);
         assert_eq!(shares(&servers), [6, 5, 5]);
@@ -473,7 +506,7 @@ mod tests {
         run(&mut servers, Duration::from_secs(30)).await;
         let mut stopping = servers.remove(0);
         stopping.release().await;
-        assert!(stopping.held().is_empty());
+        assert!(held_now(&stopping).is_empty());
         let gap = run(&mut servers, Duration::from_secs(7)).await;
         assert!(gap <= 6, "{gap} s");
         assert_eq!(shares(&servers), [16]);

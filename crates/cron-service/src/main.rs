@@ -34,9 +34,8 @@ enum Command {
     },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run(Arguments::parse().command).await {
+fn main() -> ExitCode {
+    match run(Arguments::parse().command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {}", with_causes(error.as_ref()));
@@ -52,7 +51,27 @@ fn with_causes(error: &dyn std::error::Error) -> String {
     messages.join(": ")
 }
 
-async fn run(command: Command) -> Result<(), Error> {
+fn run(command: Command) -> Result<(), Error> {
+    let config = match &command {
+        Command::Serve { config } => {
+            let text = std::fs::read_to_string(config)
+                .map_err(|error| format!("cannot read {}: {error}", config.display()))?;
+            Config::parse(&text)?
+        }
+        Command::Dev { port } => dev::config(*port)?,
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .max_blocking_threads(config.blocking_threads())
+        .build()?;
+    let result = runtime.block_on(serve(command, config));
+    // Does not wait for lookups of host names that still hang. Nobody needs
+    // their results any more.
+    runtime.shutdown_background();
+    result
+}
+
+async fn serve(command: Command, config: Config) -> Result<(), Error> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let logs = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -62,11 +81,9 @@ async fn run(command: Command) -> Result<(), Error> {
     let mut terminate = signal(SignalKind::terminate())?;
 
     let mut server = match command {
-        Command::Serve { config } => {
+        Command::Serve { .. } => {
             logs.json().init();
-            let text = std::fs::read_to_string(&config)
-                .map_err(|error| format!("cannot read {}: {error}", config.display()))?;
-            Server::start(Config::parse(&text)?).await?
+            Server::start(config).await?
         }
         Command::Dev { port } => {
             logs.init();

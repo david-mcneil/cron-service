@@ -6,6 +6,8 @@
 mod http;
 mod policy;
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use thiserror::Error;
 
@@ -18,8 +20,15 @@ pub use policy::TargetPolicy;
 /// is another implementation of this trait.
 #[async_trait]
 pub trait Deliver: Send + Sync {
-    async fn deliver(&self, schedule: &Schedule) -> Result<(), DeliveryError>;
+    async fn deliver(&self, schedule: &Schedule, slots: HeldSlots) -> Result<(), DeliveryError>;
 }
+
+/// The room that a delivery takes up in the limits of the server. It is free
+/// again when every copy of this is gone.
+///
+/// A caller that has waited long enough drops the delivery. Work that goes on
+/// even then has to keep a copy, or there would be no limit to it.
+pub type HeldSlots = Arc<dyn Send + Sync>;
 
 /// The messages are shown to the owner of the schedule. They say what went
 /// wrong without revealing anything about this service's network.

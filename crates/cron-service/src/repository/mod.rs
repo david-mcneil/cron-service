@@ -41,7 +41,8 @@ use kv::{
 pub use encoding::pick_shard;
 pub use leases::{Lease, LeaseRepository, Leases, Presence};
 pub use schedules::{
-    CreateOutcome, DueSchedule, DueTarget, RepositoryError, ScheduleRepository, StoredSchedule,
+    CreateOutcome, DuePage, DueSchedule, DueTarget, RepositoryError, ScheduleRepository,
+    StoredSchedule,
 };
 
 /// How many parts the due index is split into. Servers divide the shards

@@ -39,7 +39,8 @@ pub async fn start(port: u16) -> Result<Server, StartError> {
     Server::start_with(config(port)?, inbox_routes()).await
 }
 
-fn config(port: u16) -> Result<Config, ConfigError> {
+/// The configuration of a development server.
+pub fn config(port: u16) -> Result<Config, ConfigError> {
     let hash = hash_key(API_KEY).map(|byte| format!("{byte:02x}")).concat();
     // Tests may create schedules as fast as they can.
     Config::parse(&format!(

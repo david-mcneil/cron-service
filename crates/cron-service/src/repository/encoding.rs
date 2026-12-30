@@ -183,7 +183,7 @@ pub fn schedule_key(tenant: &Name, name: &Name) -> Key {
 
 /// The key names the tenant and the index carries the target's host, so a
 /// server can apply the limits of both without reading the schedule.
-pub fn to_due(entry: IndexEntry) -> Option<DueSchedule> {
+pub fn to_due(entry: IndexEntry, shard: u32) -> Option<DueSchedule> {
     let tenant = entry
         .key
         .partition
@@ -206,12 +206,13 @@ pub fn to_due(entry: IndexEntry) -> Option<DueSchedule> {
             host: host.to_owned(),
         },
         due_at: Timestamp::from_millis(due_at),
+        shard,
     })
 }
 
 /// The shard for a new schedule: the FNV-1a hash of its tenant and name. It
 /// is simple and, unlike the standard library's hasher, never changes.
-fn shard_of(tenant: &Name, name: &Name) -> u32 {
+pub fn shard_of(tenant: &Name, name: &Name) -> u32 {
     let bytes = tenant
         .as_str()
         .bytes()
@@ -220,7 +221,9 @@ fn shard_of(tenant: &Name, name: &Name) -> u32 {
     let hash = bytes.fold(0x811c_9dc5_u32, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
     });
-    hash % SHARDS_IN_USE
+    // The low bits of this hash depend only on the low bits of the text. Names
+    // that contain the same number twice would leave some shards empty.
+    (hash ^ (hash >> 16)) % SHARDS_IN_USE
 }
 
 /// One of the shards that schedules are put in, given a `fraction` from 0 up
@@ -252,11 +255,16 @@ mod tests {
     }
 
     #[test]
-    fn shards_are_stable_and_all_used() {
+    fn shards_are_stable_and_evenly_used() {
         let shard = |name: &str| shard_of(&"acme".try_into().unwrap(), &name.try_into().unwrap());
-        let used: std::collections::BTreeSet<_> =
-            (0..1000).map(|i| shard(&format!("job-{i}"))).collect();
-        assert_eq!(used.len(), SHARDS_IN_USE as usize);
-        assert_eq!([shard("a"), shard("b"), shard("invoice-42")], [15, 2, 12]);
+        assert_eq!([shard("a"), shard("b"), shard("invoice-42")], [8, 5, 1]);
+        let once = |number: u32| format!("job-{number}");
+        let twice = |number: u32| format!("job-{number}-reminder-{number}");
+        for to_name in [once, twice] {
+            let mut counts = [0; SHARDS_IN_USE as usize];
+            (0..16_000).for_each(|number| counts[shard(&to_name(number)) as usize] += 1);
+            let is_even = counts.iter().all(|count| (800..=1200).contains(count));
+            assert!(is_even, "{counts:?}");
+        }
     }
 }

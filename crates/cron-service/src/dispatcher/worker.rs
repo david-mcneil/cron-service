@@ -2,10 +2,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kv::KvError;
+use tokio::sync::OwnedSemaphorePermit;
 
 use super::backlog::Started;
 use crate::clock::Clock;
-use crate::delivery::{Deliver, DeliveryError};
+use crate::delivery::{Deliver, DeliveryError, HeldSlots};
 use crate::domain::{ClaimId, Event, Schedule, State, Timestamp, retry_delay};
 use crate::metrics::{AttemptOutcome, Metrics};
 use crate::random::Random;
@@ -46,17 +47,19 @@ enum Outcome {
 }
 
 impl Worker {
-    /// Takes one due schedule through one delivery attempt. This takes all of
-    /// `started`, whose limits stay in use until it is dropped at the end.
+    /// Takes one due schedule through one delivery attempt. The slots stay in
+    /// use until the end, and longer if the target needs them longer, see
+    /// [`HeldSlots`].
     ///
     /// After a failure of the store, that is a little later. Each slot then
     /// makes only a few calls per pause, so the load on a store in trouble does
     /// not depend on how much is due.
-    pub async fn handle(&self, started: Started) {
+    pub async fn handle(&self, started: Started, server_slot: OwnedSemaphorePermit) {
+        let slots: HeldSlots = Arc::new((server_slot, started.slots()));
         self.metrics.in_flight.inc();
         // Also runs if the task is aborted or panics.
         let _in_flight = OnDrop(|| self.metrics.in_flight.dec());
-        match self.try_handle(&started.due).await {
+        match self.try_handle(&started.due, &slots).await {
             // After a conflict, another server or a caller has changed it.
             Ok(Outcome::Settled) | Err(RepositoryError::Store(KvError::Conflict)) => {
                 started.settled();
@@ -75,7 +78,11 @@ impl Worker {
         }
     }
 
-    async fn try_handle(&self, due: &DueSchedule) -> Result<Outcome, RepositoryError> {
+    async fn try_handle(
+        &self,
+        due: &DueSchedule,
+        slots: &HeldSlots,
+    ) -> Result<Outcome, RepositoryError> {
         let Some(found) = self.schedules.load_due(due).await? else {
             return Ok(Outcome::Settled);
         };
@@ -100,7 +107,7 @@ impl Worker {
         }
         let result = tokio::time::timeout(
             self.delivery_timeout,
-            self.target.deliver(&claimed.schedule),
+            self.target.deliver(&claimed.schedule, slots.clone()),
         )
         .await
         .unwrap_or_else(|_| {
@@ -118,7 +125,9 @@ impl Worker {
         due: &DueSchedule,
         found: &StoredSchedule,
     ) -> Result<Option<(StoredSchedule, Timestamp)>, RepositoryError> {
-        let now = self.clock.now();
+        // The schedule was due when it was started. If the clock has been set
+        // back a little since then, it still is.
+        let now = self.clock.now().max(due.due_at);
         let until = now.plus(self.claim_length);
         let claim_id: ClaimId = self.random.id();
         let event = Event::Claim {

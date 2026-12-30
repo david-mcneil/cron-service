@@ -21,9 +21,11 @@ use kv::{
 };
 use tokio::task::JoinHandle;
 
+use futures_util::future::join_all;
+
 use super::*;
 use crate::clock::TokioClock;
-use crate::delivery::DeliveryError;
+use crate::delivery::{DeliveryError, HeldSlots};
 use crate::domain::{Name, Schedule, State, Timestamp};
 use crate::repository::table_schema;
 use crate::service::{ScheduleService, ServiceError};
@@ -62,6 +64,8 @@ struct FaultyStore {
     answers_to_lose: Mutex<u32>,
     /// Fails every write of a schedule, as if the table was throttled.
     refuses_writes: AtomicBool,
+    /// Lets queries of the leases and polls of this shard take long and fail.
+    slow_shard: Mutex<Option<u32>>,
     /// Is cancelled as soon as a server polls.
     stop_at_poll: Mutex<Option<CancellationToken>>,
     counts: Counts,
@@ -92,6 +96,12 @@ impl FaultyStore {
             return Err(KvError::Unavailable("answer lost".to_owned()));
         }
         result
+    }
+
+    /// Answers like a store that has reached its call timeout.
+    async fn time_out<T>() -> Result<T, KvError> {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        Err(KvError::Unavailable("timeout".to_owned()))
     }
 
     async fn write(
@@ -143,13 +153,21 @@ impl KvStore for FaultyStore {
 
     async fn query(&self, query: &PartitionQuery) -> Result<Page, KvError> {
         self.counts.partition_queries.fetch_add(1, Relaxed);
-        self.call(self.inner.query(query)).await
+        let result = self.call(self.inner.query(query)).await;
+        if self.slow_shard.lock().unwrap().is_some() {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        result
     }
 
     async fn query_index(&self, query: &IndexQuery) -> Result<IndexPage, KvError> {
         self.counts.index_queries.fetch_add(1, Relaxed);
         if let Some(stop) = self.stop_at_poll.lock().unwrap().take() {
             stop.cancel();
+        }
+        let slow_shard = *self.slow_shard.lock().unwrap();
+        if slow_shard.is_some_and(|shard| query.partition == i64::from(shard).into()) {
+            return Self::time_out().await;
         }
         self.call(self.inner.query_index(query)).await
     }
@@ -205,7 +223,7 @@ struct RecordingTarget {
 
 #[async_trait]
 impl Deliver for RecordingTarget {
-    async fn deliver(&self, schedule: &Schedule) -> Result<(), DeliveryError> {
+    async fn deliver(&self, schedule: &Schedule, _: HeldSlots) -> Result<(), DeliveryError> {
         let State::Delivering { claimed_until, .. } = schedule.progress.state else {
             panic!("delivered without a claim: {schedule:?}");
         };
@@ -253,6 +271,8 @@ impl Deliver for RecordingTarget {
 
 struct World {
     clock: Arc<TokioClock>,
+    /// The clock that servers see.
+    server_clock: Arc<dyn Clock>,
     random: Arc<Random>,
     store: Arc<FaultyStore>,
     target: Arc<RecordingTarget>,
@@ -283,6 +303,7 @@ impl World {
                 has_recovered: AtomicBool::new(false),
                 answers_to_lose: Mutex::new(0),
                 refuses_writes: AtomicBool::new(false),
+                slow_shard: Mutex::default(),
                 stop_at_poll: Mutex::default(),
                 counts: Counts::default(),
             }),
@@ -295,6 +316,7 @@ impl World {
                 answer_times: Mutex::default(),
             }),
             metrics: Metrics::new().unwrap(),
+            server_clock: clock.clone(),
             clock,
             random,
         }
@@ -324,7 +346,7 @@ impl World {
                 schedules: self.repository(),
                 leases: LeaseRepository::new(self.store.clone()),
                 target,
-                clock: self.clock.clone(),
+                clock: self.server_clock.clone(),
                 random: self.random.clone(),
                 metrics: self.metrics.clone(),
             },
@@ -679,6 +701,123 @@ async fn events_start_on_time() {
     }
 }
 
+/// Neither a shard whose polls time out nor slow renewals of the leases may
+/// hold up the events in the other shards.
+#[tokio::test(start_paused = true)]
+async fn a_slow_shard_does_not_delay_the_others() {
+    const SLOW: u32 = 3;
+    let world = World::with_target(1, true, Duration::from_millis(100));
+    for time in 1000..1200 {
+        create_many(&world, &format!("tenant-{time}"), 1, time).await;
+    }
+    *world.store.slow_shard.lock().unwrap() = Some(SLOW);
+    let _server = world.start_server(large_server());
+    sleep_until(&world, seconds(1210)).await;
+    let query = IndexQuery {
+        index: "due".to_owned(),
+        partition: i64::from(SLOW).into(),
+        up_to: seconds(2000).as_millis().into(),
+        limit: 1000,
+        cursor: None,
+    };
+    let left = world.store.inner.query_index(&query).await.unwrap();
+    let left = left.entries.len();
+    let attempts = world.target.attempts.lock().unwrap();
+    assert!(left > 0);
+    assert_eq!(attempts.len() + left, 200);
+    for attempt in attempts.iter() {
+        let due_at = seconds(attempt.tenant.as_str()["tenant-".len()..].parse().unwrap());
+        let delay = attempt.started.since(due_at);
+        assert!(delay < Duration::from_millis(200), "{attempt:?}");
+    }
+}
+
+/// Fails at once, and for one tenant leaves something behind that goes on for
+/// a while, like the lookup of a name that does not resolve.
+struct LingeringTarget {
+    clock: Arc<dyn Clock>,
+    lingering: Arc<AtomicU64>,
+    most_lingering: AtomicU64,
+    /// When the attempts for the other tenants started.
+    others: Mutex<Vec<(Name, Timestamp)>>,
+}
+
+#[async_trait]
+impl Deliver for LingeringTarget {
+    async fn deliver(&self, schedule: &Schedule, slots: HeldSlots) -> Result<(), DeliveryError> {
+        if schedule.tenant != name("lingering") {
+            let attempt = (schedule.name.clone(), self.clock.now());
+            self.others.lock().unwrap().push(attempt);
+            return Ok(());
+        }
+        let count = self.lingering.fetch_add(1, Relaxed) + 1;
+        self.most_lingering.fetch_max(count, Relaxed);
+        let lingering = self.lingering.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            lingering.fetch_sub(1, Relaxed);
+            drop(slots);
+        });
+        Err(DeliveryError::Temporary("could not connect".to_owned()))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn work_left_behind_by_deliveries_counts_towards_the_limits() {
+    let world = World::new(1, true);
+    create_many(&world, "lingering", 500, 1000).await;
+    for time in 1000..1060 {
+        create_many(&world, &format!("tenant-{time}"), 1, time).await;
+    }
+    let target = Arc::new(LingeringTarget {
+        clock: world.clock.clone(),
+        lingering: Arc::default(),
+        most_lingering: AtomicU64::new(0),
+        others: Mutex::default(),
+    });
+    let settings = Settings {
+        max_in_flight_per_target: 50,
+        ..large_server()
+    };
+    let _server = world.start_server_with(target.clone(), settings);
+    sleep_until(&world, seconds(1070)).await;
+    assert_eq!(target.most_lingering.load(Relaxed), 50);
+    assert_eq!(target.others.lock().unwrap().len(), 60);
+}
+
+/// A clock that is set back once, by a tenth of a second.
+struct CorrectedClock {
+    inner: Arc<dyn Clock>,
+    corrected_at: Timestamp,
+}
+
+impl Clock for CorrectedClock {
+    fn now(&self) -> Timestamp {
+        let now = self.inner.now();
+        if now < self.corrected_at {
+            now
+        } else {
+            now.minus(Duration::from_millis(100))
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_is_not_delayed_when_the_clock_is_set_back() {
+    let mut world = World::new(1, true);
+    create_many(&world, "acme", 1, 1000).await;
+    world.server_clock = Arc::new(CorrectedClock {
+        inner: world.clock.clone(),
+        // Between the start of the event and its claim.
+        corrected_at: seconds(1000).plus(Duration::from_millis(1)),
+    });
+    let _server = world.start_server(large_server());
+    sleep_until(&world, seconds(1020)).await;
+    let attempts = world.target.attempts.lock().unwrap();
+    let delay = attempts[0].started.since(seconds(1000));
+    assert!(delay < Duration::from_millis(200), "{delay:?}");
+}
+
 /// Tenants with random backlogs and targets of random speed share a server.
 /// Each has to get through its backlog about as fast as its own limit allows,
 /// whatever the others do, and no event may be written to while it waits.
@@ -942,7 +1081,7 @@ struct Unreachable;
 
 #[async_trait]
 impl Deliver for Unreachable {
-    async fn deliver(&self, _: &Schedule) -> Result<(), DeliveryError> {
+    async fn deliver(&self, _: &Schedule, _: HeldSlots) -> Result<(), DeliveryError> {
         let message = "could not connect to the target";
         Err(DeliveryError::Temporary(message.to_owned()))
     }

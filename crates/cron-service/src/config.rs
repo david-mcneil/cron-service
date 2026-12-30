@@ -10,6 +10,9 @@ use crate::delivery::TargetPolicy;
 use crate::dispatcher;
 use crate::domain::{END_MARGIN, Name};
 
+/// For the lookups that the store's client makes, and for reading files.
+const OTHER_BLOCKING_THREADS: usize = 50;
+
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The settings of a server. A value of this type has passed all checks.
@@ -178,6 +181,15 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         toml::from_str::<ConfigFile>(text)?.try_into()
     }
+
+    /// How many threads the Tokio runtime needs for blocking calls, which here
+    /// are lookups of host names. Each delivery makes one at most, so with this
+    /// many no delivery ever waits for a lookup of another.
+    pub fn blocking_threads(&self) -> usize {
+        self.dispatcher
+            .max_in_flight
+            .saturating_add(OTHER_BLOCKING_THREADS)
+    }
 }
 
 impl TryFrom<ConfigFile> for Config {
@@ -246,6 +258,7 @@ impl ConfigFile {
                 "dispatcher.poll_interval_ms",
                 !dispatcher.poll_interval.is_zero(),
             ),
+            ("dispatcher.lease_ms", !dispatcher.lease.is_zero()),
             ("dispatcher.max_in_flight", dispatcher.max_in_flight > 0),
             (
                 "dispatcher.max_in_flight_per_tenant",
@@ -299,12 +312,11 @@ impl ConfigFile {
                 needed.as_millis()
             )
         })?;
-        // Leases are renewed every third of their length, after a poll.
-        let slowest_renewal = dispatcher.poll_interval.saturating_add(call_timeout);
+        // Leases are renewed every third of their length. That takes a query
+        // and then a write, and has to end before the next renewal starts.
+        let slowest_renewal = call_timeout.saturating_mul(2);
         require(dispatcher.lease / 3 >= slowest_renewal, || {
-            "dispatcher.lease_ms must be at least three times \
-             dispatcher.poll_interval_ms plus store.call_timeout_ms"
-                .to_owned()
+            "dispatcher.lease_ms must be at least six times store.call_timeout_ms".to_owned()
         })?;
         // After a crash, another server notices at its next renewal that the
         // leases have run out, and then polls. The 10% are for random timing.
@@ -452,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lease_has_to_outlast_a_few_polls() {
+    fn a_lease_has_to_outlast_its_renewal() {
         let message = error_after(|config| config.dispatcher.lease = Duration::from_secs(8));
         assert!(message.contains("lease_ms"), "{message}");
     }

@@ -65,6 +65,8 @@ pub struct DueSchedule {
     pub due_at: Timestamp,
     pub key: Key,
     pub target: DueTarget,
+    /// The shard of the due index that lists it.
+    pub shard: u32,
 }
 
 /// Where the event of a schedule goes. The same host is another target for
@@ -72,8 +74,9 @@ pub struct DueSchedule {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DueTarget {
     pub tenant: Name,
-    /// Empty if the index does not say, which happens only for an item that
-    /// cannot be read as a schedule either.
+    /// Empty if the index does not say, as for a schedule that a release from
+    /// before this attribute has stored. Those of one tenant count as having
+    /// the same target.
     pub host: String,
 }
 
@@ -222,7 +225,11 @@ impl ScheduleRepository {
             })
             .await?;
         Ok(DuePage {
-            schedules: page.entries.into_iter().filter_map(to_due).collect(),
+            schedules: page
+                .entries
+                .into_iter()
+                .filter_map(|entry| to_due(entry, shard))
+                .collect(),
             next: page.cursor,
         })
     }
@@ -372,6 +379,7 @@ mod tests {
 
     use kv::MemoryStore;
 
+    use super::super::encoding::shard_of;
     use super::*;
     use crate::domain::Event;
     use crate::repository::{SHARD_COUNT, table_schema};
@@ -412,6 +420,7 @@ mod tests {
                 host: "example.com".to_owned(),
             },
             due_at: seconds(due_at),
+            shard: shard_of(&schedule.tenant, &schedule.name),
         }
     }
 
@@ -595,7 +604,11 @@ mod tests {
                 .await
                 .unwrap();
             let page = repository.find_due(shard, seconds(5), 10, None).await;
-            assert_eq!(page.unwrap().schedules, vec![due(&schedule, 5)]);
+            let expected = DueSchedule {
+                shard,
+                ..due(&schedule, 5)
+            };
+            assert_eq!(page.unwrap().schedules, vec![expected]);
             assert_eq!(find_due_anywhere(&repository, 5).await.len(), 1);
         }
     }

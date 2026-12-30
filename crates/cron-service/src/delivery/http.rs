@@ -1,3 +1,5 @@
+use std::io;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,7 +9,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderName};
 use reqwest::{Client, Response, StatusCode, redirect, retry};
 use serde::de::IgnoredAny;
 
-use super::{Deliver, DeliveryError, TargetPolicy};
+use super::{Deliver, DeliveryError, HeldSlots, TargetPolicy};
 use crate::domain::Schedule;
 
 pub const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
@@ -31,6 +33,13 @@ const MAX_IDLE_CONNECTIONS: usize = 4;
 /// more. An event sent at that moment would be lost, and use up an attempt.
 const MAX_IDLE_TIME: Duration = Duration::from_secs(4);
 
+tokio::task_local! {
+    /// The slots of the delivery that the current task is making. reqwest calls
+    /// the resolver in the task that sends the request, and passes it only the
+    /// host name.
+    static SLOTS: HeldSlots;
+}
+
 /// Delivers events as HTTP POST requests. A 2xx answer accepts the event.
 pub struct HttpTarget {
     client: Client,
@@ -39,6 +48,14 @@ pub struct HttpTarget {
 
 impl HttpTarget {
     pub fn new(policy: TargetPolicy, timeout: Duration) -> Result<Self, reqwest::Error> {
+        Self::with_look_up(policy, timeout, look_up)
+    }
+
+    fn with_look_up(
+        policy: TargetPolicy,
+        timeout: Duration,
+        look_up: LookUp,
+    ) -> Result<Self, reqwest::Error> {
         let client = Client::builder()
             .user_agent(concat!("cron-service/", env!("CARGO_PKG_VERSION")))
             .timeout(timeout)
@@ -49,7 +66,7 @@ impl HttpTarget {
             .redirect(redirect::Policy::none())
             // A proxy would look up names itself, which bypasses the policy.
             .no_proxy()
-            .dns_resolver(Arc::new(PolicyResolver(policy)))
+            .dns_resolver(Arc::new(PolicyResolver { policy, look_up }))
             .pool_max_idle_per_host(MAX_IDLE_CONNECTIONS)
             .pool_idle_timeout(MAX_IDLE_TIME)
             .build()?;
@@ -59,7 +76,7 @@ impl HttpTarget {
 
 #[async_trait]
 impl Deliver for HttpTarget {
-    async fn deliver(&self, schedule: &Schedule) -> Result<(), DeliveryError> {
+    async fn deliver(&self, schedule: &Schedule, slots: HeldSlots) -> Result<(), DeliveryError> {
         let target = &schedule.request.target;
         // The URL was checked when the schedule was created, but the policy
         // may have become stricter since then. The resolver does not see URLs
@@ -68,15 +85,16 @@ impl Deliver for HttpTarget {
             .check_url(&target.url)
             .map_err(|error| DeliveryError::Permanent(error.to_string()))?;
 
-        let response = self
+        let request = self
             .client
             .post(target.url.clone())
             .header(CONTENT_TYPE, content_type(&target.input))
             .header(IDEMPOTENCY_KEY, schedule.event_id.as_str())
             .header(SCHEDULE_NAME, schedule.name.as_str())
             .header(SCHEDULE_ATTEMPT, schedule.progress.attempts)
-            .body(target.input.clone())
-            .send()
+            .body(target.input.clone());
+        let response = SLOTS
+            .scope(slots, request.send())
             .await
             .map_err(|error| describe(&error))?;
         let status = response.status();
@@ -145,14 +163,36 @@ fn classify(status: StatusCode) -> Result<(), DeliveryError> {
 /// The check is made on the addresses that the connection will use. Checking
 /// the name beforehand would leave a gap in which its owner could point it at
 /// a different address.
-struct PolicyResolver(TargetPolicy);
+///
+/// The system's lookup occupies a thread until it returns, which can take much
+/// longer than anybody waits for it, and nothing can stop it. It keeps the slots
+/// of its delivery until then. Otherwise names that never resolve could use up
+/// the threads that all tenants share.
+struct PolicyResolver {
+    policy: TargetPolicy,
+    look_up: LookUp,
+}
+
+type LookUp = fn(&str) -> io::Result<Vec<SocketAddr>>;
+
+fn look_up(name: &str) -> io::Result<Vec<SocketAddr>> {
+    Ok((name, 0).to_socket_addrs()?.collect())
+}
 
 impl Resolve for PolicyResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let policy = self.0;
+        let (policy, look_up) = (self.policy, self.look_up);
+        let slots = SLOTS.try_with(HeldSlots::clone);
         Box::pin(async move {
-            let addresses: Vec<_> = tokio::net::lookup_host((name.as_str(), 0))
-                .await?
+            let slots = slots?;
+            let lookup = tokio::task::spawn_blocking(move || {
+                let addresses = look_up(name.as_str());
+                drop(slots);
+                addresses
+            });
+            let addresses: Vec<_> = lookup
+                .await??
+                .into_iter()
                 .filter(|address| policy.allows(address.ip()))
                 .collect();
             if addresses.is_empty() {
@@ -169,6 +209,7 @@ mod tests {
     use axum::http::HeaderMap;
     use axum::response::Redirect;
     use axum::routing::post;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use tokio::net::TcpListener;
     use tokio::sync::mpsc;
 
@@ -190,6 +231,10 @@ mod tests {
         schedule
     }
 
+    fn no_slots() -> HeldSlots {
+        Arc::new(())
+    }
+
     fn local_target() -> HttpTarget {
         HttpTarget::new(TargetPolicy::Any, Duration::from_secs(10)).unwrap()
     }
@@ -204,7 +249,10 @@ mod tests {
             }),
         );
         let url = serve(router).await + "/hook";
-        local_target().deliver(&schedule_to(&url)).await.unwrap();
+        local_target()
+            .deliver(&schedule_to(&url), no_slots())
+            .await
+            .unwrap();
 
         let (headers, body) = received.recv().await.unwrap();
         assert_eq!(body, "{}");
@@ -233,11 +281,20 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, service).await });
 
         let target = local_target();
-        target.deliver(&schedule_to(&url)).await.unwrap();
+        target
+            .deliver(&schedule_to(&url), no_slots())
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
-        target.deliver(&schedule_to(&url)).await.unwrap();
+        target
+            .deliver(&schedule_to(&url), no_slots())
+            .await
+            .unwrap();
         tokio::time::sleep(MAX_IDLE_TIME + Duration::from_millis(200)).await;
-        target.deliver(&schedule_to(&url)).await.unwrap();
+        target
+            .deliver(&schedule_to(&url), no_slots())
+            .await
+            .unwrap();
         let first = received.recv().await;
         assert_eq!(received.recv().await, first);
         assert_ne!(received.recv().await, first);
@@ -247,7 +304,7 @@ mod tests {
     async fn redirects_are_not_followed() {
         let router = Router::new().route("/", post(async || Redirect::temporary("/other")));
         let url = serve(router).await;
-        let result = local_target().deliver(&schedule_to(&url)).await;
+        let result = local_target().deliver(&schedule_to(&url), no_slots()).await;
         let message = "the target answered with status 307".to_owned();
         assert_eq!(result, Err(DeliveryError::Permanent(message)));
     }
@@ -259,7 +316,9 @@ mod tests {
             post(async || tokio::time::sleep(Duration::from_secs(60)).await),
         );
         let impatient = HttpTarget::new(TargetPolicy::Any, Duration::from_millis(100)).unwrap();
-        let slow = impatient.deliver(&schedule_to(&serve(router).await)).await;
+        let slow = impatient
+            .deliver(&schedule_to(&serve(router).await), no_slots())
+            .await;
         let message = "the target did not answer in time".to_owned();
         assert_eq!(slow, Err(DeliveryError::Temporary(message)));
 
@@ -267,7 +326,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        let unreachable = local_target().deliver(&schedule_to(&url)).await;
+        let unreachable = local_target().deliver(&schedule_to(&url), no_slots()).await;
         let message = "could not connect to the target".to_owned();
         assert_eq!(unreachable, Err(DeliveryError::Temporary(message)));
     }
@@ -279,7 +338,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("https://{}", listener.local_addr().unwrap());
         let started = std::time::Instant::now();
-        let result = local_target().deliver(&schedule_to(&url)).await;
+        let result = local_target().deliver(&schedule_to(&url), no_slots()).await;
         let message = "could not connect to the target".to_owned();
         assert_eq!(result, Err(DeliveryError::Temporary(message)));
         let took = started.elapsed();
@@ -291,15 +350,47 @@ mod tests {
 
     #[tokio::test]
     async fn a_name_that_resolves_to_a_private_address_is_refused() {
-        let resolve = |policy| PolicyResolver(policy).resolve("localhost".parse().unwrap());
+        let resolve = |policy| {
+            let resolver = PolicyResolver { policy, look_up };
+            SLOTS.sync_scope(no_slots(), || {
+                resolver.resolve("localhost".parse().unwrap())
+            })
+        };
         assert!(resolve(TargetPolicy::Any).await.is_ok());
         assert!(resolve(TargetPolicy::Public).await.is_err());
     }
 
     #[tokio::test]
+    async fn a_lookup_keeps_its_slots_until_it_ends() {
+        static MAY_END: AtomicBool = AtomicBool::new(false);
+        fn hang(_: &str) -> io::Result<Vec<SocketAddr>> {
+            while !MAY_END.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(io::ErrorKind::TimedOut.into())
+        }
+        let target = HttpTarget::with_look_up(TargetPolicy::Any, Duration::from_secs(10), hang);
+        let (target, slots) = (target.unwrap(), no_slots());
+        let schedule = schedule_to("http://hanging.example/");
+        let delivery = target.deliver(&schedule, slots.clone());
+        let waited = tokio::time::timeout(Duration::from_millis(200), delivery).await;
+        let holders = Arc::strong_count(&slots);
+        // Before any check, because a test that fails waits for the thread.
+        MAY_END.store(true, Relaxed);
+        // Nobody waited any more, and the thread was still busy.
+        assert!(waited.is_err());
+        assert_eq!(holders, 2);
+        while Arc::strong_count(&slots) > 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
     async fn the_policy_is_checked_again_at_delivery() {
         let target = HttpTarget::new(TargetPolicy::Public, Duration::from_secs(1)).unwrap();
-        let result = target.deliver(&schedule_to("https://10.0.0.1/")).await;
+        let result = target
+            .deliver(&schedule_to("https://10.0.0.1/"), no_slots())
+            .await;
         assert!(matches!(result, Err(DeliveryError::Permanent(_))));
     }
 

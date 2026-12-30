@@ -18,6 +18,9 @@ const WAITING_PER_SLOT: usize = 10;
 /// that the index takes to drop it. Forgetting one too early costs a read.
 const SETTLED_PAUSE: Duration = Duration::from_secs(10);
 
+/// How often the entries that need not be left alone any more are removed.
+const CLEANUP_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Bounds the memory used for entries to be left alone.
 const MAX_REMEMBERED: usize = 50_000;
 
@@ -34,8 +37,9 @@ const MAX_REMEMBERED: usize = 50_000;
 pub struct Backlog {
     /// No tenant has an empty queue.
     waiting: BTreeMap<Name, TenantQueue>,
-    /// Targets with more schedules than could be kept.
-    cut_short: BTreeSet<DueTarget>,
+    /// For each shard, the targets of which it has schedules that could not be
+    /// kept.
+    cut_short: BTreeMap<u32, BTreeSet<DueTarget>>,
     /// The turn goes to the next name after this one. Unlike a position in a
     /// list, that stays right whatever polls add in the meantime.
     last_served: Option<Name>,
@@ -44,6 +48,7 @@ pub struct Backlog {
     tenants: Slots<Name>,
     targets: Slots<DueTarget>,
     not_now: NotNow,
+    next_cleanup: Instant,
 }
 
 /// The waiting schedules of one tenant. Each target has a queue of its own, so
@@ -57,14 +62,17 @@ struct TenantQueue {
     last_served: Option<DueTarget>,
 }
 
-/// Permission to work on one schedule. Dropping it ends the work.
+/// The slots of a tenant and of its target.
+pub type TenantSlots = (Slot<Name>, Slot<DueTarget>);
+
+/// Permission to work on one schedule. Dropping it ends the work, and frees the
+/// slots unless somebody else still has them.
 pub struct Started {
     pub due: DueSchedule,
     not_now: NotNow,
     /// Until when to leave the entry alone after the work has ended.
     until: Option<Instant>,
-    _tenant_slot: Slot<Name>,
-    _target_slot: Slot<DueTarget>,
+    slots: Arc<TenantSlots>,
 }
 
 impl TenantQueue {
@@ -117,13 +125,14 @@ impl Backlog {
     pub fn new(slots_per_tenant: usize, slots_per_target: usize) -> Self {
         Self {
             waiting: BTreeMap::new(),
-            cut_short: BTreeSet::new(),
+            cut_short: BTreeMap::new(),
             last_served: None,
             max_per_tenant: slots_per_tenant.saturating_mul(WAITING_PER_SLOT),
             max_per_target: slots_per_target.saturating_mul(WAITING_PER_SLOT),
             tenants: Slots::new(slots_per_tenant),
             targets: Slots::new(slots_per_target),
             not_now: NotNow::default(),
+            next_cleanup: Instant::now(),
         }
     }
 
@@ -146,20 +155,27 @@ impl Backlog {
                 None
             };
             if let Some(target) = too_long {
-                queue.pop_last(&target);
-                self.cut_short.insert(target);
+                // This may be another one than `due`, and from another shard.
+                if let Some(dropped) = queue.pop_last(&target) {
+                    let cut_short = self.cut_short.entry(dropped.shard).or_default();
+                    cut_short.insert(target);
+                }
             }
         }
     }
 
-    /// Whether a target has run out of waiting schedules although more are due,
-    /// so that slots may be idle until the next poll.
-    pub fn has_run_dry(&self) -> bool {
-        self.cut_short.iter().any(|target| {
-            !self.has_waiting(target)
-                && self.tenants.has_free(&target.tenant)
-                && self.targets.has_free(target)
-        })
+    /// Whether a target has run out of waiting schedules although the shard has
+    /// more, so that slots may be idle until the next poll of it.
+    pub fn has_run_dry(&self, shard: u32) -> bool {
+        self.cut_short
+            .get(&shard)
+            .into_iter()
+            .flatten()
+            .any(|target| {
+                !self.has_waiting(target)
+                    && self.tenants.has_free(&target.tenant)
+                    && self.targets.has_free(target)
+            })
     }
 
     fn has_waiting(&self, target: &DueTarget) -> bool {
@@ -168,12 +184,21 @@ impl Backlog {
             .is_some_and(|queue| queue.by_target.contains_key(target))
     }
 
-    /// To be called before each poll, which answers what `has_run_dry` asked.
-    pub fn prepare_for_poll(&mut self) {
-        let mut cut_short = std::mem::take(&mut self.cut_short);
-        cut_short.retain(|target| self.has_waiting(target));
-        self.cut_short = cut_short;
-        self.not_now.forget_old(Instant::now());
+    /// To be called before each poll of a shard, which answers what
+    /// `has_run_dry` asked.
+    pub fn prepare_for_poll(&mut self, shard: u32) {
+        if let Some(mut cut_short) = self.cut_short.remove(&shard) {
+            cut_short.retain(|target| self.has_waiting(target));
+            if !cut_short.is_empty() {
+                self.cut_short.insert(shard, cut_short);
+            }
+        }
+        // Going through all of them for every shard would be wasteful.
+        let now = Instant::now();
+        if now >= self.next_cleanup {
+            self.next_cleanup = now + CLEANUP_INTERVAL;
+            self.not_now.forget_old(now);
+        }
     }
 
     /// When the next schedule comes due that is not due at `now`.
@@ -220,8 +245,7 @@ impl Backlog {
             due,
             not_now: self.not_now.clone(),
             until: None,
-            _tenant_slot: tenant_slot,
-            _target_slot: target_slot,
+            slots: Arc::new((tenant_slot, target_slot)),
         })
     }
 
@@ -244,6 +268,11 @@ impl Backlog {
 }
 
 impl Started {
+    /// A share of the slots, for work that may go on after this has ended.
+    pub fn slots(&self) -> Arc<TenantSlots> {
+        self.slots.clone()
+    }
+
     /// Ends the work on an entry that is out of date from now on.
     pub fn settled(self) {
         self.leave_alone_for(SETTLED_PAUSE);
@@ -309,6 +338,7 @@ mod tests {
                 tenant: name(tenant),
                 host: "one.example".to_owned(),
             },
+            shard: 0,
         }
     }
 
@@ -401,7 +431,7 @@ mod tests {
         assert_eq!(started(&start_all(&mut backlog)), [retry]);
 
         tokio::time::sleep(SETTLED_PAUSE).await;
-        backlog.prepare_for_poll();
+        backlog.prepare_for_poll(0);
         assert!(backlog.not_now.lock().is_empty());
     }
 
@@ -411,13 +441,13 @@ mod tests {
         backlog.add((0..30).rev().map(|id| due("a", id)));
         assert_eq!(backlog.waiting[&name("a")].len, WAITING_PER_SLOT);
         for id in 0..WAITING_PER_SLOT as u32 {
-            assert!(!backlog.has_run_dry());
+            assert!(!backlog.has_run_dry(0));
             assert_eq!(backlog.next_to_deliver(LATER).unwrap().due, due("a", id));
         }
-        assert!(backlog.has_run_dry());
+        assert!(backlog.has_run_dry(0));
         // If the poll finds nothing more, there is no reason for another.
-        backlog.prepare_for_poll();
-        assert!(!backlog.has_run_dry());
+        backlog.prepare_for_poll(0);
+        assert!(!backlog.has_run_dry(0));
     }
 
     #[test]
@@ -458,6 +488,38 @@ mod tests {
         assert!(served);
     }
 
+    #[test]
+    fn only_the_shards_that_have_more_are_polled_sooner() {
+        let mut backlog = Backlog::new(1, 1);
+        let mut found: Vec<_> = (0..WAITING_PER_SLOT as u32 + 2)
+            .map(|id| due("a", id))
+            .collect();
+        // Shard 1 has the two latest, and those have no room.
+        let latest = found.len() - 2;
+        found[latest..].iter_mut().for_each(|due| due.shard = 1);
+        found.reverse();
+        backlog.add(found);
+        while backlog.next_to_deliver(LATER).is_some() {}
+        assert!(!backlog.has_run_dry(0));
+        assert!(backlog.has_run_dry(1));
+        backlog.prepare_for_poll(0);
+        assert!(backlog.has_run_dry(1));
+        backlog.prepare_for_poll(1);
+        assert!(!backlog.has_run_dry(1));
+    }
+
+    #[test]
+    fn a_slot_is_in_use_until_everybody_has_let_go() {
+        let mut backlog = Backlog::new(1, 1);
+        backlog.add(all(&[("a", 1), ("a", 2)]));
+        let first = backlog.next_to_deliver(LATER).unwrap();
+        let slots = first.slots();
+        first.settled();
+        assert!(backlog.next_to_deliver(LATER).is_none());
+        drop(slots);
+        assert!(backlog.next_to_deliver(LATER).is_some());
+    }
+
     /// Otherwise a target that hangs would make the server poll faster.
     #[test]
     fn a_target_without_a_free_slot_has_not_run_dry() {
@@ -467,9 +529,9 @@ mod tests {
             backlog.next_to_deliver(LATER).unwrap();
         }
         let last = backlog.next_to_deliver(LATER).unwrap();
-        assert!(!backlog.has_run_dry());
+        assert!(!backlog.has_run_dry(0));
         drop(last);
-        assert!(backlog.has_run_dry());
+        assert!(backlog.has_run_dry(0));
     }
 
     proptest! {
@@ -486,7 +548,7 @@ mod tests {
             for (step, (tenant, host, ends, count)) in steps.into_iter().enumerate() {
                 let (tenant, host) = (["a", "b"][tenant], ["w", "x", "y", "z"][host]);
                 let id = step as u32 * 10;
-                backlog.prepare_for_poll();
+                backlog.prepare_for_poll(0);
                 backlog.add((0..count).map(|n| due_at_host(tenant, host, id + n)));
                 if !running.is_empty() {
                     running.remove(ends % running.len());
@@ -535,7 +597,7 @@ mod tests {
             for (step, (tenant, ends, polls)) in steps.into_iter().enumerate() {
                 if polls {
                     let id = step as u32 * 10;
-                    backlog.prepare_for_poll();
+                    backlog.prepare_for_poll(0);
                     backlog.add((0..3).map(|n| due(tenants[tenant], id + n)));
                 }
                 if !running.is_empty() {
