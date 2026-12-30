@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::domain::Schedule;
 
 pub use http::{HttpDelivery, IDEMPOTENCY_KEY, SCHEDULE_ATTEMPT, SCHEDULE_NAME, SCHEDULE_TIME};
-pub use policy::TargetPolicy;
+pub use policy::{AllowedAddresses, TargetPolicy};
 
 /// Something that can deliver events. Another kind of target, such as a queue,
 /// is another implementation of this trait.

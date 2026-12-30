@@ -1151,21 +1151,30 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     </tbody>
   </table>
 </div>
+<h3>What an operator can decide</h3>
+<p>
+  An operator can block a host for all tenants, or allow it.
+  Such a rule covers the host and all names below it, and the most specific rule counts.
+  The rules are in the table, and every server keeps them in memory, as it does with the API keys.
+  They are checked when a schedule is accepted and again before every attempt, so blocking a host also stops what was accepted before.
+  With the setting <code>only_allowed_hosts</code>, a host needs a rule that allows it.
+</p>
+<p>
+  No rule can allow a private address.
+  The address checks apply to allowed hosts as well.
+</p>
+
 <h3>What these checks cannot do</h3>
 <ul>
   <li>
     <strong>Internal systems with a public address.</strong>
     The service cannot know that such an address is yours.
-    Run it in a network from which only the internet and DynamoDB can be reached.
+    List it in <code>delivery.blocked_addresses</code>, and run the service in a network from which only the internet and DynamoDB can be reached.
   </li>
   <li>
     <strong>Somebody else’s website.</strong>
     Nobody has to prove that a target belongs to them, so a caller can send events to a stranger.
     The slots of a tenant limit how many at once.
-  </li>
-  <li>
-    <strong>Unwanted sites.</strong>
-    There is no list of hosts that are blocked.
   </li>
   <li>
     <strong>Proof for the target.</strong>
@@ -1339,7 +1348,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 </div>
 <h3 id="data">What data is stored where</h3>
 <p>
-  The table holds schedules, shard leases, a list of the running servers and API keys, and three indexes over the schedules.
+  The table holds schedules, shard leases, a list of the running servers, API keys and rules for hosts, and three indexes over the schedules.
   It is the only data whose loss would matter.
 </p>
 <figure>
@@ -1546,6 +1555,14 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>
           Until an operator removes them.
           Each server reads all of them when it starts and again once a minute, so the other servers apply a change within about a minute.
+        </td>
+      </tr>
+      <tr>
+        <td>Rules for hosts</td>
+        <td>DynamoDB table, one item each, and the memory of every server</td>
+        <td>
+          Until an operator removes them.
+          They reach the servers in the same way as API keys.
         </td>
       </tr>
       <tr>
@@ -1772,6 +1789,11 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td><code>api-keys~&lt;first digit of the hash></code></td>
         <td><code>&lt;hash></code>, the SHA-256 of the key in hexadecimal</td>
       </tr>
+      <tr>
+        <td>Rule for a host</td>
+        <td><code>hosts</code></td>
+        <td><code>&lt;hash></code>, the SHA-256 of the host in hexadecimal, because a host name has characters that a sort key cannot have</td>
+      </tr>
     </tbody>
   </table>
 </div>
@@ -1952,6 +1974,24 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td><code>createdAt</code></td>
         <td>Number</td>
         <td>When the key was added.</td>
+      </tr>
+      <tr class="g">
+        <th colspan="3">Rule for a host</th>
+      </tr>
+      <tr>
+        <td><code>host</code></td>
+        <td>String</td>
+        <td>The host, in lower case and without a port.</td>
+      </tr>
+      <tr>
+        <td><code>hostAccess</code></td>
+        <td>String</td>
+        <td><code>allowed</code> or <code>blocked</code>, for the host and all names below it.</td>
+      </tr>
+      <tr>
+        <td><code>createdAt</code></td>
+        <td>Number</td>
+        <td>When the rule was set.</td>
       </tr>
     </tbody>
   </table>

@@ -92,7 +92,7 @@ impl ScheduleRequestBody {
     }
 
     /// Returns the request of an update.
-    pub fn into_update(self, policy: TargetPolicy) -> Result<Request, ApiError> {
+    pub fn into_update(self, policy: &TargetPolicy) -> Result<Request, ApiError> {
         match self.into_request(policy)? {
             (request, None) => Ok(request),
             (_, Some(_)) => Err(invalid(
@@ -102,7 +102,10 @@ impl ScheduleRequestBody {
     }
 
     /// Returns the request and the client token.
-    pub fn into_request(self, policy: TargetPolicy) -> Result<(Request, Option<String>), ApiError> {
+    pub fn into_request(
+        self,
+        policy: &TargetPolicy,
+    ) -> Result<(Request, Option<String>), ApiError> {
         let zone = match &self.schedule_expression_timezone {
             Some(name) => Zone::try_from(name.clone())
                 .map_err(|error| invalid(format!("ScheduleExpressionTimezone: {error}")))?,
@@ -222,7 +225,7 @@ impl FlexibleTimeWindow {
 }
 
 impl TargetBody {
-    fn parse(self, policy: TargetPolicy) -> Result<Target, ApiError> {
+    fn parse(self, policy: &TargetPolicy) -> Result<Target, ApiError> {
         if self.input.len() > MAX_INPUT_BYTES {
             return Err(invalid(format!(
                 "Target.Input is longer than {MAX_INPUT_BYTES} bytes"
@@ -531,6 +534,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::delivery::AllowedAddresses;
     use crate::domain::Run;
     use crate::test_support::{test_request, test_schedule};
 
@@ -552,7 +556,7 @@ mod tests {
 
     fn parse(body: &Value) -> Result<(Request, Option<String>), String> {
         ScheduleRequestBody::parse(body.to_string().as_bytes())
-            .and_then(|body| body.into_request(TargetPolicy::Public))
+            .and_then(|body| body.into_request(&TargetPolicy::with(AllowedAddresses::Public)))
             .map_err(|error| match error {
                 ApiError::Validation(message) => message,
                 other => panic!("unexpected error {other:?}"),

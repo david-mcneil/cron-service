@@ -77,4 +77,5 @@ These were calculated from the limits that AWS documents. They have not been mea
 | ID | What | Consequence |
 |---|---|---|
 | L-NONE-1 | Pending schedules of a tenant | A tenant can fill the table, at the rate of L-API-3 |
+| L-NONE-3 | Rules for hosts | Every server reads all of them once a minute. Only operators can add them. |
 | L-NONE-2 | Runs of a tenant per day | See L-LOAD-3 |

@@ -5,6 +5,7 @@
 
 mod api_key;
 mod cron;
+mod host;
 mod id;
 mod name;
 mod page;
@@ -16,6 +17,7 @@ mod window;
 mod zone;
 
 pub use api_key::{ApiKey, KeyHash};
+pub use host::{Host, HostAccess, HostRule};
 pub use id::{ClaimId, EventId, ScheduleId, ServerId};
 pub use name::Name;
 pub use page::{ListPosition, Listed, SchedulePage};

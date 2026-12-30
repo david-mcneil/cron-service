@@ -1,4 +1,4 @@
-//! Stores schedules, shard leases and API keys as key-value items.
+//! Stores schedules, shard leases, API keys and rules for hosts as key-value items.
 //!
 //! This is the only module that knows how items are laid out:
 //!
@@ -9,6 +9,7 @@
 //! | Shard lease | `servers` | `shard<shard>` |
 //! | Running server | `servers` | `server<server id>` |
 //! | API key | `api-keys~<first digit>` | the hash of the key |
+//! | Rule for a host | `hosts` | the hash of the host |
 //!
 //! The item of a schedule keeps what was accepted (`schedule`) apart from how
 //! far its delivery has got (`progress`). A delivery writes `progress` and the
@@ -37,6 +38,7 @@ mod api_keys;
 mod due;
 mod encoding;
 mod error;
+mod host_rules;
 mod inputs;
 mod keys;
 mod leases;
@@ -56,6 +58,7 @@ pub use api_keys::{AddKeyOutcome, ApiKeyStorage, KEY_PARTS};
 pub use due::{DuePage, DueSchedule, DueTarget};
 pub use encoding::pick_shard;
 pub use error::StorageError;
+pub use host_rules::HostRuleStorage;
 pub use leases::{Lease, LeaseStorage, Leases, Presence};
 pub use schedules::{CreateOutcome, ScheduleStorage, StoredSchedule};
 
@@ -97,6 +100,9 @@ mod attribute {
     pub const INPUT_KEY: &str = "inputKey";
     pub const INPUT: &str = "input";
 
+    pub const HOST: &str = "host";
+    pub const HOST_ACCESS: &str = "hostAccess";
+
     pub const LEASE_OWNER: &str = "leaseOwner";
     pub const LEASE_UNTIL: &str = "leaseUntil";
     pub const RUNNING_SINCE: &str = "runningSince";
@@ -124,6 +130,8 @@ pub fn table_schema(table_name: &str) -> TableSchema {
         (attribute::PROGRESS, String),
         (attribute::INPUT_KEY, String),
         (attribute::INPUT, String),
+        (attribute::HOST, String),
+        (attribute::HOST_ACCESS, String),
         (attribute::LEASE_OWNER, String),
         (attribute::LEASE_UNTIL, Integer),
         (attribute::RUNNING_SINCE, Integer),

@@ -149,6 +149,21 @@ curl -X PUT "$server/admin/keys/$hash" -H "Authorization: Bearer $admin_key" -d 
 - A development server has the key `dev` for the tenant `dev`, and the admin key `admin`.
 - Every server keeps all keys in memory, so checking one needs no call to the store.
 
+### Allowing and blocking hosts
+
+An operator can block a host for all tenants, or allow it:
+
+```sh
+curl -X PUT "$server/admin/hosts/example.com" -H "Authorization: Bearer $admin_key" -d '{"Access":"BLOCKED"}'
+```
+
+- A rule covers the host, on every port, and all names below it. If several rules match, the most specific one counts. With `example.com` blocked and `hooks.example.com` allowed, events can go to the second only.
+- A schedule with a blocked host is refused with status 400. One that was accepted earlier fails at its next attempt, without a retry. A recurring schedule goes on, and each of its runs fails.
+- `GET /admin/hosts` lists all rules, and `DELETE /admin/hosts/{host}` removes one. The server that handles a call applies it at once, and the others follow within about a minute.
+- With `delivery.only_allowed_hosts = true`, a host needs a rule that allows it.
+- A rule for a name says nothing about its addresses. `delivery.blocked_addresses` in the configuration lists ranges of addresses that events never go to, whatever name leads there.
+- No rule can allow a private address.
+
 ### Stopping a tenant
 
 `DELETE /admin/tenants/{Tenant}/schedules` cancels up to 100 schedules of a tenant, whatever they are doing. An attempt in progress can still reach its target. The answer has the number that were `Stopped`, and a `NextToken` if there may be more:
@@ -185,7 +200,7 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 | `crates/kv` | The storage interface, an in-memory store, and the tests that every store must pass |
 | `crates/kv-dynamodb` | The same interface on DynamoDB |
 | `crates/cron-service/src/domain` | The rules: windows, recurrence, retries and the state machine, without any I/O |
-| `.../storage` | How schedules, API keys and shard leases are stored |
+| `.../storage` | How schedules, API keys, rules for hosts and shard leases are stored |
 | `.../service.rs` | Create, update, get, list and cancel |
 | `.../api_keys.rs` | The keys of tenants, kept in memory |
 | `.../api` | HTTP, JSON, access and limits |

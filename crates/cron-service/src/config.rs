@@ -1,14 +1,17 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
+use ipnet::IpNet;
 use serde::Deserialize;
 use thiserror::Error;
 
 use crate::api;
-use crate::delivery::TargetPolicy;
+use crate::delivery::{AllowedAddresses, TargetPolicy};
 use crate::dispatcher;
 use crate::domain::{END_MARGIN, KeyHash};
+use crate::host_rules::KnownHosts;
 use crate::settings::{days, milliseconds, require, require_positive};
 
 /// For the lookups that the store's client makes, and for reading files.
@@ -78,6 +81,11 @@ pub struct DeliverySettings {
     pub timeout: Duration,
     /// Allows plain HTTP and private addresses. For development only.
     pub allow_any_address: bool,
+    /// Ranges of public addresses that events must not go to, such as those of
+    /// internal services that have one.
+    pub blocked_addresses: Vec<IpNet>,
+    /// Refuses every host that the operator has not allowed.
+    pub only_allowed_hosts: bool,
     /// How long schedules are kept after they have finished.
     #[serde(rename = "retention_days", deserialize_with = "days")]
     pub retention: Duration,
@@ -88,17 +96,24 @@ impl Default for DeliverySettings {
         Self {
             timeout: Duration::from_secs(10),
             allow_any_address: false,
+            blocked_addresses: Vec::new(),
+            only_allowed_hosts: false,
             retention: Duration::from_secs(7 * 24 * 60 * 60),
         }
     }
 }
 
 impl DeliverySettings {
-    pub fn target_policy(&self) -> TargetPolicy {
-        if self.allow_any_address {
-            TargetPolicy::Any
-        } else {
-            TargetPolicy::Public
+    pub fn target_policy(&self, hosts: Arc<KnownHosts>) -> TargetPolicy {
+        TargetPolicy {
+            addresses: if self.allow_any_address {
+                AllowedAddresses::Any
+            } else {
+                AllowedAddresses::Public
+            },
+            blocked_addresses: self.blocked_addresses.clone(),
+            hosts,
+            only_allowed_hosts: self.only_allowed_hosts,
         }
     }
 

@@ -18,6 +18,7 @@ clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["server-graceful", "service", "tokio"] }
+ipnet = { version = "2", features = ["serde"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 kv = { path = "../kv" }
 kv-dynamodb = { path = "../kv-dynamodb", optional = true }

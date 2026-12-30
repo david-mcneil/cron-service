@@ -30,6 +30,7 @@ use tokio::time::Instant;
 use crate::api_keys::ApiKeys;
 use crate::delivery::TargetPolicy;
 use crate::domain::{KeyHash, Name};
+use crate::host_rules::HostRules;
 use crate::metrics::Metrics;
 use crate::service::ScheduleService;
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
@@ -119,17 +120,19 @@ impl Settings {
 pub struct Dependencies {
     pub service: ScheduleService,
     pub keys: Arc<ApiKeys>,
+    pub host_rules: Arc<HostRules>,
     /// The keys for the routes under `/admin`.
     pub admin_keys: HashSet<KeyHash>,
-    pub target_policy: TargetPolicy,
+    pub target_policy: Arc<TargetPolicy>,
     pub metrics: Metrics,
 }
 
 struct Api {
     service: ScheduleService,
     keys: Arc<ApiKeys>,
+    host_rules: Arc<HostRules>,
     admin_keys: HashSet<KeyHash>,
-    target_policy: TargetPolicy,
+    target_policy: Arc<TargetPolicy>,
     request_timeout: Duration,
     rate_limits: RateLimits,
     slots: Semaphore,
@@ -141,6 +144,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
     let Dependencies {
         service,
         keys,
+        host_rules,
         admin_keys,
         target_policy,
         metrics,
@@ -148,6 +152,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
     let api = Arc::new(Api {
         rate_limits: RateLimits::new(settings.requests_per_second, settings.burst),
         keys,
+        host_rules,
         admin_keys,
         target_policy,
         request_timeout: settings.request_timeout,
@@ -163,6 +168,11 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
             put(admin::add_key)
                 .get(admin::get_key)
                 .delete(admin::remove_key),
+        )
+        .route("/admin/hosts", get(admin::list_hosts))
+        .route(
+            "/admin/hosts/{host}",
+            put(admin::set_host).delete(admin::remove_host),
         )
         .route(
             "/admin/tenants/{tenant}/schedules",
@@ -303,7 +313,7 @@ async fn create_schedule(
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
     let (request, client_token) =
-        ScheduleRequestBody::parse(&read_body(body)?)?.into_request(api.target_policy)?;
+        ScheduleRequestBody::parse(&read_body(body)?)?.into_request(&api.target_policy)?;
     let schedule = api
         .service
         .create(tenant, name, request, client_token)
@@ -319,7 +329,7 @@ async fn update_schedule(
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
     let body = ScheduleRequestBody::parse(&read_body(body)?)?;
-    let request = body.into_update(api.target_policy)?;
+    let request = body.into_update(&api.target_policy)?;
     let schedule = api.service.update(&tenant, &name, request).await?;
     Ok(Json(schedule.into()))
 }

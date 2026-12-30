@@ -51,7 +51,7 @@ tokio::task_local! {
 /// Delivers events as HTTP POST requests. A 2xx answer accepts the event.
 pub struct HttpDelivery {
     client: Client,
-    policy: TargetPolicy,
+    policy: Arc<TargetPolicy>,
     kept_hosts: KeptHosts,
     lookups: Arc<Lookups>,
 }
@@ -60,7 +60,7 @@ impl HttpDelivery {
     /// Keeps up to `max_idle` connections to each host for the next events. If
     /// that is less than the deliveries it gets at once, most are not reused.
     pub fn new(
-        policy: TargetPolicy,
+        policy: Arc<TargetPolicy>,
         timeout: Duration,
         max_idle: usize,
         random: Arc<Random>,
@@ -69,7 +69,7 @@ impl HttpDelivery {
     }
 
     fn with_look_up(
-        policy: TargetPolicy,
+        policy: Arc<TargetPolicy>,
         timeout: Duration,
         max_idle: usize,
         random: Arc<Random>,
@@ -77,7 +77,7 @@ impl HttpDelivery {
     ) -> Result<Self, reqwest::Error> {
         let lookups = Arc::new(Lookups::new(look_up));
         let resolver = PolicyResolver {
-            policy,
+            policy: policy.clone(),
             lookups: lookups.clone(),
             random,
         };
@@ -260,7 +260,7 @@ fn classify(status: StatusCode) -> Result<(), DeliveryError> {
 /// the name beforehand would leave a gap in which its owner could point it at
 /// a different address.
 struct PolicyResolver {
-    policy: TargetPolicy,
+    policy: Arc<TargetPolicy>,
     lookups: Arc<Lookups>,
     random: Arc<Random>,
 }
@@ -271,7 +271,7 @@ struct NoUsableAddress;
 
 impl Resolve for PolicyResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let (policy, lookups) = (self.policy, self.lookups.clone());
+        let (policy, lookups) = (self.policy.clone(), self.lookups.clone());
         let slots = SLOTS.try_with(HeldSlots::clone);
         let random = self.random.clone();
         Box::pin(async move {
@@ -306,6 +306,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
+    use crate::delivery::AllowedAddresses;
     use crate::test_support::test_schedule;
 
     /// Starts a server and returns its address.
@@ -331,8 +332,16 @@ mod tests {
         Arc::new(Random::from_seed(1))
     }
 
+    fn any() -> Arc<TargetPolicy> {
+        TargetPolicy::with(AllowedAddresses::Any)
+    }
+
+    fn public() -> Arc<TargetPolicy> {
+        TargetPolicy::with(AllowedAddresses::Public)
+    }
+
     fn local_target() -> HttpDelivery {
-        HttpDelivery::new(TargetPolicy::Any, Duration::from_secs(10), 10, random()).unwrap()
+        HttpDelivery::new(any(), Duration::from_secs(10), 10, random()).unwrap()
     }
 
     #[tokio::test]
@@ -412,8 +421,7 @@ mod tests {
             "/",
             post(async || tokio::time::sleep(Duration::from_secs(60)).await),
         );
-        let impatient =
-            HttpDelivery::new(TargetPolicy::Any, Duration::from_millis(100), 10, random()).unwrap();
+        let impatient = HttpDelivery::new(any(), Duration::from_millis(100), 10, random()).unwrap();
         let slow = impatient
             .deliver(&schedule_to(&serve(router).await), no_slots())
             .await;
@@ -459,8 +467,8 @@ mod tests {
                 resolver.resolve("localhost".parse().unwrap())
             })
         };
-        assert!(resolve(TargetPolicy::Any).await.is_ok());
-        assert!(resolve(TargetPolicy::Public).await.is_err());
+        assert!(resolve(any()).await.is_ok());
+        assert!(resolve(public()).await.is_err());
     }
 
     #[tokio::test]
@@ -559,13 +567,7 @@ mod tests {
             }
             Err(io::ErrorKind::TimedOut.into())
         }
-        let target = HttpDelivery::with_look_up(
-            TargetPolicy::Any,
-            Duration::from_secs(10),
-            10,
-            random(),
-            hang,
-        );
+        let target = HttpDelivery::with_look_up(any(), Duration::from_secs(10), 10, random(), hang);
         let (target, slots) = (target.unwrap(), no_slots());
         let schedule = schedule_to("http://hanging.example/");
         let delivery = target.deliver(&schedule, slots.clone());
@@ -583,8 +585,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_policy_is_checked_again_at_delivery() {
-        let target =
-            HttpDelivery::new(TargetPolicy::Public, Duration::from_secs(1), 10, random()).unwrap();
+        let target = HttpDelivery::new(public(), Duration::from_secs(1), 10, random()).unwrap();
         let result = target
             .deliver(&schedule_to("https://10.0.0.1/"), no_slots())
             .await;
@@ -608,12 +609,12 @@ mod tests {
         };
         // It answers without TLS.
         let url = serve(Router::new()).await.replace("http:", "https:");
-        let error = error_from(TargetPolicy::Any, &url).await;
+        let error = error_from(any(), &url).await;
         assert!(error.contains("secure connection"), "{error}");
 
         // The same answer for both keeps the names of internal hosts private.
-        let unknown = error_from(TargetPolicy::Public, "https://unknown.example/").await;
-        let internal = error_from(TargetPolicy::Public, "https://local.example/").await;
+        let unknown = error_from(public(), "https://unknown.example/").await;
+        let internal = error_from(public(), "https://local.example/").await;
         assert!(unknown.contains("looked up"), "{unknown}");
         assert_eq!(unknown, internal);
     }
@@ -625,7 +626,7 @@ mod tests {
             Ok(addresses.map(|address| address.parse().unwrap()).into())
         }
         let resolver = PolicyResolver {
-            policy: TargetPolicy::Any,
+            policy: any(),
             lookups: Arc::new(Lookups::new(several)),
             random: random(),
         };
@@ -673,13 +674,7 @@ mod tests {
             LOOKUPS.fetch_add(1, SeqCst);
             Ok(vec![SocketAddr::from(([127, 0, 0, 1], 0))])
         }
-        let target = HttpDelivery::with_look_up(
-            TargetPolicy::Any,
-            Duration::from_secs(5),
-            0,
-            random(),
-            local,
-        );
+        let target = HttpDelivery::with_look_up(any(), Duration::from_secs(5), 0, random(), local);
         let target = target.unwrap();
         let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let unreachable = closed.local_addr().unwrap().port();

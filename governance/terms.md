@@ -13,6 +13,7 @@ The words of this service. Code, logs, documents and conversations use them with
 | Run | One time that a rule gives, with all attempts to deliver its event | `Run` |
 | Attempt | One request to a target, with its outcome | `attempts` |
 | Target | The URL that an event is sent to, and its input. For limits: one host that a tenant's events go to. | `Target`, `DueTarget` |
+| Rule for a host | The decision of an operator that events may or may not go to a host and the names below it | `HostRule` |
 | Window | The time in which the caller allows an event to start | `Window` |
 | Run delay | How long after its time each run of a recurring schedule fires. The service picks it within the window. | `run_delay` |
 | Lateness | How long after its fire time an event is first attempted | `cron_lateness_seconds` |

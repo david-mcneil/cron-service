@@ -7,6 +7,7 @@
 //! name, is stored under its hash.
 
 use kv::Key;
+use sha2::{Digest, Sha256};
 
 use crate::domain::{Name, ScheduleId, Timestamp};
 
@@ -15,6 +16,12 @@ const SCHEDULE: &str = "schedule";
 
 pub fn partition<const N: usize>(parts: [&str; N]) -> String {
     parts.join(SEPARATOR)
+}
+
+/// Stands for a text that a sort key cannot contain.
+pub fn hash_of(text: &str) -> String {
+    let hash = Sha256::digest(text);
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Each schedule has a partition to itself, so writes spread over the store

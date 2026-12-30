@@ -34,11 +34,16 @@ struct TestServer {
 
 impl TestServer {
     async fn start() -> Self {
+        Self::start_with("").await
+    }
+
+    async fn start_with(delivery_settings: &str) -> Self {
         let config = Config::parse(&format!(
             r#"
             listen = "127.0.0.1:0"
             admin_keys = ["{ADMIN_HASH}"]
             store = {{ kind = "memory" }}
+            delivery = {{ {delivery_settings} }}
             "#
         ));
         let server = Server::start(config.unwrap()).await.unwrap();
@@ -249,4 +254,59 @@ async fn a_tenant_cannot_reach_the_schedules_of_another() {
     assert_eq!(untouched["State"], "SCHEDULED");
     assert_eq!(untouched["Target"]["Input"], "of acme");
     assert_ne!(untouched["EventId"], created["EventId"]);
+}
+
+#[tokio::test]
+async fn an_operator_decides_which_hosts_can_be_used() {
+    let server = TestServer::start_with("only_allowed_hosts = false").await;
+    let strict = TestServer::start_with("only_allowed_hosts = true").await;
+    let set = async |server: &TestServer, host: &str, access: &str| {
+        let path = format!("/admin/hosts/{host}");
+        let body = json!({ "Access": access });
+        let (status, _) = server.call(ADMIN, Method::PUT, &path, Some(&body)).await;
+        status
+    };
+    let create = async |server: &TestServer, name: &str, host: &str| {
+        let mut body = body(&format!("https://{host}/"), "{}");
+        body["ScheduleExpression"] = "rate(1 day)".into();
+        body["StartDate"] = "2027-12-01T00:00:00".into();
+        let path = format!("/schedules/{name}");
+        let (status, _) = server.call(ACME.0, Method::POST, &path, Some(&body)).await;
+        status
+    };
+    let (ok, refused) = (StatusCode::OK, StatusCode::BAD_REQUEST);
+
+    assert_eq!(set(&server, "Example.COM", "BLOCKED").await, ok);
+    assert_eq!(set(&server, "ok.example.com", "ALLOWED").await, ok);
+    assert_eq!(create(&server, "a", "example.com").await, refused);
+    assert_eq!(create(&server, "a", "EXAMPLE.com.:8443").await, refused);
+    assert_eq!(create(&server, "a", "hooks.example.com").await, refused);
+    assert_eq!(create(&server, "b", "ok.example.com").await, ok);
+    assert_eq!(create(&server, "c", "example.org").await, ok);
+    let (_, list) = server.call(ADMIN, Method::GET, "/admin/hosts", None).await;
+    let hosts = list["Hosts"].as_array().unwrap();
+    let hosts: Vec<_> = hosts.iter().map(|h| (&h["Host"], &h["Access"])).collect();
+    assert_eq!(
+        json!(hosts),
+        json!([["example.com", "BLOCKED"], ["ok.example.com", "ALLOWED"]])
+    );
+    let path = "/admin/hosts/example.com";
+    let (status, _) = server.call(ADMIN, Method::DELETE, path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(create(&server, "a", "example.com").await, ok);
+
+    // With the other setting, a host needs a rule. A rule is still no way into
+    // the network of the service.
+    assert_eq!(create(&strict, "a", "example.com").await, refused);
+    assert_eq!(set(&strict, "example.com", "ALLOWED").await, ok);
+    assert_eq!(create(&strict, "a", "example.com").await, ok);
+    assert_eq!(set(&strict, "127.0.0.1", "ALLOWED").await, ok);
+    assert_eq!(create(&strict, "b", "127.0.0.1").await, refused);
+
+    // Only for operators, and only for hosts.
+    let body = json!({ "Access": "ALLOWED" });
+    let (status, _) = server.call(ACME.0, Method::PUT, path, Some(&body)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(set(&server, "*.example.com", "BLOCKED").await, refused);
+    assert_eq!(set(&server, "example.com", "SOMETIMES").await, refused);
 }

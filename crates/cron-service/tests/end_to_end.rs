@@ -512,3 +512,26 @@ async fn an_operator_can_list_and_stop_the_schedules_of_a_tenant() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
     }
 }
+
+/// The schedule was accepted before the operator blocked its host.
+#[tokio::test]
+async fn blocking_a_host_ends_the_attempts() {
+    let server = TestServer::start().await;
+    let body = server.body(0, "blocked?status=503");
+    server.create("blocked", &body).await;
+    let started = Instant::now();
+    while server.get("blocked").await["LastError"].is_null() {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let response = server
+        .client
+        .put(format!("{}/admin/hosts/127.0.0.1", server.url))
+        .bearer_auth(dev::ADMIN_KEY)
+        .json(&json!({ "Access": "BLOCKED" }))
+        .send();
+    assert_eq!(response.await.unwrap().status(), StatusCode::OK);
+    let failed = server.wait_for_state("blocked", "FAILED").await;
+    let error = failed["LastError"].as_str().unwrap();
+    assert!(error.contains("operator"), "{error}");
+}

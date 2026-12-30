@@ -20,12 +20,14 @@ use crate::connections;
 use crate::delivery::HttpDelivery;
 use crate::dispatcher::{Dependencies, Dispatcher};
 use crate::domain::{KeyHash, Name};
+use crate::host_rules::HostRules;
 use crate::metered_store::MeteredStore;
 use crate::metrics::Metrics;
 use crate::random::Random;
 use crate::service::ScheduleService;
 use crate::storage::{
-    ApiKeyStorage, LeaseStorage, ScheduleStorage, StorageError, check_access, table_schema,
+    ApiKeyStorage, HostRuleStorage, LeaseStorage, ScheduleStorage, StorageError, check_access,
+    table_schema,
 };
 
 const MEMORY_TABLE: &str = "schedules";
@@ -65,6 +67,8 @@ pub struct Server {
     dispatcher: JoinHandle<()>,
     /// Keeps the API keys up to date.
     keys: JoinHandle<()>,
+    /// Keeps the rules for hosts up to date.
+    host_rules: JoinHandle<()>,
     drain_timeout: Duration,
 }
 
@@ -97,6 +101,10 @@ impl Server {
             let added = keys.add(hash, tenant).await;
             added.map_err(StartError::DevelopmentKey)?;
         }
+        let host_rules = HostRuleStorage::new(store.clone());
+        let host_rules = HostRules::load(host_rules, clock.clone(), random.clone()).await?;
+        let host_rules = Arc::new(host_rules);
+        let target_policy = Arc::new(config.delivery.target_policy(host_rules.known()));
         let stop = CancellationToken::new();
         let schedules = Arc::new(ScheduleStorage::new(
             store.clone(),
@@ -105,7 +113,7 @@ impl Server {
 
         let drain_timeout = config.dispatcher.drain_timeout;
         let target = HttpDelivery::new(
-            config.delivery.target_policy(),
+            target_policy.clone(),
             config.delivery.timeout,
             config.dispatcher.delivery_slots_per_target,
             random.clone(),
@@ -127,8 +135,9 @@ impl Server {
             api::Dependencies {
                 service: ScheduleService::new(schedules, clock, random),
                 keys: keys.clone(),
+                host_rules: host_rules.clone(),
                 admin_keys: config.admin_keys,
-                target_policy: config.delivery.target_policy(),
+                target_policy,
                 metrics,
             },
         )
@@ -159,6 +168,7 @@ impl Server {
             api,
             dispatcher: tokio::spawn(dispatcher.run(stop.clone())),
             keys: tokio::spawn(keys.run(stop.clone())),
+            host_rules: tokio::spawn(host_rules.run(stop.clone())),
             stop: stop.drop_guard(),
             drain_timeout,
         })
@@ -177,6 +187,9 @@ impl Server {
             result = &mut self.api => tracing::error!(?result, "the API stopped"),
             result = &mut self.dispatcher => tracing::error!(?result, "the dispatcher stopped"),
             result = &mut self.keys => tracing::error!(?result, "reading the API keys stopped"),
+            result = &mut self.host_rules => {
+                tracing::error!(?result, "reading the rules for hosts stopped");
+            }
         }
     }
 

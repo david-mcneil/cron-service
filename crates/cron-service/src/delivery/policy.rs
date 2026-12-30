@@ -1,17 +1,32 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 
+use ipnet::IpNet;
 use thiserror::Error;
-use url::{Host, Url};
+use url::Url;
+
+use crate::domain::HostAccess;
+use crate::host_rules::KnownHosts;
 
 const MAX_URL_LENGTH: usize = 2048;
 
-/// Decides which addresses events may be sent to.
+/// Decides which targets events may be sent to.
 ///
 /// Callers choose the URLs, and this service calls them from inside its own
 /// network. Without a check, a caller could reach internal services or a
 /// cloud provider's metadata service, which hands out credentials.
+pub struct TargetPolicy {
+    pub addresses: AllowedAddresses,
+    /// Public addresses that are refused as well.
+    pub blocked_addresses: Vec<IpNet>,
+    /// The operator's rules. They cannot allow what the addresses rule out.
+    pub hosts: Arc<KnownHosts>,
+    /// Whether a host needs a rule that allows it.
+    pub only_allowed_hosts: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TargetPolicy {
+pub enum AllowedAddresses {
     /// HTTPS to public addresses.
     Public,
     /// Any address, and plain HTTP. For development only.
@@ -28,40 +43,47 @@ pub enum TargetNotAllowed {
     Credentials,
     #[error("the target URL must have a public address")]
     Address,
+    #[error("the operator of this service does not allow the host of the target URL")]
+    Host,
 }
 
 impl TargetPolicy {
     /// Checks everything that can be known without looking up the host name.
-    pub fn check_url(self, url: &Url) -> Result<(), TargetNotAllowed> {
+    pub fn check_url(&self, url: &Url) -> Result<(), TargetNotAllowed> {
         if url.as_str().len() > MAX_URL_LENGTH {
             return Err(TargetNotAllowed::TooLong);
         }
         if !url.username().is_empty() || url.password().is_some() {
             return Err(TargetNotAllowed::Credentials);
         }
-        match (self, url.scheme()) {
-            (_, "https") | (Self::Any, "http") => {}
+        match (self.addresses, url.scheme()) {
+            (_, "https") | (AllowedAddresses::Any, "http") => {}
             _ => return Err(TargetNotAllowed::Scheme),
         }
-        let allowed = match url.host() {
-            Some(Host::Domain(_)) => true,
-            Some(Host::Ipv4(address)) => self.allows(address.into()),
-            Some(Host::Ipv6(address)) => self.allows(address.into()),
+        let has_allowed_address = match url.host() {
+            Some(url::Host::Domain(_)) => true,
+            Some(url::Host::Ipv4(address)) => self.allows(address.into()),
+            Some(url::Host::Ipv6(address)) => self.allows(address.into()),
             None => false,
         };
-        if allowed {
-            Ok(())
-        } else {
-            Err(TargetNotAllowed::Address)
+        if !has_allowed_address {
+            return Err(TargetNotAllowed::Address);
+        }
+        match self.hosts.access_to(url) {
+            Some(HostAccess::Allowed) => Ok(()),
+            None if !self.only_allowed_hosts => Ok(()),
+            Some(HostAccess::Blocked) | None => Err(TargetNotAllowed::Host),
         }
     }
 
-    pub fn allows(self, address: IpAddr) -> bool {
-        match (self, address) {
-            (Self::Any, _) => true,
-            (Self::Public, IpAddr::V4(address)) => is_public_v4(address),
-            (Self::Public, IpAddr::V6(address)) => is_public_v6(address),
-        }
+    pub fn allows(&self, address: IpAddr) -> bool {
+        let address = address.to_canonical();
+        let is_in_range = match (self.addresses, address) {
+            (AllowedAddresses::Any, _) => true,
+            (AllowedAddresses::Public, IpAddr::V4(address)) => is_public_v4(address),
+            (AllowedAddresses::Public, IpAddr::V6(address)) => is_public_v6(address),
+        };
+        is_in_range && !self.blocked_addresses.iter().any(|b| b.contains(&address))
     }
 }
 
@@ -93,11 +115,25 @@ fn is_public_v6(address: Ipv6Addr) -> bool {
 }
 
 #[cfg(test)]
+impl TargetPolicy {
+    /// Without any rules of an operator.
+    pub fn with(addresses: AllowedAddresses) -> Arc<Self> {
+        Arc::new(Self {
+            addresses,
+            blocked_addresses: Vec::new(),
+            hosts: Arc::default(),
+            only_allowed_hosts: false,
+        })
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use AllowedAddresses::{Any, Public};
 
-    fn check(policy: TargetPolicy, url: &str) -> Result<(), TargetNotAllowed> {
-        policy.check_url(&url.parse().unwrap())
+    fn check(addresses: AllowedAddresses, url: &str) -> Result<(), TargetNotAllowed> {
+        TargetPolicy::with(addresses).check_url(&url.parse().unwrap())
     }
 
     #[test]
@@ -108,13 +144,13 @@ mod tests {
             "https://1.1.1.1/",
             "https://[2606:4700:4700::1111]/",
         ] {
-            assert_eq!(check(TargetPolicy::Public, url), Ok(()), "{url}");
+            assert_eq!(check(Public, url), Ok(()), "{url}");
         }
     }
 
     #[test]
     fn other_schemes_and_credentials_are_refused() {
-        let public = |url| check(TargetPolicy::Public, url);
+        let public = |url| check(Public, url);
         assert_eq!(public("http://example.com/"), Err(TargetNotAllowed::Scheme));
         assert_eq!(public("ftp://example.com/"), Err(TargetNotAllowed::Scheme));
         assert_eq!(
@@ -154,7 +190,7 @@ mod tests {
         ] {
             let url = format!("https://{host}/");
             assert_eq!(
-                check(TargetPolicy::Public, &url),
+                check(Public, &url),
                 Err(TargetNotAllowed::Address),
                 "{host}"
             );
@@ -163,10 +199,39 @@ mod tests {
 
     #[test]
     fn the_development_policy_allows_local_http() {
-        assert_eq!(check(TargetPolicy::Any, "http://127.0.0.1:8080/"), Ok(()));
+        assert_eq!(check(Any, "http://127.0.0.1:8080/"), Ok(()));
         assert_eq!(
-            check(TargetPolicy::Any, "file:///etc/passwd"),
+            check(Any, "file:///etc/passwd"),
             Err(TargetNotAllowed::Scheme)
         );
+    }
+
+    #[test]
+    fn blocked_ranges_are_refused() {
+        let policy = TargetPolicy {
+            blocked_addresses: vec![
+                "1.1.1.0/24".parse().unwrap(),
+                "2606:4700::/32".parse().unwrap(),
+            ],
+            ..Arc::into_inner(TargetPolicy::with(Any)).unwrap()
+        };
+        let allows = |address: &str| policy.allows(address.parse().unwrap());
+        assert!(!allows("1.1.1.1"));
+        assert!(!allows("::ffff:1.1.1.1"));
+        assert!(!allows("2606:4700::1"));
+        assert!(allows("1.1.2.1"));
+        assert!(allows("2606:4701::1"));
+        let url = "https://1.1.1.1/".parse().unwrap();
+        assert_eq!(policy.check_url(&url), Err(TargetNotAllowed::Address));
+    }
+
+    #[test]
+    fn hosts_can_need_a_rule() {
+        let policy = TargetPolicy {
+            only_allowed_hosts: true,
+            ..Arc::into_inner(TargetPolicy::with(Public)).unwrap()
+        };
+        let url = "https://example.com/".parse().unwrap();
+        assert_eq!(policy.check_url(&url), Err(TargetNotAllowed::Host));
     }
 }

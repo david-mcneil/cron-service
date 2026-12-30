@@ -59,6 +59,7 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 | ID | Promise | Tests |
 |---|---|---|
 | B-SEC-1 | A caller cannot make the service connect to an address that is not public. This is checked on the addresses of the connection itself, at every attempt. | `addresses_that_are_not_public_are_refused`, `a_name_that_resolves_to_a_private_address_is_refused`, `the_policy_is_checked_again_at_delivery`, `no_url_leads_into_the_network_of_the_service` |
+| B-SEC-5 | An operator can block a host and all names below it. No new schedule can use it, and no attempt is made for those that do. An allowed host still needs a public address. | `an_operator_decides_which_hosts_can_be_used`, `blocking_a_host_ends_the_attempts`, `the_most_specific_rule_counts`, `changed_rules_reach_every_server`, `blocked_ranges_are_refused` |
 | B-SEC-2 | Redirects are not followed. | `redirects_are_not_followed` |
 | B-SEC-3 | Errors do not reveal which names exist in the network of the service. | `an_error_says_what_is_wrong_with_the_target` |
 | B-SEC-4 | API keys are stored only as hashes. Keys and the inputs of events are never logged. | Not tested |

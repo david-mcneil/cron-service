@@ -1,5 +1,5 @@
-//! The routes with which an operator manages tenants: their API keys and their
-//! schedules.
+//! The routes with which an operator manages tenants, meaning their API keys and
+//! their schedules, and the hosts that events can go to.
 //!
 //! Those for keys take the hash of a key and never see the key itself. The
 //! caller chooses the key, so a call whose answer was lost can simply be
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::error::ApiError;
 use super::json::{ListSchedulesBody, StopSchedulesBody, StopSchedulesQuery};
 use super::{Api, ListQuery, read_body, read_query};
-use crate::domain::{ApiKey, KeyHash, Name};
+use crate::domain::{ApiKey, Host, HostAccess, HostRule, KeyHash, Name};
 use crate::storage::AddKeyOutcome;
 
 pub const MAX_BODY_BYTES: usize = 1024;
@@ -75,6 +75,78 @@ pub async fn remove_key(State(api): State<Arc<Api>>, hash: Hash) -> Result<Statu
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct SetHostBody {
+    access: AccessBody,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum AccessBody {
+    Allowed,
+    Blocked,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct HostBody {
+    host: String,
+    access: AccessBody,
+    creation_time: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct HostsBody {
+    hosts: Vec<HostBody>,
+}
+
+impl From<HostRule> for HostBody {
+    fn from(rule: HostRule) -> Self {
+        Self {
+            host: rule.host.to_string(),
+            access: match rule.access {
+                HostAccess::Allowed => AccessBody::Allowed,
+                HostAccess::Blocked => AccessBody::Blocked,
+            },
+            creation_time: rule.created_at.to_string(),
+        }
+    }
+}
+
+type HostInPath = Result<Path<String>, PathRejection>;
+
+pub async fn list_hosts(State(api): State<Arc<Api>>) -> Result<Json<HostsBody>, ApiError> {
+    let mut rules = api.host_rules.list().await?;
+    rules.sort_by(|a, b| a.host.cmp(&b.host));
+    let hosts = rules.into_iter().map(HostBody::from).collect();
+    Ok(Json(HostsBody { hosts }))
+}
+
+pub async fn set_host(
+    State(api): State<Arc<Api>>,
+    host: HostInPath,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<HostBody>, ApiError> {
+    let host = parse_host(host)?;
+    let body: SetHostBody = serde_json::from_slice(&read_body(body)?)
+        .map_err(|error| ApiError::Validation(error.to_string()))?;
+    let access = match body.access {
+        AccessBody::Allowed => HostAccess::Allowed,
+        AccessBody::Blocked => HostAccess::Blocked,
+    };
+    Ok(Json(api.host_rules.set(host, access).await?.into()))
+}
+
+pub async fn remove_host(
+    State(api): State<Arc<Api>>,
+    host: HostInPath,
+) -> Result<StatusCode, ApiError> {
+    api.host_rules.remove(&parse_host(host)?).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 type Tenant = Result<Path<String>, PathRejection>;
 
 pub async fn list_schedules(
@@ -97,6 +169,12 @@ pub async fn stop_schedules(
     let after = read_query(query)?.parse()?;
     let stopped = api.service.stop_some(&tenant, after.as_ref()).await?;
     Ok(Json(stopped.into()))
+}
+
+fn parse_host(host: HostInPath) -> Result<Host, ApiError> {
+    let Path(host) =
+        host.map_err(|_| ApiError::Validation("the host is not encoded correctly".to_owned()))?;
+    Host::try_from(host.as_str()).map_err(|error| ApiError::Validation(format!("the host {error}")))
 }
 
 fn parse_tenant(tenant: Tenant) -> Result<Name, ApiError> {

@@ -30,6 +30,8 @@ These were made while building, and explained in the documents. An engineer shou
 | D-AGT-4 | Limits hold for each server | Limits for the whole fleet | No coordination, and totals that depend on the number of servers |
 | D-AGT-5 | Every server keeps all API keys in memory | Reading a key for each request | A removed key works for up to about a minute |
 | D-AGT-6 | Only HTTPS and public addresses | Leaving this to the network | Internal targets are not possible |
+| D-AGT-8 | Rules for hosts are in the table and take effect within about a minute | Rules in the configuration, or read for each attempt | Blocking a host needs no restart, and no attempt waits for the table |
+| D-AGT-9 | Every host can be used unless a rule blocks it | Only allowed hosts, which `only_allowed_hosts` turns on | Tenants need no operator to add a target |
 | D-AGT-7 | A schedule with an unknown field is refused | Ignoring the field | P-OPS-1 |
 
 ## Accepted gaps
@@ -37,7 +39,6 @@ These were made while building, and explained in the documents. An engineer shou
 | ID | Gap | Risk |
 |---|---|---|
 | D-GAP-1 | A caller does not have to prove that a target belongs to them. | A tenant can send events to a stranger. |
-| D-GAP-2 | There is no list of blocked hosts. | An operator can only stop the whole tenant. |
 | D-GAP-3 | Deliveries are not signed. | A target cannot tell them from forged ones. |
 | D-GAP-4 | Nobody is told when an event fails. | Tenants have to ask for failed schedules. |
 | D-GAP-5 | All tenants share all servers, shards and one table. | A fault can reach everybody. There are no cells and no shuffle sharding. |

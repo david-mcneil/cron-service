@@ -23,6 +23,7 @@ mod delivery;
 pub mod dev;
 mod dispatcher;
 mod domain;
+mod host_rules;
 pub mod logs;
 mod metered_store;
 mod metrics;
