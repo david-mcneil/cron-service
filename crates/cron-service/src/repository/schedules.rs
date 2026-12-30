@@ -428,7 +428,7 @@ mod tests {
     use super::*;
     use crate::domain::{Event, PastRun, Recurrence, Run, Timing};
     use crate::repository::{SHARD_COUNT, table_schema};
-    use crate::test_support::{seconds, test_schedule};
+    use crate::test_support::{seconds, test_schedule, zone};
 
     const RETENTION: Duration = Duration::from_secs(100);
 
@@ -916,6 +916,7 @@ mod tests {
             end: None,
             window_minutes: 1,
         });
+        schedule.request.zone = zone("Europe/Berlin");
         schedule.run_delay = Duration::from_secs(7);
         schedule.first_fire_at = seconds(1007);
         schedule.progress = Progress {
@@ -954,6 +955,7 @@ mod tests {
                 "window_minutes": 1
             })
         );
+        assert_eq!(accepted["request"]["zone"], "Europe/Berlin");
         assert_eq!(accepted["run_delay_ms"], 7000);
         assert_eq!(
             json(attribute::PROGRESS)["run"],

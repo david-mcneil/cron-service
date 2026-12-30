@@ -47,9 +47,9 @@ impl TestServer {
     }
 
     /// A request for delivery to the inbox after some seconds.
-    fn body(&self, delay_seconds: u64, inbox_path: &str) -> Value {
+    fn body(&self, minutes_ahead: u64, inbox_path: &str) -> Value {
         json!({
-            "ScheduleExpression": in_seconds(delay_seconds),
+            "ScheduleExpression": in_minutes(minutes_ahead),
             "FlexibleTimeWindow": { "Mode": "OFF" },
             "Target": {
                 "Url": format!("{}/dev/inbox/{inbox_path}", self.url),
@@ -84,19 +84,19 @@ impl TestServer {
     }
 }
 
-fn in_seconds(seconds: u64) -> String {
-    let time: DateTime<Utc> = (SystemTime::now() + Duration::from_secs(seconds)).into();
-    time.format("at(%Y-%m-%dT%H:%M:%S)").to_string()
+/// With 0, the event is due since the start of this minute, so at once.
+fn in_minutes(minutes: u64) -> String {
+    let time: DateTime<Utc> = (SystemTime::now() + Duration::from_secs(60 * minutes)).into();
+    time.format("at(%Y-%m-%dT%H:%M:00)").to_string()
 }
 
 #[tokio::test]
-async fn an_event_is_delivered_once_at_its_time() {
+async fn an_event_is_delivered_once() {
     let server = TestServer::start().await;
-    let created = server.create("order-42", &server.body(3, "orders")).await;
+    let created = server.create("order-42", &server.body(0, "orders")).await;
     assert_eq!(created.status(), StatusCode::OK);
     let created: Value = created.json().await.unwrap();
     assert_eq!(created["State"], "SCHEDULED");
-    assert_eq!(server.inbox().await, Vec::<Value>::new());
 
     let delivered = server.wait_for_state("order-42", "DELIVERED").await;
     assert_eq!(delivered["Attempts"], 1);
@@ -155,7 +155,7 @@ async fn failed_events_can_be_listed() {
         assert!(server.create(name, &body).await.status().is_success());
         server.wait_for_state(name, "FAILED").await;
     }
-    server.create("later", &server.body(600, "orders")).await;
+    server.create("later", &server.body(10, "orders")).await;
 
     // Two events can fail in the same millisecond, so only the set is certain.
     let (mut names, mut query) = (Vec::new(), "State=FAILED&MaxResults=2".to_owned());
@@ -195,21 +195,37 @@ async fn failed_events_can_be_listed() {
 #[tokio::test]
 async fn a_cancelled_event_is_not_delivered() {
     let server = TestServer::start().await;
-    let body = server.body(3, "orders");
+    // It is due at once, but its target refuses it, so it is cancelled while it
+    // waits for a retry.
+    let body = server.body(0, "orders?status=503&times=100");
     assert!(server.create("a", &body).await.status().is_success());
-    for _ in 0..2 {
-        let request = server.request(Method::DELETE, "/schedules/a");
-        let cancelled: Value = request.send().await.unwrap().json().await.unwrap();
-        assert_eq!(cancelled["State"], "CANCELLED");
+    let started = Instant::now();
+    while server.inbox().await.is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    tokio::time::sleep(Duration::from_millis(3500)).await;
-    assert_eq!(server.inbox().await, Vec::<Value>::new());
+    let cancel = async || {
+        let request = server.request(Method::DELETE, "/schedules/a");
+        request.send().await.unwrap()
+    };
+    // Refused as long as an attempt is in progress.
+    while cancel().await.status() == StatusCode::CONFLICT {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let cancelled: Value = cancel().await.json().await.unwrap();
+    assert_eq!(cancelled["State"], "CANCELLED");
+
+    // Longer than the wait for any of the first retries.
+    let attempts = server.inbox().await.len();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(server.inbox().await.len(), attempts);
 }
 
 #[tokio::test]
 async fn a_repeated_create_call_is_recognised() {
     let server = TestServer::start().await;
-    let mut body = server.body(600, "orders");
+    let mut body = server.body(10, "orders");
     let first: Value = server.create("a", &body).await.json().await.unwrap();
     let second: Value = server.create("a", &body).await.json().await.unwrap();
     assert_eq!(first, second);
@@ -225,7 +241,7 @@ async fn a_repeated_create_call_is_recognised() {
 async fn bad_requests_get_a_clear_answer() {
     let server = TestServer::start().await;
     let status = async |request: RequestBuilder| request.send().await.unwrap().status();
-    let valid = server.body(600, "orders");
+    let valid = server.body(10, "orders");
 
     let mut unix_cron = valid.clone();
     unix_cron["ScheduleExpression"] = json!("cron(0 12 * * *)");
@@ -283,7 +299,7 @@ async fn health_and_metrics_need_no_key() {
 #[tokio::test]
 async fn a_server_can_be_stopped_with_deliveries_pending() {
     let server = TestServer::start().await;
-    server.create("a", &server.body(600, "orders")).await;
+    server.create("a", &server.body(10, "orders")).await;
     let started = Instant::now();
     server.server.stop().await;
     assert!(started.elapsed() < Duration::from_secs(5));

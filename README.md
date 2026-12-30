@@ -16,7 +16,7 @@ cargo run -- dev
 
 ```sh
 curl localhost:8080/schedules/hello -H 'Authorization: Bearer dev' -d '{
-  "ScheduleExpression": "at('$(date -u -d '+5 seconds' +%Y-%m-%dT%H:%M:%S)')",
+  "ScheduleExpression": "at('$(date -u +%Y-%m-%dT%H:%M:00)')",
   "FlexibleTimeWindow": { "Mode": "OFF" },
   "Target": { "Url": "http://localhost:8080/dev/inbox/hello", "Input": "{\"greeting\":\"hello\"}" }
 }'
@@ -24,7 +24,7 @@ curl localhost:8080/schedules/hello -H 'Authorization: Bearer dev'   # its state
 curl localhost:8080/dev/inbox                                        # what was delivered
 ```
 
-(On macOS, write the date as `date -u -v+5S +%Y-%m-%dT%H:%M:%S`.)
+Schedules are for whole minutes. This one is for the current minute, which has begun, so the event is delivered at once.
 
 The inbox is a target built into development mode. Add `?status=503&times=2` to its URL to make the first two attempts fail. `DELETE /dev/inbox` empties it.
 
@@ -49,6 +49,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 ```json
 {
   "ScheduleExpression": "at(2027-01-05T13:00:00)",
+  "ScheduleExpressionTimezone": "Europe/Berlin",
   "FlexibleTimeWindow": { "Mode": "FLEXIBLE", "MaximumWindowInMinutes": 15 },
   "Target": {
     "Url": "https://example.com/hook",
@@ -59,7 +60,10 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 }
 ```
 
-- Times are in UTC. Unknown fields are errors.
+- `ScheduleExpressionTimezone` is a name from the [IANA database](https://www.iana.org/time-zones), and `UTC` if it is left out. All other times, in requests and in answers, are in UTC.
+- Times in requests are whole minutes: their seconds have to be `00`.
+- An event is still accepted up to two minutes after its time or the end of its window, and is then delivered at once.
+- Unknown fields are errors.
 - With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, it fires at the given time. An event created, or due for a retry, less than about two seconds ahead can start up to about a second late, because a poll has to find it first.
 - An event that fires late because its create call arrived late still gets its full `MaximumEventAgeInSeconds`.
 - Without a `RetryPolicy`, an event is attempted up to 11 times, spread over about 7 to 14 minutes plus the time that the attempts take. `MaximumRetryAttempts` can be up to 20.
@@ -74,7 +78,14 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 - `rate(5 minutes)`: a number of minutes, hours or days. The first run is at `StartDate`, or at once if there is none.
 - `cron(0 9 ? * MON-FRI *)`: the fields are minutes, hours, day of month, month, day of week and year. Days of the week are `SUN` to `SAT` or 1 to 7, where 1 is Sunday. One of the two fields for days has to be `?`. Lists, ranges and steps such as `0/15` work; `L`, `W` and `#` do not.
 
-`StartDate` and `EndDate`, such as `2027-01-05T13:00:00`, are optional and limit the times of the runs. Both are included.
+`StartDate` and `EndDate`, such as `2027-01-05T13:00:00`, are optional and limit the times of the runs. Both are included, and both are in UTC whatever the time zone.
+
+Where clocks change, a `cron` rule follows the clocks of its time zone:
+
+- **When they are set forward,** a time that they skip is left out. A schedule for 2:30 does not run on that day. An `at(...)` for a skipped time is an error.
+- **When they are set back,** a time that comes twice counts once, the second time. This also applies to `at(...)`.
+- **A rule for every hour,** such as `cron(0/15 * * * ? *)`, goes on through both.
+- **A `rate` ignores clock changes.** `rate(1 day)` means 24 hours, so use `cron` for a fixed time of day.
 
 - **The window applies to each run.** The service picks a delay within the window once, when the schedule is created, and every run fires that long after its time.
 - **Runs of one schedule never overlap.** When the next run fires, retries of the one before it stop. If an attempt is still in progress at that moment, the next run waits for it.
@@ -176,6 +187,7 @@ target/release/cron-service serve --config config.toml
 - **Give a server access to the whole table:** `GetItem`, `Query` (also on the indexes), `PutItem`, `UpdateItem`, `DeleteItem` and `DescribeTimeToLive`, and with `create_table` also `CreateTable`, `DescribeTable` and `UpdateTimeToLive`. It tests its access when it starts, and exits if something is missing.
 - **Set the limit on open files** well above `api.max_connections`, `dispatcher.max_in_flight` and the connections to DynamoDB together. Idle connections to targets come on top: up to `max_in_flight_per_target` for each of about 100 hosts, so about 1,000 with the default settings.
 - **To stop a server,** take it out of the load balancer, then send SIGTERM. Allow it 25 seconds before you kill it. A server that is killed loses nothing, but callers with a request in flight have to repeat it.
+- **Update the time zone rules** when a country changes them. They are part of the program, through the library `chrono-tz`, so this takes a build with a newer version of it and a deployment. The next run of a schedule is worked out when the one before it ends, so a run that was already planned keeps its old time.
 - **To replace all servers,** for example with a new version, start and stop them one at a time, about 20 seconds apart. A new server needs that long to get its share of the shards. If you go faster, few servers do all the deliveries for a while.
 - **Alert on `cron_start_delay_seconds`,** which grows when events start late, on `cron_oldest_due_seconds`, which is how long the longest waiting event in the shards of a server has been due, on `cron_shards_held`, added up over all servers, staying below 64 for a minute, which means that nobody polls some shards, and on `cron_shard_polls_total{result="error"}`, which counts polls that failed. No single one of them covers every failure.
 - **Capacity:** a server makes at most `max_in_flight` deliveries at once, `max_in_flight_per_tenant` for one tenant, and `max_in_flight_per_target` for one host that a tenant's events go to. The second has to be smaller than the first, so that no tenant can use everything. The third keeps a slow or hanging target from holding up the tenant's other targets. With the default of 10, a tenant with a single target gets at most 100 deliveries per second from each server if the target answers in 100 ms, so raise it if your targets can take more. A server starts the next delivery as soon as one finishes. A poll reads at most `poll_limit` index entries per shard, and the next one continues where it ended. While there is more to find, the server polls ten times as often. With the default settings, a backlog of a million events in one shard therefore delays a new event there by a few minutes.
@@ -225,7 +237,7 @@ Earlier commits in this repository stored schedules in another form or had no `f
 
 ## Not included yet
 
-Time zones, listing the keys of a tenant, a limit on the runs of a tenant per day, listing schedules in other states, updating schedules, a notification when an event fails, targets other than HTTP, signed deliveries, and a limit on how many schedules a tenant can have pending.
+Listing the keys of a tenant, a limit on the runs of a tenant per day, listing schedules in other states, updating schedules, a notification when an event fails, targets other than HTTP, signed deliveries, and a limit on how many schedules a tenant can have pending.
 
 ## License
 

@@ -86,7 +86,7 @@ impl ScheduleService {
         client_token: Option<String>,
     ) -> Result<Schedule, ServiceError> {
         let now = self.clock.now();
-        let first = match self.first_run(&request.timing, now) {
+        let first = match self.first_run(&request, now) {
             Ok(first) => first,
             // This may be a repeat of a call that arrived in time. Its caller
             // has to learn that the schedule exists.
@@ -110,7 +110,9 @@ impl ScheduleService {
             run_delay: first.run_delay,
             progress: Progress {
                 run: first.run,
-                ..Progress::waiting_until(first.fire_at)
+                // Not earlier than now, so that a late call does not look
+                // like an event that has been waiting.
+                ..Progress::waiting_until(first.fire_at.max(now))
             },
         };
         match self.repository.create(&schedule, now).await? {
@@ -123,9 +125,9 @@ impl ScheduleService {
         }
     }
 
-    fn first_run(&self, timing: &Timing, now: Timestamp) -> Result<First, WindowError> {
+    fn first_run(&self, request: &Request, now: Timestamp) -> Result<First, WindowError> {
         let fraction = self.random.fraction();
-        match timing {
+        match &request.timing {
             Timing::Once(window) => {
                 window.check_open(now)?;
                 Ok(First {
@@ -135,7 +137,7 @@ impl ScheduleService {
                 })
             }
             Timing::Recurring(recurrence) => {
-                let FirstRun { time, delay } = recurrence.first_run(now, fraction)?;
+                let FirstRun { time, delay } = recurrence.first_run(now, request.zone, fraction)?;
                 Ok(First {
                     fire_at: time.plus(delay),
                     run_delay: delay,

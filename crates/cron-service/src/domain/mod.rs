@@ -13,6 +13,7 @@ mod retry;
 mod schedule;
 mod time;
 mod window;
+mod zone;
 
 pub use api_key::{ApiKey, KeyHash};
 pub use failed::{FailedPage, FailedPosition};
@@ -25,3 +26,4 @@ pub use schedule::{
 };
 pub use time::Timestamp;
 pub use window::{END_MARGIN, Window, WindowError};
+pub use zone::Zone;

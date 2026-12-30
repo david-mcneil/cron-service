@@ -929,6 +929,12 @@ ol.steps .where{display:block;font-size:.92rem}
     Without a window there is no delay, and schedules with the same rule fire at the same moment.
   </li>
   <li>
+    <strong>A <code>cron</code> rule follows the clocks of its time zone.</strong>
+    Only the rule is stored with the zone.
+    The time of the next run is stored in UTC, so the rest of the system does not deal with zones.
+    The rules of all zones are part of the program.
+  </li>
+  <li>
     <strong>Every run is an event of its own.</strong>
     Its <code>Idempotency-Key</code> consists of a random ID of the schedule and the time of the run, so a target can tell a repeated attempt from the next run.
   </li>

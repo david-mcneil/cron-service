@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::domain::{
-    Name, Progress, Request, RetryPolicy, Schedule, Target, Timestamp, Timing, Window,
+    Name, Progress, Request, RetryPolicy, Schedule, Target, Timestamp, Timing, Window, Zone,
 };
 
 pub fn seconds(seconds: i64) -> Timestamp {
@@ -18,6 +18,7 @@ pub fn name(text: &str) -> Name {
 pub fn test_request(start: Timestamp) -> Request {
     Request {
         timing: Timing::Once(Window::new(start, Duration::from_secs(60)).unwrap()),
+        zone: Zone::UTC,
         target: Target {
             url: "https://example.com/hook".parse().unwrap(),
             input: "{}".to_owned(),
@@ -42,4 +43,8 @@ pub fn test_schedule(schedule_name: &str) -> Schedule {
         run_delay: Duration::ZERO,
         progress: Progress::waiting_until(seconds(1000)),
     }
+}
+
+pub fn zone(name: &str) -> Zone {
+    name.to_owned().try_into().unwrap()
 }

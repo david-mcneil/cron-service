@@ -1478,7 +1478,7 @@ fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Time
     let Timing::Recurring(recurrence) = &schedule.request.timing else {
         unreachable!();
     };
-    let next = |time| recurrence.next_after(time, schedule.created_at);
+    let next = |time| recurrence.next_after(time, schedule.created_at, schedule.request.zone);
     let runs = std::iter::successors(next(calm.0), |time| next(*time));
     for time in runs.take_while(|time| *time < calm.1) {
         let id = format!("{}-{}", schedule.event_id, time.as_seconds());

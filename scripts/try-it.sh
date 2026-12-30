@@ -18,10 +18,11 @@ url=$(cat "$address_file")
 
 call() { curl --fail-with-body --max-time 10 --silent --show-error --noproxy '*' -H 'Authorization: Bearer dev' "$@" && echo; }
 
-# GNU date, then BSD date.
-time=$(date -u -d '+3 seconds' +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -v+3S +%Y-%m-%dT%H:%M:%S)
+# Schedules are for whole minutes. The current one has begun, so the event is
+# due at once.
+time=$(date -u +%Y-%m-%dT%H:%M:00)
 
-echo "--- Schedule an event for $time UTC. The first attempt will fail."
+echo "--- Schedule an event for $time UTC, which is now. The first attempt will fail."
 call "$url/schedules/hello" -d @- <<JSON
 {
   "ScheduleExpression": "at($time)",

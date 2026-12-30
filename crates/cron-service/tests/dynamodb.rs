@@ -4,6 +4,8 @@
 #![cfg(feature = "dynamodb")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, SystemTime};
 
 use axum::Router;
@@ -57,17 +59,23 @@ async fn a_server_does_not_start_without_its_table() {
     assert!(matches!(error, Some(StartError::Store(_))), "{error:?}");
 }
 
-/// Two servers share a table. The one that accepted the schedule goes away,
-/// and the other one delivers it.
+/// Two servers share a table. The one that accepted the schedule goes away
+/// before the target accepts the event, and the other one delivers it.
 #[tokio::test]
 #[ignore = "needs DynamoDB Local"]
 async fn a_schedule_outlives_the_server_that_accepted_it() {
     let (sender, mut received) = mpsc::channel(10);
+    let open = Arc::new(AtomicBool::new(false));
+    let is_open = open.clone();
     let hook = Router::new().route(
         "/hook",
         post(async move |headers: HeaderMap, body: String| {
+            if !is_open.load(Relaxed) {
+                return StatusCode::SERVICE_UNAVAILABLE;
+            }
             let id = headers["idempotency-key"].to_str().unwrap().to_owned();
             sender.send((id, body)).await.unwrap();
+            StatusCode::OK
         }),
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -80,7 +88,7 @@ async fn a_schedule_outlives_the_server_that_accepted_it() {
     add_key(&first).await;
     let second = Server::start(config(&table, false)).await.unwrap();
 
-    let time: DateTime<Utc> = (SystemTime::now() + Duration::from_secs(3)).into();
+    let time: DateTime<Utc> = SystemTime::now().into();
     // Large enough to be stored apart from the schedule.
     let input = "hello".repeat(2000);
     let client = Client::builder().no_proxy().build().unwrap();
@@ -88,7 +96,7 @@ async fn a_schedule_outlives_the_server_that_accepted_it() {
         .post(format!("http://{}/schedules/a", first.address()))
         .bearer_auth("secret")
         .json(&json!({
-            "ScheduleExpression": time.format("at(%Y-%m-%dT%H:%M:%S)").to_string(),
+            "ScheduleExpression": time.format("at(%Y-%m-%dT%H:%M:00)").to_string(),
             "FlexibleTimeWindow": { "Mode": "OFF" },
             "Target": { "Url": hook_url, "Input": input }
         }))
@@ -100,6 +108,7 @@ async fn a_schedule_outlives_the_server_that_accepted_it() {
         .unwrap();
     assert_eq!(created["State"], "SCHEDULED");
     first.stop().await;
+    open.store(true, Relaxed);
 
     let delivery = tokio::time::timeout(Duration::from_secs(30), received.recv());
     let (event_id, body) = delivery.await.unwrap().unwrap();
@@ -132,13 +141,13 @@ async fn failed_schedules_are_listed_page_by_page() {
     add_key(&server).await;
     let client = Client::builder().no_proxy().build().unwrap();
     let url = format!("http://{}/schedules", server.address());
-    let time: DateTime<Utc> = (SystemTime::now() + Duration::from_secs(1)).into();
+    let time: DateTime<Utc> = SystemTime::now().into();
     for name in ["a", "b", "c"] {
         let created = client
             .post(format!("{url}/{name}"))
             .bearer_auth("secret")
             .json(&json!({
-                "ScheduleExpression": time.format("at(%Y-%m-%dT%H:%M:%S)").to_string(),
+                "ScheduleExpression": time.format("at(%Y-%m-%dT%H:%M:00)").to_string(),
                 "FlexibleTimeWindow": { "Mode": "OFF" },
                 "Target": { "Url": hook_url }
             }))

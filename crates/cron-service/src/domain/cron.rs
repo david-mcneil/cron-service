@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
-use chrono::{DateTime, Datelike, Days, Months, NaiveDate, NaiveTime, TimeDelta, Timelike};
+use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike};
 
-use super::Timestamp;
+use super::{Timestamp, Zone};
 
 const MONTHS: [&str; 12] = [
     "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
@@ -12,7 +12,7 @@ const MONTHS: [&str; 12] = [
 /// 0.
 const WEEKDAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
 
-/// The six fields `minutes hours day-of-month month day-of-week year`, in UTC.
+/// The six fields `minutes hours day-of-month month day-of-week year`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cron {
     minutes: BTreeSet<u32>,
@@ -64,9 +64,41 @@ impl Cron {
         })
     }
 
-    /// The first matching minute after `after`, or `None` if there is none.
-    pub fn next_after(&self, after: Timestamp) -> Option<Timestamp> {
-        let after = DateTime::from_timestamp_millis(after.as_millis())?.naive_utc();
+    /// The first moment after `after` at which clocks in `zone` show a matching
+    /// time, or `None` if there is none.
+    ///
+    /// Times that a clock change skips are left out. Of a time that comes
+    /// twice, only the second one counts, as in EventBridge. A rule for every
+    /// hour is not about the time of day, though, and it goes on through both.
+    pub fn next_after(&self, after: Timestamp, zone: Zone) -> Option<Timestamp> {
+        let next = self.next_by(after, zone, Zone::latest);
+        if self.hours.len() < 24 {
+            return next;
+        }
+        let next_earliest = self.next_by(after, zone, Zone::earliest);
+        next.into_iter().chain(next_earliest).min()
+    }
+
+    /// Like `next_after`, with `to_time` to choose between two moments at which
+    /// clocks show the same.
+    fn next_by(
+        &self,
+        after: Timestamp,
+        zone: Zone,
+        to_time: fn(Zone, NaiveDateTime) -> Option<Timestamp>,
+    ) -> Option<Timestamp> {
+        let local = zone.local(after)?;
+        // If clocks will show this again, and that is the one that counts, then
+        // the same is true of times just before it.
+        let until_again = to_time(zone, local)?.since(after);
+        let start = local - TimeDelta::from_std(until_again).ok()?;
+        std::iter::successors(self.next_local(start), |local| self.next_local(*local))
+            .filter_map(|local| to_time(zone, local))
+            .find(|time| *time > after)
+    }
+
+    /// The first matching minute after `after`, whatever the zone.
+    fn next_local(&self, after: NaiveDateTime) -> Option<NaiveDateTime> {
         let next_minute = after.with_second(0)?.with_nanosecond(0)? + TimeDelta::minutes(1);
         let (mut date, mut from) = (next_minute.date(), next_minute.time());
         // Ends because the number of years is limited.
@@ -81,8 +113,7 @@ impl Cron {
                 if self.days.contains(date)
                     && let Some(time) = self.time_from(from)
                 {
-                    let time = date.and_time(time).and_utc();
-                    return Some(Timestamp::from_millis(time.timestamp_millis()));
+                    return Some(date.and_time(time));
                 }
                 date.checked_add_days(Days::new(1))?
             };
@@ -172,6 +203,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::test_support::zone;
 
     fn at(text: &str) -> Timestamp {
         Timestamp::parse_utc(text).unwrap()
@@ -181,7 +213,8 @@ mod tests {
     fn next_three(fields: &str) -> Vec<String> {
         let cron = Cron::parse(fields).unwrap();
         let start = at("2027-01-05T10:30:00");
-        std::iter::successors(cron.next_after(start), |time| cron.next_after(*time))
+        let next = |time| cron.next_after(time, Zone::UTC);
+        std::iter::successors(next(start), |time| next(*time))
             .take(3)
             .map(|time| time.format_utc())
             .collect()
@@ -251,6 +284,58 @@ mod tests {
         }
     }
 
+    /// All times of a rule from noon to noon, in UTC, without the date.
+    fn in_one_day(fields: &str, zone_name: &str, noon: &str) -> Vec<String> {
+        let cron = Cron::parse(fields).unwrap();
+        let next = |time| cron.next_after(time, zone(zone_name));
+        let noon = at(noon);
+        std::iter::successors(next(noon), |time| next(*time))
+            .take_while(|time| time.since(noon).as_secs() < 24 * 60 * 60)
+            .map(|time| time.format_utc()[11..16].to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_time_of_day_stays_the_same_when_the_clocks_change() {
+        let nine = |noon| in_one_day("0 9 * * ? *", "Europe/Berlin", noon);
+        assert_eq!(nine("2027-03-26T12:00:00"), ["08:00"]);
+        assert_eq!(nine("2027-03-27T12:00:00"), ["07:00"]);
+        assert_eq!(nine("2027-10-29T12:00:00"), ["07:00"]);
+        assert_eq!(nine("2027-10-30T12:00:00"), ["08:00"]);
+    }
+
+    /// The example in the user guide of EventBridge Scheduler. Clocks in Los
+    /// Angeles go from 2:00 to 3:00, and in autumn from 2:00 to 1:00.
+    #[test]
+    fn a_skipped_time_is_left_out_and_a_repeated_one_runs_once() {
+        let (la, spring, autumn) = (
+            "America/Los_Angeles",
+            "2027-03-13T12:00:00",
+            "2027-11-06T12:00:00",
+        );
+        assert_eq!(in_one_day("30 2 * * ? *", la, spring), [""; 0]);
+        assert_eq!(in_one_day("30 2 * * ? *", la, autumn), ["10:30"]);
+        // It comes at 8:30 and 9:30 UTC.
+        assert_eq!(in_one_day("30 1 * * ? *", la, autumn), ["09:30"]);
+        assert_eq!(
+            in_one_day("0/20 1 * * ? *", la, autumn),
+            ["09:00", "09:20", "09:40"]
+        );
+    }
+
+    #[test]
+    fn a_rule_for_every_hour_has_no_gap_when_the_clocks_change() {
+        for (name, noon) in [
+            ("America/Los_Angeles", "2027-03-13T12:00:00"),
+            ("America/Los_Angeles", "2027-11-06T12:00:00"),
+            // By half an hour.
+            ("Australia/Lord_Howe", "2027-04-03T12:00:00"),
+        ] {
+            let times = in_one_day("0/30 * * * ? *", name, noon);
+            assert_eq!(times.len(), 47, "{name} {noon}: {times:?}");
+        }
+    }
+
     #[test]
     fn an_expression_can_have_no_next_time() {
         for fields in ["0 0 1 1 ? 2026", "0 0 30 2 ? *", "30 10 5 1 ? 2027"] {
@@ -300,9 +385,9 @@ mod tests {
         ) {
             let cron = Cron::parse(&format!("{minute}/{minute_step} {hour} ? * {weekday} *"));
             let start = Timestamp::from_millis(start * 1000 + 1);
-            let found = cron.unwrap().next_after(start).unwrap();
+            let found = cron.unwrap().next_after(start, Zone::UTC).unwrap();
             let matches = |time: i64| {
-                let time = DateTime::from_timestamp(time * 60, 0).unwrap();
+                let time = Zone::UTC.local(Timestamp::from_millis(time * 60_000)).unwrap();
                 time.minute() >= minute
                     && (time.minute() - minute).is_multiple_of(minute_step)
                     && time.hour() == hour
@@ -311,6 +396,34 @@ mod tests {
             let first = start.as_seconds().div_euclid(60) + 1;
             let expected = (first..first + 8 * 24 * 60).find(|time| matches(*time)).unwrap();
             prop_assert_eq!(found, Timestamp::from_millis(expected * 60_000));
+        }
+
+        /// Compares with trying every minute, near changes of the clocks.
+        #[test]
+        fn agrees_with_a_search_in_every_zone(
+            zone_name in prop::sample::select(vec![
+                "Europe/Berlin", "America/New_York", "Australia/Lord_Howe", "Asia/Kathmandu",
+            ]),
+            transition in prop::sample::select(vec![
+                "2027-03-28T01:00:00", "2027-10-31T01:00:00", "2027-03-14T07:00:00",
+                "2027-11-07T06:00:00", "2027-04-03T15:00:00", "2027-10-02T15:30:00",
+            ]),
+            offset in -180i64..180,
+            minute_step in 1u32..60,
+            hours in prop::sample::select(vec!["*", "1", "2", "0-2", "2-23"]),
+        ) {
+            let zone = zone(zone_name);
+            let cron = Cron::parse(&format!("0/{minute_step} {hours} * * ? *")).unwrap();
+            let start = at(transition).as_seconds() / 60 + offset;
+            let time = |minutes: i64| Timestamp::from_millis(minutes * 60_000);
+            let matches = |time: Timestamp| {
+                let local = zone.local(time).unwrap();
+                cron.minutes.contains(&local.minute())
+                    && cron.hours.contains(&local.hour())
+                    && (hours == "*" || zone.latest(local) == Some(time))
+            };
+            let expected = (start + 1..start + 3 * 24 * 60).map(time).find(|t| matches(*t));
+            prop_assert_eq!(cron.next_after(time(start), zone), expected);
         }
     }
 }

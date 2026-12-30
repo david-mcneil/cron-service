@@ -504,11 +504,10 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         </td>
       </tr>
       <tr>
-        <td>Add time zones to recurring schedules</td>
+        <td>Change what happens when clocks change</td>
         <td>
-          <a href="crates/cron-service/src/domain/cron.rs"><code>Cron::next_after</code></a> works in UTC.
-          It would need the zone, and a rule for times that a clock change skips or repeats.
-          The zone becomes a field of <a href="crates/cron-service/src/domain/recurrence.rs"><code>Recurrence</code></a>.
+          <a href="crates/cron-service/src/domain/cron.rs"><code>Cron::next_after</code></a> decides which times count, with <code>earliest</code> and <code>latest</code> in <a href="crates/cron-service/src/domain/zone.rs"><code>domain/zone.rs</code></a>.
+          Two tests in the same file compare it with a search minute by minute.
         </td>
       </tr>
       <tr>
@@ -658,6 +657,14 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
           The current time comes from the standard library.
         </td>
         <td><a href="crates/cron-service/src/domain/time.rs"><code>domain/time.rs</code></a></td>
+      </tr>
+      <tr>
+        <td><code>chrono-tz</code></td>
+        <td>
+          The rules of all time zones, for <code>chrono</code>.
+          A country that changes its rules makes an update necessary.
+        </td>
+        <td><a href="crates/cron-service/src/domain/zone.rs"><code>domain/zone.rs</code></a></td>
       </tr>
       <tr>
         <td><code>sha2</code></td>

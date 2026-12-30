@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::cron::Cron;
-use super::{Timestamp, Window, WindowError};
+use super::{Timestamp, Window, WindowError, Zone};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const MAX_PERIOD: Duration = Duration::from_secs(366 * 24 * 60 * 60);
@@ -56,9 +56,12 @@ impl Rule {
 
     /// The first time after `after`. Rates count from `anchor`, which is itself
     /// such a time.
-    fn next_after(&self, after: Timestamp, anchor: Timestamp) -> Option<Timestamp> {
+    ///
+    /// A rate is the same in every zone: a day in it has 24 hours, even if the
+    /// clocks change.
+    fn next_after(&self, after: Timestamp, anchor: Timestamp, zone: Zone) -> Option<Timestamp> {
         match &self.kind {
-            Kind::Cron(cron) => cron.next_after(after),
+            Kind::Cron(cron) => cron.next_after(after, zone),
             Kind::Rate(_) if after < anchor => Some(anchor),
             Kind::Rate(period) => {
                 let period = i64::try_from(period.as_millis()).ok()?;
@@ -118,15 +121,21 @@ fn parse_rate(text: &str) -> Option<Duration> {
 }
 
 impl Recurrence {
-    /// The first time after `after`, for a schedule created at `created_at`.
-    pub fn next_after(&self, after: Timestamp, created_at: Timestamp) -> Option<Timestamp> {
+    /// The first time after `after`, for a schedule created at `created_at`
+    /// whose rule is about times in `zone`.
+    pub fn next_after(
+        &self,
+        after: Timestamp,
+        created_at: Timestamp,
+        zone: Zone,
+    ) -> Option<Timestamp> {
         let just_before = |time: Timestamp| time.minus(Duration::from_millis(1));
         let after = self
             .start
             .map_or(after, |start| after.max(just_before(start)));
         let next = self
             .rule
-            .next_after(after, self.start.unwrap_or(created_at))?;
+            .next_after(after, self.start.unwrap_or(created_at), zone)?;
         self.end.is_none_or(|end| next <= end).then_some(next)
     }
 
@@ -136,12 +145,17 @@ impl Recurrence {
     /// The fraction picks a moment in the window, and every run fires as long
     /// after its time as the first one. The time between two runs is therefore
     /// what the rule says, and schedules with the same rule stay apart.
-    pub fn first_run(&self, now: Timestamp, fraction: f64) -> Result<FirstRun, WindowError> {
+    pub fn first_run(
+        &self,
+        now: Timestamp,
+        zone: Zone,
+        fraction: f64,
+    ) -> Result<FirstRun, WindowError> {
         if let Some(start) = self.start {
             Window::new(start, Duration::ZERO)?.check_not_too_far(now)?;
         }
         let time = self
-            .next_after(now.minus(Duration::from_millis(1)), now)
+            .next_after(now.minus(Duration::from_millis(1)), now, zone)
             .ok_or(WindowError::NeverRuns)?;
         let window = Window::new(time, MINUTE * self.window_minutes)?;
         Ok(FirstRun {
@@ -197,7 +211,7 @@ mod tests {
     fn a_rate_counts_from_the_creation_or_the_start() {
         let mut every_minute = recurrence("rate(1 minute)");
         let next = |recurrence: &Recurrence, after| {
-            let next = recurrence.next_after(seconds(after), seconds(10));
+            let next = recurrence.next_after(seconds(after), seconds(10), Zone::UTC);
             next.map(|time| time.as_seconds())
         };
         assert_eq!(next(&every_minute, 9), Some(10));
@@ -216,11 +230,11 @@ mod tests {
         let mut hourly = recurrence("cron(0 * * * ? *)");
         hourly.start = Some(seconds(7200));
         assert_eq!(
-            hourly.next_after(seconds(5), seconds(0)),
+            hourly.next_after(seconds(5), seconds(0), Zone::UTC),
             Some(seconds(7200))
         );
         assert_eq!(
-            hourly.next_after(seconds(7200), seconds(0)),
+            hourly.next_after(seconds(7200), seconds(0), Zone::UTC),
             Some(seconds(10_800))
         );
     }
@@ -228,7 +242,7 @@ mod tests {
     #[test]
     fn the_first_run_is_picked_from_the_window() {
         let mut hourly = recurrence("cron(0 * * * ? *)");
-        let first = |recurrence: &Recurrence| recurrence.first_run(seconds(5), 1.0);
+        let first = |recurrence: &Recurrence| recurrence.first_run(seconds(5), Zone::UTC, 1.0);
         let run = |delay| FirstRun {
             time: seconds(3600),
             delay: Duration::from_secs(delay),

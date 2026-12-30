@@ -1,8 +1,10 @@
 use std::fmt;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDateTime, SecondsFormat};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Timelike};
 use serde::{Deserialize, Serialize};
+
+use super::Zone;
 
 /// A moment, in milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -38,19 +40,31 @@ impl Timestamp {
         Duration::from_millis(u64::try_from(millis).unwrap_or(0))
     }
 
-    /// Reads a UTC time such as `2027-01-05T13:00:00`.
-    pub fn parse_utc(text: &str) -> Option<Self> {
+    /// Reads a time such as `2027-01-05T13:00:00`, which is a moment only
+    /// together with a time zone.
+    pub fn parse_local(text: &str) -> Option<NaiveDateTime> {
         let time = NaiveDateTime::parse_from_str(text, LOCAL_FORMAT).ok()?;
-        let time = Self(time.and_utc().timestamp_millis());
-        // The parser also accepts spaces, missing zeros and a 60th second.
-        (time.format_utc() == text).then_some(time)
+        // The parser also accepts spaces and missing zeros, and a 60th second,
+        // which it returns as more than a second's worth of nanoseconds.
+        let is_exact = time.nanosecond() == 0 && time.format(LOCAL_FORMAT).to_string() == text;
+        is_exact.then_some(time)
     }
 
-    /// The opposite of [`Timestamp::parse_utc`]. Drops the milliseconds.
-    pub fn format_utc(self) -> String {
-        DateTime::from_timestamp_millis(self.0)
+    /// Reads such a time in UTC.
+    pub fn parse_utc(text: &str) -> Option<Self> {
+        Zone::UTC.latest(Self::parse_local(text)?)
+    }
+
+    /// What clocks in `zone` show, in the form that [`Timestamp::parse_local`]
+    /// reads. Drops the milliseconds.
+    pub fn format_local(self, zone: Zone) -> String {
+        zone.local(self)
             .map(|time| time.format(LOCAL_FORMAT).to_string())
             .unwrap_or_default()
+    }
+
+    pub fn format_utc(self) -> String {
+        self.format_local(Zone::UTC)
     }
 }
 

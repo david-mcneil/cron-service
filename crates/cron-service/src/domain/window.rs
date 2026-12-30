@@ -11,9 +11,11 @@ const MAX_AHEAD: Duration = Duration::from_secs(366 * 24 * 60 * 60);
 
 const MAX_LENGTH: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// How long after a window closes a request for it is still accepted. It
-/// allows for clock differences and for the time the request takes to arrive.
-const LATE_REQUEST_GRACE: Duration = Duration::from_secs(60);
+/// How long after a window closes a request for it is still accepted. Callers
+/// can only give whole minutes, so somebody who means "now" is late by up to
+/// one minute. The other one allows for clock differences and for the time the
+/// request takes to arrive.
+const LATE_REQUEST_GRACE: Duration = Duration::from_secs(2 * 60);
 
 /// Time kept free at the end of a window, so that an event is still on time
 /// when another server has to take over the shard it is in.
@@ -113,8 +115,8 @@ mod tests {
     fn accepts_requests_until_shortly_after_the_window_closes() {
         let window = Window::new(at(1000), MINUTE).unwrap();
         assert_eq!(window.check_open(at(0)), Ok(()));
-        assert_eq!(window.check_open(at(1060 + 60)), Ok(()));
-        assert_eq!(window.check_open(at(1060 + 61)), Err(WindowError::Closed));
+        assert_eq!(window.check_open(at(1060 + 120)), Ok(()));
+        assert_eq!(window.check_open(at(1060 + 121)), Err(WindowError::Closed));
     }
 
     #[test]

@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use chrono::Timelike;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -15,7 +16,7 @@ use super::error::ApiError;
 use crate::delivery::TargetPolicy;
 use crate::domain::{
     EventId, FailedPage, FailedPosition, Name, PastRun, Recurrence, Request, RetryPolicy, Rule,
-    Schedule, State, Target, Timestamp, Timing, Window,
+    Schedule, State, Target, Timestamp, Timing, Window, Zone,
 };
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -92,25 +93,24 @@ impl CreateScheduleBody {
 
     /// Returns the request and the client token.
     pub fn into_request(self, policy: TargetPolicy) -> Result<(Request, Option<String>), ApiError> {
-        if self
-            .schedule_expression_timezone
-            .as_ref()
-            .is_some_and(|zone| zone != "UTC")
-        {
-            return Err(invalid("ScheduleExpressionTimezone must be UTC"));
-        }
+        let zone = match &self.schedule_expression_timezone {
+            Some(name) => Zone::try_from(name.clone())
+                .map_err(|error| invalid(format!("ScheduleExpressionTimezone: {error}")))?,
+            None => Zone::UTC,
+        };
         if let Some(token) = &self.client_token {
             check_token(token)?;
         }
         let request = Request {
-            timing: self.timing()?,
+            timing: self.timing(zone)?,
+            zone,
             retry: self.target.retry_policy.parse()?,
             target: self.target.parse(policy)?,
         };
         Ok((request, self.client_token))
     }
 
-    fn timing(&self) -> Result<Timing, ApiError> {
+    fn timing(&self, zone: Zone) -> Result<Timing, ApiError> {
         let window_minutes = self.flexible_time_window.minutes()?;
         let expression = &self.schedule_expression;
         let bounds = [&self.start_date, &self.end_date];
@@ -121,17 +121,21 @@ impl CreateScheduleBody {
                 ));
             }
             let length = Duration::from_secs(u64::from(window_minutes) * 60);
-            let window = Window::new(parse_at(expression)?, length)
+            let window = Window::new(parse_at(expression, zone)?, length)
                 .map_err(|error| invalid(error.to_string()))?;
             return Ok(Timing::Once(window));
         }
         let rule = Rule::try_from(expression.clone())
             .map_err(|error| invalid(format!("ScheduleExpression: {error}")))?;
+        // In UTC whatever the zone, as in EventBridge.
         let parse_date = |date: &Option<String>| {
             let parse = |text| {
-                Timestamp::parse_utc(text).ok_or_else(|| {
-                    invalid("StartDate and EndDate must have the form yyyy-mm-ddThh:mm:ss")
-                })
+                Timestamp::parse_local(text)
+                    .filter(|local| local.second() == 0)
+                    .and_then(|local| Zone::UTC.latest(local))
+                    .ok_or_else(|| {
+                        invalid("StartDate and EndDate must have the form yyyy-mm-ddThh:mm:00")
+                    })
             };
             date.as_deref().map(parse).transpose()
         };
@@ -144,18 +148,26 @@ impl CreateScheduleBody {
     }
 }
 
-/// Reads `at(2027-01-05T13:00:00)`.
-fn parse_at(expression: &str) -> Result<Timestamp, ApiError> {
-    expression
+/// Reads `at(2027-01-05T13:00:00)`. Of a time that comes twice because the
+/// clocks are set back, this is the second one, as for cron expressions.
+fn parse_at(expression: &str, zone: Zone) -> Result<Timestamp, ApiError> {
+    let local = expression
         .strip_prefix("at(")
         .and_then(|rest| rest.strip_suffix(')'))
-        .and_then(Timestamp::parse_utc)
+        .and_then(Timestamp::parse_local)
+        .filter(|local| local.second() == 0)
         .ok_or_else(|| {
             invalid(
-                "ScheduleExpression must have the form at(yyyy-mm-ddThh:mm:ss), rate(...) or \
-                 cron(...)",
+                "ScheduleExpression must have the form at(yyyy-mm-ddThh:mm:00), with a whole \
+                 minute, rate(...) or cron(...)",
             )
-        })
+        })?;
+    zone.latest(local).ok_or_else(|| {
+        invalid(format!(
+            "ScheduleExpression: this time does not exist in {}, where the clocks skip it",
+            zone.name()
+        ))
+    })
 }
 
 fn check_token(token: &str) -> Result<(), ApiError> {
@@ -346,6 +358,7 @@ pub struct ScheduleBody {
     name: String,
     state: &'static str,
     schedule_expression: String,
+    schedule_expression_timezone: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     start_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -402,13 +415,14 @@ impl From<Schedule> for ScheduleBody {
         let (event_id, fire_time) = (schedule.run_id(), schedule.fire_at().to_string());
         let Request {
             timing,
+            zone,
             target,
             retry,
         } = schedule.request;
         let format_date = |date: Option<Timestamp>| date.map(Timestamp::format_utc);
         let (expression, start_date, end_date, window_minutes) = match timing {
             Timing::Once(window) => (
-                format!("at({})", window.start().format_utc()),
+                format!("at({})", window.start().format_local(zone)),
                 None,
                 None,
                 (window.length().as_secs() / 60) as u32,
@@ -441,6 +455,7 @@ impl From<Schedule> for ScheduleBody {
             name: schedule.name.into(),
             state,
             schedule_expression: expression,
+            schedule_expression_timezone: zone.name(),
             start_date,
             end_date,
             flexible_time_window: FlexibleTimeWindow::from_minutes(window_minutes),
@@ -478,7 +493,7 @@ mod tests {
 
     fn valid() -> Value {
         json!({
-            "ScheduleExpression": "at(1970-01-01T00:16:40)",
+            "ScheduleExpression": "at(1970-01-01T00:17:00)",
             "FlexibleTimeWindow": { "Mode": "FLEXIBLE", "MaximumWindowInMinutes": 1 },
             "Target": {
                 "Url": "https://example.com/hook",
@@ -511,7 +526,7 @@ mod tests {
     #[test]
     fn parses_a_complete_request() {
         let (request, token) = parse(&valid()).unwrap();
-        assert_eq!(request, test_request(Timestamp::from_millis(1_000_000)));
+        assert_eq!(request, test_request(Timestamp::from_millis(1_020_000)));
         assert_eq!(token.as_deref(), Some("token"));
     }
 
@@ -539,6 +554,7 @@ mod tests {
             "cron(0 12 * * *)",
             "at(tomorrow)",
             "at(2027-01-05T13:00:00Z)",
+            "at(2027-01-05T13:00:01)",
             "2027-01-05T13:00:00",
         ] {
             let message = error_with("/ScheduleExpression", expression.into());
@@ -586,8 +602,10 @@ mod tests {
         });
         assert_eq!(returned["LastRun"], last_run);
 
-        body["EndDate"] = json!("soon");
-        assert!(parse(&body).unwrap_err().contains("EndDate"));
+        for date in ["soon", "2027-02-05T13:00:30"] {
+            body["EndDate"] = json!(date);
+            assert!(parse(&body).unwrap_err().contains("EndDate"));
+        }
     }
 
     #[test]
@@ -601,12 +619,26 @@ mod tests {
     }
 
     #[test]
-    fn only_utc_is_supported() {
+    fn times_are_in_the_given_zone() {
         let mut body = valid();
-        body["ScheduleExpressionTimezone"] = json!("UTC");
-        assert!(parse(&body).is_ok());
+        body["ScheduleExpression"] = json!("at(2027-07-01T09:00:00)");
         body["ScheduleExpressionTimezone"] = json!("Europe/Paris");
-        assert!(parse(&body).unwrap_err().contains("UTC"));
+        let request = parse(&body).unwrap().0;
+        let Timing::Once(window) = &request.timing else {
+            unreachable!();
+        };
+        assert_eq!(window.start().format_utc(), "2027-07-01T07:00:00");
+        let mut schedule = test_schedule("a");
+        schedule.request = request;
+        let returned = serde_json::to_value(ScheduleBody::from(schedule)).unwrap();
+        for field in ["ScheduleExpression", "ScheduleExpressionTimezone"] {
+            assert_eq!(returned[field], body[field]);
+        }
+
+        body["ScheduleExpression"] = json!("at(2027-03-28T02:30:00)");
+        assert!(parse(&body).unwrap_err().contains("does not exist"));
+        body["ScheduleExpressionTimezone"] = json!("Paris");
+        assert!(parse(&body).unwrap_err().contains("Timezone"));
     }
 
     #[test]
@@ -643,9 +675,11 @@ mod tests {
     fn a_schedule_is_returned_in_the_form_it_was_created_in() {
         let body = serde_json::to_value(ScheduleBody::from(test_schedule("a"))).unwrap();
         let request = valid();
-        for field in ["ScheduleExpression", "FlexibleTimeWindow", "Target"] {
+        for field in ["FlexibleTimeWindow", "Target"] {
             assert_eq!(body[field], request[field]);
         }
+        assert_eq!(body["ScheduleExpression"], "at(1970-01-01T00:16:40)");
+        assert_eq!(body["ScheduleExpressionTimezone"], "UTC");
         assert_eq!(body["Name"], "a");
         assert_eq!(body["State"], "SCHEDULED");
         assert_eq!(body["FireTime"], "1970-01-01T00:16:40.000Z");

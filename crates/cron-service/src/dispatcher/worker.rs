@@ -193,7 +193,9 @@ impl Worker {
     }
 
     fn observe_start(&self, schedule: &Schedule, now: Timestamp) {
-        self.metrics.start_delay(now.since(schedule.fire_at()));
+        // The delay of a call that came late is not the service's.
+        let expected = schedule.fire_at().max(schedule.created_at);
+        self.metrics.start_delay(now.since(expected));
     }
 
     /// Stores how an attempt went, which `took` this long.

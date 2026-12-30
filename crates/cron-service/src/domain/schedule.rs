@@ -4,13 +4,15 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::{Position, Url};
 
-use super::{ClaimId, EventId, Name, Recurrence, RetryPolicy, Timestamp, Window};
+use super::{ClaimId, EventId, Name, Recurrence, RetryPolicy, Timestamp, Window, Zone};
 
 /// What a caller asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "StoredRequest", into = "StoredRequest")]
 pub struct Request {
     pub timing: Timing,
+    /// In which the caller gave the times.
+    pub zone: Zone,
     pub target: Target,
     pub retry: RetryPolicy,
 }
@@ -31,6 +33,8 @@ struct StoredRequest {
     window: Option<Window>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recurrence: Option<Recurrence>,
+    #[serde(default, skip_serializing_if = "Zone::is_utc")]
+    zone: Zone,
     target: Target,
     retry: RetryPolicy,
 }
@@ -44,6 +48,7 @@ impl From<Request> for StoredRequest {
         Self {
             window,
             recurrence,
+            zone: request.zone,
             target: request.target,
             retry: request.retry,
         }
@@ -61,6 +66,7 @@ impl TryFrom<StoredRequest> for Request {
         };
         Ok(Self {
             timing,
+            zone: stored.zone,
             target: stored.target,
             retry: stored.retry,
         })
@@ -301,7 +307,9 @@ impl Schedule {
     fn next_time(&self, after: Timestamp) -> Option<Timestamp> {
         match &self.request.timing {
             Timing::Once(_) => None,
-            Timing::Recurring(recurrence) => recurrence.next_after(after, self.created_at),
+            Timing::Recurring(recurrence) => {
+                recurrence.next_after(after, self.created_at, self.request.zone)
+            }
         }
     }
 
