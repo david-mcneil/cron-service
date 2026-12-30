@@ -289,7 +289,7 @@ async fn health_and_metrics_need_no_key() {
     server.wait_for_state("a", "DELIVERED").await;
     let metrics = get("/metrics").await.text().await.unwrap();
     assert!(metrics.contains(r#"cron_attempts_total{outcome="delivered"} 1"#));
-    assert!(metrics.contains("cron_shards_held 64"));
+    assert!(metrics.contains("cron_shards_held 256"));
     assert!(metrics.contains("cron_waiting 0"));
     assert!(metrics.contains("cron_delivery_seconds_count 1"));
     assert!(metrics.contains(r#"cron_store_call_seconds_count{operation="put",result="ok"}"#));

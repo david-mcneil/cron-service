@@ -139,10 +139,9 @@ impl ShardLeases {
         match self.refresh(self.clock.now()).await {
             Ok(false) => {}
             Ok(true) => {
-                let shards: Vec<_> = self.held.keys().collect();
                 tracing::info!(
-                    ?shards,
-                    count = shards.len(),
+                    shards = in_ranges(self.held.keys().copied()),
+                    count = self.held.len(),
                     "the shards of this server changed"
                 );
             }
@@ -332,6 +331,25 @@ fn quotas<'a>(
         .collect()
 }
 
+/// Text such as `0-84, 90`, which stays short with every shard in it.
+fn in_ranges(shards: impl Iterator<Item = u32>) -> String {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for shard in shards {
+        match ranges.last_mut() {
+            Some((_, last)) if *last + 1 == shard => *last = shard,
+            _ => ranges.push((shard, shard)),
+        }
+    }
+    let ranges = ranges.into_iter().map(|(first, last)| {
+        if first == last {
+            first.to_string()
+        } else {
+            format!("{first}-{last}")
+        }
+    });
+    ranges.collect::<Vec<_>>().join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use kv::MemoryStore;
@@ -350,6 +368,15 @@ mod tests {
         store: Arc<MemoryStore>,
         clock: Arc<TokioClock>,
         random: Arc<Random>,
+    }
+
+    #[test]
+    fn shards_are_logged_in_ranges() {
+        assert_eq!(in_ranges(0..256), "0-255");
+        assert_eq!(in_ranges([1, 3, 4, 5, 9].into_iter()), "1, 3-5, 9");
+        assert_eq!(in_ranges(std::iter::empty()), "");
+        // As many ranges as there can be.
+        assert!(in_ranges((0..256).step_by(2)).len() < 650);
     }
 
     impl Fixture {

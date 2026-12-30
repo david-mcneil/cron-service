@@ -364,7 +364,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   </dd>
   <dt>What is added</dt>
   <dd>
-    The index is split into 64 parts, the <strong>shards</strong>.
+    The index is split into 256 parts, the <strong>shards</strong>.
     A server polls only the shards on which it has a <strong>lease</strong>, a right that runs out after 15 seconds unless it is renewed.
   </dd>
 </dl>
@@ -432,7 +432,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 </figure>
 <h3>How the shards are divided</h3>
 <p>
-  The due index has 64 shards.
+  The due index has 256 shards.
   A hash of its tenant and name puts each new schedule in one of them.
   If an attempt fails and is to be repeated, the schedule moves to a random shard, so that another server probably makes the next attempt.
   A server polls only the shards it holds a lease on.
@@ -441,7 +441,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 <p>
   For this, every server keeps an item in the table that says it is running, and renews it together with its leases about every 5 seconds.
   At the same time it reads the leases and the list of running servers, and works out how many shards each server should have, its quota:
-  64 divided by the number of servers, where the first ones by ID get one more if the division leaves a remainder.
+  256 divided by the number of servers, where the first ones by ID get one more if the division leaves a remainder.
   No server has to be in charge, because all of them apply the same rules to the same list:
 </p>
 <ul>
@@ -682,7 +682,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     No event waits longer because of it.
   </li>
   <li>
-    <strong>More than 64 servers add no delivery capacity.</strong>
+    <strong>More than 256 servers add no delivery capacity.</strong>
     The others get no shard, though they do handle API requests.
     Using more servers for deliveries takes more shards.
   </li>
@@ -1350,7 +1350,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       </tr>
       <tr>
         <td>Shards</td>
-        <td>64 in total</td>
+        <td>256 in total</td>
         <td>
           Fixed in the code.
           The number can be raised but not lowered.
@@ -1360,7 +1360,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>Shards per server</td>
         <td>
           An equal share:
-          64 divided by the number of running servers
+          256 divided by the number of running servers
         </td>
         <td>
           Worked out by the servers.
@@ -1396,7 +1396,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 </p>
 <figure>
   <div class="scroll">
-    <svg viewBox="0 0 1080 790" style="min-width:860px" role="img" aria-label="The table holds schedule items, shard lease items, running server items and API key items. The due index holds the keys of unfinished schedules, in 64 shards sorted by due time. The failed index holds the keys of failed schedules, by tenant, latest failure first. The created index holds the keys of all schedules, by tenant, oldest first.">
+    <svg viewBox="0 0 1080 790" style="min-width:860px" role="img" aria-label="The table holds schedule items, shard lease items, running server items and API key items. The due index holds the keys of unfinished schedules, in 256 shards sorted by due time. The failed index holds the keys of failed schedules, by tenant, latest failure first. The created index holds the keys of all schedules, by tenant, oldest first.">
       <defs>
         <marker id="arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
@@ -1418,7 +1418,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <text class="m" x="60" y="197" text-anchor="start">progress</text>
       <text class="d" x="250" y="197" text-anchor="start">state, attempts, current run, as JSON</text>
       <text class="m" x="60" y="218" text-anchor="start">dueShard</text>
-      <text class="d" x="250" y="218" text-anchor="start">0 to 63, changes on a retry</text>
+      <text class="d" x="250" y="218" text-anchor="start">0 to 255, changes on a retry</text>
       <text class="m" x="60" y="239" text-anchor="start">dueAt</text>
       <text class="d" x="250" y="239" text-anchor="start">only while there is work left</text>
       <text class="m" x="60" y="260" text-anchor="start">expiresAt</text>
@@ -1462,13 +1462,13 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <path class="data" d="M640 31A210.0 11 0 0 1 1060 31V418A210.0 11 0 0 1 640 418Z"/>
       <path class="data" style="fill:none" d="M640 31A210.0 11 0 0 0 1060 31"/>
       <text class="t" x="658" y="66" text-anchor="start">Due index</text>
-      <text class="d" x="658" y="87" text-anchor="start">64 shards by dueAt, with keys and target hosts</text>
+      <text class="d" x="658" y="87" text-anchor="start">256 shards by dueAt, with keys and target hosts</text>
       <path class="w dash" d="M496 249H638" marker-end="url(#arrow4)"/>
       <text class="d" x="580" y="213" text-anchor="middle">copied by</text>
       <text class="d" x="580" y="231" text-anchor="middle">DynamoDB</text>
       <text class="d" x="580" y="271" text-anchor="middle">usually within</text>
       <text class="d" x="580" y="289" text-anchor="middle">a second</text>
-      <text class="m" x="658" y="167" text-anchor="start">shard 00</text>
+      <text class="m" x="658" y="167" text-anchor="start">shard 0</text>
       <path class="grid" d="M728 163H1044"/>
       <path class="rec" d="M760 150H774L780 156V176H760Z"/>
       <path class="rec" style="fill:none" d="M774 150V156H780"/>
@@ -1478,7 +1478,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <path class="rec" style="fill:none" d="M909 150V156H915"/>
       <path class="rec" d="M975 150H989L995 156V176H975Z"/>
       <path class="rec" style="fill:none" d="M989 150V156H995"/>
-      <text class="m" x="658" y="215" text-anchor="start">shard 01</text>
+      <text class="m" x="658" y="215" text-anchor="start">shard 1</text>
       <path class="grid" d="M728 211H1044"/>
       <path class="rec" d="M785 198H799L805 204V224H785Z"/>
       <path class="rec" style="fill:none" d="M799 198V204H805"/>
@@ -1486,13 +1486,13 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <path class="rec" style="fill:none" d="M934 198V204H940"/>
       <path class="rec" d="M1000 198H1014L1020 204V224H1000Z"/>
       <path class="rec" style="fill:none" d="M1014 198V204H1020"/>
-      <text class="m" x="658" y="263" text-anchor="start">shard 02</text>
+      <text class="m" x="658" y="263" text-anchor="start">shard 2</text>
       <path class="grid" d="M728 259H1044"/>
       <path class="rec" d="M870 246H884L890 252V272H870Z"/>
       <path class="rec" style="fill:none" d="M884 246V252H890"/>
       <path class="rec" d="M950 246H964L970 252V272H950Z"/>
       <path class="rec" style="fill:none" d="M964 246V252H970"/>
-      <text class="m" x="658" y="359" text-anchor="start">shard 63</text>
+      <text class="m" x="658" y="359" text-anchor="start">shard 255</text>
       <path class="grid" d="M728 355H1044"/>
       <path class="rec" d="M735 342H749L755 348V368H735Z"/>
       <path class="rec" style="fill:none" d="M749 342V348H755"/>
@@ -1700,7 +1700,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       </tr>
       <tr>
         <td>Shard</td>
-        <td>One of 64 parts of the due index.</td>
+        <td>One of 256 parts of the due index.</td>
         <td>4</td>
       </tr>
       <tr>
@@ -1838,7 +1838,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <tr>
         <td>Shard lease</td>
         <td><code>servers</code></td>
-        <td><code>shard00</code> to <code>shard63</code></td>
+        <td><code>shard00</code> to <code>shard255</code></td>
       </tr>
       <tr>
         <td>Running server</td>
@@ -1943,7 +1943,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td><code>dueShard</code></td>
         <td>Number</td>
         <td>
-          0 to 63.
+          0 to 255.
           Key of the due index.
         </td>
       </tr>
@@ -2323,12 +2323,14 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>The number of pending schedules is not limited.</td>
       </tr>
       <tr>
-        <td>More events than the due index can take, about 16,000 per second in total</td>
+        <td>More events than the due index can take, about 10,000 per second in total with the default quotas of AWS</td>
         <td>Events start late, and some create calls get status 503.</td>
         <td>A delivery slot whose store call failed stays closed for about a second.</td>
         <td>
-          More shards.
-          The number is calculated from DynamoDB’s limit of 1,000 writes per second for each partition and four index writes for each event.
+          A higher quota for writes to the index, which is 40,000 per second by default.
+          An event takes four of them.
+          With enough quota, the 256 shards allow about 64,000 events per second, because one partition of an index takes 1,000 writes.
+          All of this is calculated.
         </td>
       </tr>
       <tr>
@@ -2681,7 +2683,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td><a href="https://david-mcneil.github.io/reliable-services/#060-constant-work">Constant work</a></td>
         <td class="st">◐ Partly</td>
         <td>
-          Polling makes the same 64 queries per interval whether or not anything is due, and up to ten times as many while there is more to find.
+          Polling makes the same 256 queries per interval whether or not anything is due, and up to ten times as many while there is more to find.
           Failures never cause more.
           The work of delivering varies, up to a fixed number of slots.
         </td>

@@ -73,15 +73,16 @@ pub use troubled_store::{Trouble, TroubledStore};
 
 /// How many parts the due index is split into. Servers divide the shards
 /// between them, and a store's limits on one index key apply to each shard.
+/// The number therefore limits how many events the whole service can start per
+/// second. More shards cost more polls and lease renewals, also at quiet times.
 ///
 /// This can be raised but not lowered: nobody would look at the schedules in
-/// the shards that were removed. Raising it
-/// takes two deployments. First raise this number. Once every server runs that
-/// version, raise [`SHARDS_IN_USE`].
-pub const SHARD_COUNT: u32 = 64;
+/// the shards that were removed. Raising it takes two deployments. First raise
+/// this number. Once every server runs that version, raise [`SHARDS_IN_USE`].
+pub const SHARD_COUNT: u32 = 256;
 
 /// How many of the shards schedules are put in.
-const SHARDS_IN_USE: u32 = 64;
+const SHARDS_IN_USE: u32 = 256;
 const _: () = assert!(SHARDS_IN_USE <= SHARD_COUNT);
 
 const DUE_INDEX: &str = "due";

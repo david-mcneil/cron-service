@@ -248,8 +248,9 @@ mod tests {
 
     #[test]
     fn every_shard_in_use_can_be_picked() {
-        let picked: std::collections::BTreeSet<_> =
-            (0..100).map(|i| pick_shard(f64::from(i) / 100.0)).collect();
+        let picked: std::collections::BTreeSet<_> = (0..1000)
+            .map(|i| pick_shard(f64::from(i) / 1000.0))
+            .collect();
         assert_eq!(picked, (0..SHARDS_IN_USE).collect());
         assert_eq!(pick_shard(1.0), SHARDS_IN_USE - 1);
     }
@@ -257,12 +258,16 @@ mod tests {
     #[test]
     fn shards_are_stable_and_evenly_used() {
         let shard = |name: &str| shard_of(&"acme".try_into().unwrap(), &name.try_into().unwrap());
-        assert_eq!([shard("a"), shard("b"), shard("invoice-42")], [21, 32, 38]);
+        assert_eq!(
+            [shard("a"), shard("b"), shard("invoice-42")],
+            [149, 96, 166]
+        );
         let once = |number: u32| format!("job-{number}");
         let twice = |number: u32| format!("job-{number}-reminder-{number}");
         for to_name in [once, twice] {
             let mut counts = [0; SHARDS_IN_USE as usize];
-            (0..64_000).for_each(|number| counts[shard(&to_name(number)) as usize] += 1);
+            (0..1000 * SHARDS_IN_USE)
+                .for_each(|number| counts[shard(&to_name(number)) as usize] += 1);
             let is_even = counts.iter().all(|count| (800..=1200).contains(count));
             assert!(is_even, "{counts:?}");
         }

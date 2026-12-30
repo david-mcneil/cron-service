@@ -1052,7 +1052,8 @@ async fn an_idle_server_makes_the_same_few_calls_all_the_time() {
 async fn unreadable_schedules_do_not_block_their_shard() {
     let world = World::new(1, true);
     let mut unreadable = Vec::new();
-    for index in 0..800 {
+    // More than one page for each shard.
+    for index in 0..i64::from(SHARD_COUNT) * 12 {
         let key = Key::new(format!("schedule~broken~{index}"), "schedule");
         let attributes = Attributes::from([
             (
@@ -1211,7 +1212,7 @@ async fn a_server_without_a_network_does_not_fail_its_events() {
         }
     }
     assert!(retried > 200, "the bad server had only {retried} events");
-    // With 22 of the 64 shards, the bad server makes all five attempts of about
+    // With a third of the shards, the bad server makes all five attempts of about
     // 5 events in 1000.
     assert!(failed <= 15, "{failed} events failed");
 }

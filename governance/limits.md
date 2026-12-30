@@ -53,7 +53,7 @@ All of these hold for each server. The total of a fleet is the limit times the n
 | L-FIX-5 | Age at which an event is given up, by default | `DEFAULT_MAX_AGE_SECONDS: u32 = 60 * 60` | |
 | L-FIX-6 | First and longest wait between attempts | `FIRST_RETRY: Duration = Duration::from_secs(1)`, `LONGEST_RETRY: Duration = Duration::from_secs(5 * 60)` | |
 | L-FIX-7 | How far ahead the time in `at(...)` and a `StartDate` can be. A `cron` rule can have its first run later, such as one for 29 February. | `MAX_AHEAD: Duration = Duration::from_secs(366 * 24 * 60 * 60)` | Pending schedules take up storage |
-| L-FIX-8 | Shards | `SHARD_COUNT: u32 = 64` | More than 64 servers add no delivery capacity. Can be raised, not lowered. |
+| L-FIX-8 | Shards | `SHARD_COUNT: u32 = 256` | L-CEIL-1 allows a full minute of L-LOAD-2 to start within seconds. More than 256 servers add no delivery capacity. Can be raised, not lowered. |
 | L-FIX-9 | Time kept free at the end of a window | `END_MARGIN: Duration = Duration::from_secs(30)` | A takeover after a crash fits into it, which B-TIME-2 depends on |
 | L-FIX-10 | Time to connect to a target | `CONNECT_TIMEOUT: Duration = Duration::from_secs(3)` | |
 | L-FIX-11 | Tries to store an outcome | `RECORD_ATTEMPTS: u32 = 3` | After that the claim runs out and the event is sent again |
@@ -76,7 +76,7 @@ These were calculated from the limits that AWS documents. They have not been mea
 
 | ID | Ceiling | What happens beyond it |
 |---|---|---|
-| L-CEIL-1 | About 16,000 events per second for the whole service, from the due index | Events start late, and some create calls get 503 |
+| L-CEIL-1 | About 64,000 events per second for the whole service, from the due index, and 10,000 until AWS has raised its quota of 40,000 writes per second for the index | Events start late, and some create calls get 503 |
 | L-CEIL-2 | About 1,000 failures per second for one tenant | Some of its events are sent again |
 | L-CEIL-3 | About 500 different target hosts per second for each server on AWS, from name lookups | Attempts fail and are repeated |
 
