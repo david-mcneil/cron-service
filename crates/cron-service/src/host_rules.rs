@@ -149,7 +149,11 @@ mod tests {
     async fn the_most_specific_rule_counts() {
         use HostAccess::{Allowed, Blocked};
         let rules = load(&Arc::new(MemoryStore::new(table_schema("test")))).await;
-        for (name, access) in [("example.com", Blocked), ("ok.example.com", Allowed)] {
+        for (name, access) in [
+            ("example.com", Blocked),
+            ("ok.example.com", Allowed),
+            ("8.8.8.8", Blocked),
+        ] {
             rules.set(host(name), access).await.unwrap();
         }
         for (url, expected) in [
@@ -161,6 +165,8 @@ mod tests {
             ("https://notexample.com/", None),
             ("https://com/", None),
             ("https://1.1.1.1/", None),
+            ("https://8.8.8.8/", Some(Blocked)),
+            ("https://[::ffff:8.8.8.8]/", Some(Blocked)),
         ] {
             assert_eq!(access(&rules, url), expected, "{url}");
         }

@@ -38,7 +38,7 @@ impl RegisteredTarget {
     pub fn covers(&self, url: &Url) -> bool {
         let is_same_origin = self.url.scheme() == url.scheme()
             && self.url.port_or_known_default() == url.port_or_known_default()
-            && Host::of(&self.url) == Host::of(url);
+            && Host::of(url).is_some_and(|host| Host::of(&self.url) == Some(host));
         if !is_same_origin {
             return false;
         }
@@ -103,6 +103,8 @@ mod tests {
             }
         }
         assert!(covers("https://a.com/", "https://a.com/any/path"));
+        // Neither has a host that can be compared.
+        assert!(!covers("https://*.a.com/", "https://*.b.com/"));
     }
 
     #[test]

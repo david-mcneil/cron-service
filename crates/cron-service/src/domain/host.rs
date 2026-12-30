@@ -59,7 +59,15 @@ impl TryFrom<&str> for Host {
         // The dot at the end of a complete name changes nothing about where it
         // leads.
         let host = url::Host::parse(text.trim_end_matches('.')).map_err(|_| InvalidHost)?;
-        let host = host.to_string();
+        let host = match host {
+            // An IPv6 address that stands for an IPv4 address leads to the same
+            // place.
+            url::Host::Ipv6(address) => match address.to_ipv4_mapped() {
+                Some(address) => address.to_string(),
+                None => host.to_string(),
+            },
+            _ => host.to_string(),
+        };
         if host.is_empty() || host.contains('*') {
             return Err(InvalidHost);
         }
@@ -96,6 +104,7 @@ mod tests {
             assert_eq!(of(url), "example.com", "{url}");
         }
         assert_eq!(of("https://0x01010101/"), "1.1.1.1");
+        assert_eq!(of("https://[::ffff:1.1.1.1]/"), "1.1.1.1");
         assert_eq!(of("https://[2606:4700:0::1]/"), "[2606:4700::1]");
         assert_eq!(of("https://bücher.example/"), "xn--bcher-kva.example");
         assert_eq!(

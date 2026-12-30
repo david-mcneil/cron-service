@@ -82,24 +82,28 @@ fn key_of(host: &Host) -> Key {
     Key::new(PARTITION, hash_of(host.as_str()))
 }
 
+/// Whatever is wrong with a rule, its host is blocked. Leaving the rule out would
+/// let events go to a host that an operator may have blocked.
 fn decode(item: &StoredItem) -> Result<HostRule, StorageError> {
     let text = |name| item.attributes.get(name).and_then(|value| value.as_str());
     let host = text(attribute::HOST).and_then(|host| host.try_into().ok());
+    let host = host.ok_or_else(|| unreadable(item, "it does not name a host".to_owned()))?;
     let access = match text(attribute::HOST_ACCESS) {
-        Some(ALLOWED) => Some(HostAccess::Allowed),
-        Some(BLOCKED) => Some(HostAccess::Blocked),
-        _ => None,
+        Some(ALLOWED) => HostAccess::Allowed,
+        Some(BLOCKED) => HostAccess::Blocked,
+        other => {
+            tracing::error!(%host, access = other, "blocked a host whose rule cannot be read");
+            HostAccess::Blocked
+        }
     };
     let created_at = item.attributes.get(attribute::CREATED_AT);
     let created_at = created_at.and_then(|value| value.as_integer());
-    match (host, access, created_at) {
-        (Some(host), Some(access), Some(created_at)) => Ok(HostRule {
-            host,
-            access,
-            created_at: Timestamp::from_millis(created_at),
-        }),
-        _ => Err(unreadable(item, "it is not a rule for a host".to_owned())),
-    }
+    Ok(HostRule {
+        host,
+        access,
+        // Is only for people to see.
+        created_at: Timestamp::from_millis(created_at.unwrap_or(0)),
+    })
 }
 
 #[cfg(test)]
@@ -110,9 +114,10 @@ mod tests {
     use crate::storage::table_schema;
     use crate::test_support::seconds;
 
-    /// A rule that cannot be read must not keep the others from being followed.
+    /// A rule without a host must not keep the others from being followed. One
+    /// with a host has to be followed as far as possible.
     #[tokio::test]
-    async fn a_damaged_rule_is_left_out() {
+    async fn a_damaged_rule_blocks_its_host() {
         let store = Arc::new(MemoryStore::new(table_schema("test")));
         let storage = HostRuleStorage::new(store.clone());
         let damaged = Key::new(PARTITION, "0");
@@ -124,6 +129,21 @@ mod tests {
             created_at: seconds(1),
         };
         storage.put(&rule).await.unwrap();
-        assert_eq!(storage.list().await, Ok(vec![rule]));
+        assert_eq!(storage.list().await, Ok(vec![rule.clone()]));
+
+        let key = key_of(&rule.host);
+        for access in [None, Some("limited")] {
+            let item = store.get(&key).await.unwrap().unwrap();
+            let host = (attribute::HOST.to_owned(), "example.com".into());
+            let mut attributes = Attributes::from([host]);
+            if let Some(access) = access {
+                attributes.insert(attribute::HOST_ACCESS.to_owned(), access.into());
+            }
+            let current = Condition::Unchanged(item.version);
+            store.put(&key, attributes, current).await.unwrap();
+            let rules = storage.list().await.unwrap();
+            let read: Vec<_> = rules.iter().map(|rule| (&rule.host, rule.access)).collect();
+            assert_eq!(read, [(&rule.host, HostAccess::Blocked)]);
+        }
     }
 }

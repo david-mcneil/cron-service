@@ -5,7 +5,7 @@ use ipnet::IpNet;
 use thiserror::Error;
 use url::Url;
 
-use crate::domain::HostAccess;
+use crate::domain::{Host, HostAccess};
 use crate::host_rules::KnownHosts;
 
 const MAX_URL_LENGTH: usize = 2048;
@@ -41,6 +41,8 @@ pub enum TargetNotAllowed {
     Scheme,
     #[error("the target URL must not contain a user name or password")]
     Credentials,
+    #[error("the host of the target URL is not a valid name")]
+    InvalidHost,
     #[error("the target URL must have a public address")]
     Address,
     #[error("the operator of this service does not allow the host of the target URL")]
@@ -59,6 +61,10 @@ impl TargetPolicy {
         match (self.addresses, url.scheme()) {
             (_, "https") | (AllowedAddresses::Any, "http") => {}
             _ => return Err(TargetNotAllowed::Scheme),
+        }
+        // Such as `*.example.com`, for which there can be no rule.
+        if Host::of(url).is_none() {
+            return Err(TargetNotAllowed::InvalidHost);
         }
         let has_allowed_address = match url.host() {
             Some(url::Host::Domain(_)) => true,
@@ -159,6 +165,14 @@ mod tests {
         );
         let long = format!("https://example.com/{}", "a".repeat(MAX_URL_LENGTH));
         assert_eq!(public(&long), Err(TargetNotAllowed::TooLong));
+    }
+
+    #[test]
+    fn hosts_that_no_rule_can_name_are_refused() {
+        for addresses in [Public, Any] {
+            let result = check(addresses, "https://*.example.com/");
+            assert_eq!(result, Err(TargetNotAllowed::InvalidHost));
+        }
     }
 
     #[test]
