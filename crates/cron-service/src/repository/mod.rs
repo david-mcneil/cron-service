@@ -34,10 +34,15 @@
 //! attributes that it needs.
 
 mod api_keys;
+mod due;
 mod encoding;
 mod error;
+mod inputs;
 mod leases;
+mod lists;
 mod schedules;
+#[cfg(test)]
+mod test_support;
 
 use std::collections::BTreeMap;
 
@@ -47,12 +52,11 @@ use kv::{
 };
 
 pub use api_keys::{AddKeyOutcome, ApiKeyRepository, KEY_PARTS};
+pub use due::{DuePage, DueSchedule, DueTarget};
 pub use encoding::pick_shard;
 pub use error::RepositoryError;
 pub use leases::{Lease, LeaseRepository, Leases, Presence};
-pub use schedules::{
-    CreateOutcome, DuePage, DueSchedule, DueTarget, ScheduleRepository, StoredSchedule,
-};
+pub use schedules::{CreateOutcome, ScheduleRepository, StoredSchedule};
 
 /// How many parts the due index is split into. Servers divide the shards
 /// between them, and a store's limits on one index key apply to each shard.

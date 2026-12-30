@@ -6,7 +6,7 @@ use std::time::Duration;
 use kv::{Attributes, Changes, Cursor, IndexEntry, Key, KvError, StoredItem};
 use serde::{Deserialize, Serialize};
 
-use super::schedules::{DueSchedule, DueTarget};
+use super::due::{DueSchedule, DueTarget};
 use super::{RepositoryError, SHARDS_IN_USE, attribute, to_attributes};
 use crate::domain::{EventId, Name, Progress, Request, Schedule, State, Timestamp};
 

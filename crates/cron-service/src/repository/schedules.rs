@@ -1,40 +1,25 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::join_all;
 use kv::{
-    Attributes, Changes, Condition, Cursor, IndexEntry, IndexQuery, Key, KvError, KvStore,
-    MAX_INTEGER, StoredItem, Version,
+    Attributes, Changes, Condition, Cursor, IndexQuery, Key, KvError, KvStore, StoredItem, Version,
 };
 
+use super::due::{DuePage, DueSchedule};
 use super::encoding::{
-    decode_item, encode, encode_progress, failed_order, has_expired, schedule_key, text, to_due,
-    to_list_position,
+    decode_item, encode, encode_progress, has_expired, schedule_key, text, to_due,
 };
-use super::{CREATED_INDEX, DUE_INDEX, FAILED_INDEX, RepositoryError, attribute, to_attributes};
-use crate::domain::{
-    ListPosition, Listed, Name, Progress, Schedule, SchedulePage, State, Timestamp,
-};
-
-/// Inputs longer than this many bytes get an item of their own. Stores charge
-/// for the size of the whole item even if an update changes little of it.
-const LARGE_INPUT: usize = 4 * 1024;
-
-/// How much longer an input is kept than the schedule should need it. Half of
-/// this is for the case that the service is down for a while and the schedule
-/// finishes late. While a schedule goes on, its input is given more time
-/// whenever less than that half is left, so about every 15 days.
-const INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
-/// How many schedules a list call reads at the same time.
-const READS_AT_ONCE: usize = 10;
+use super::inputs::{Inputs, StoredInput};
+use super::{DUE_INDEX, RepositoryError, attribute};
+use crate::domain::{Name, Progress, Schedule, Timestamp};
 
 pub struct ScheduleRepository {
-    store: Arc<dyn KvStore>,
+    pub(super) store: Arc<dyn KvStore>,
+    inputs: Inputs,
     /// How long a finished schedule can still be read. Its name stays taken
     /// for as long, so that a late repeat of the create call cannot bring back
     /// a schedule that has been delivered or cancelled.
-    retention: Duration,
+    pub(super) retention: Duration,
 }
 
 /// A schedule together with what is needed to change it.
@@ -46,13 +31,6 @@ pub struct StoredSchedule {
     input: Option<StoredInput>,
 }
 
-#[derive(Debug, Clone)]
-struct StoredInput {
-    key: Key,
-    version: Version,
-    expires_at: i64,
-}
-
 #[derive(Debug)]
 pub enum CreateOutcome {
     Created,
@@ -60,39 +38,13 @@ pub enum CreateOutcome {
     Exists(Box<Schedule>),
 }
 
-/// A schedule that the due index listed. It may have changed since.
-/// These sort like the index does: longest due first.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DueSchedule {
-    pub due_at: Timestamp,
-    pub key: Key,
-    pub target: DueTarget,
-    /// The shard of the due index that lists it.
-    pub shard: u32,
-}
-
-/// Where the event of a schedule goes. The same host is another target for
-/// another tenant, so that tenants cannot affect each other through it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DueTarget {
-    pub tenant: Name,
-    /// Empty if the index does not say, as for a schedule that a release from
-    /// before this attribute has stored. Those of one tenant count as having
-    /// the same target.
-    pub host: String,
-}
-
-/// Some of the due schedules in one shard, longest due first.
-#[derive(Debug)]
-pub struct DuePage {
-    pub schedules: Vec<DueSchedule>,
-    /// Where the next page starts, if more schedules may be due.
-    pub next: Option<Cursor>,
-}
-
 impl ScheduleRepository {
     pub fn new(store: Arc<dyn KvStore>, retention: Duration) -> Self {
-        Self { store, retention }
+        Self {
+            inputs: Inputs::new(store.clone(), retention),
+            store,
+            retention,
+        }
     }
 
     /// Stores a new schedule unless its name is taken.
@@ -102,7 +54,7 @@ impl ScheduleRepository {
         now: Timestamp,
     ) -> Result<CreateOutcome, RepositoryError> {
         let input_key = format!("input#{}", schedule.event_id);
-        let input = self.store_large_input(schedule, input_key).await?;
+        let input = self.inputs.store_if_large(schedule, input_key).await?;
         let input_key = input.as_ref().map(|input| input.key.sort.as_str());
         let attributes = encode(schedule, input_key, self.retention)?;
         let outcome = self.create_item(schedule, attributes, now).await;
@@ -111,15 +63,9 @@ impl ScheduleRepository {
         if let Ok(CreateOutcome::Exists(_)) = outcome
             && let Some(input) = input
         {
-            self.delete_unused(&input).await;
+            self.inputs.delete_unused(&input).await;
         }
         outcome
-    }
-
-    async fn delete_unused(&self, input: &StoredInput) {
-        if let Err(error) = self.store.delete(&input.key, &input.version).await {
-            tracing::debug!(%error, "could not delete an unused input; it will expire");
-        }
     }
 
     async fn create_item(
@@ -208,13 +154,13 @@ impl ScheduleRepository {
         let is_same_input = updated.request.target.input == current.schedule.request.target.input;
         let input = match (&current.input, updated.progress.due_at()) {
             (Some(input), Some(due_at)) if is_same_input => {
-                Some(self.keep_input(input, due_at).await?)
+                Some(self.inputs.keep(input, due_at).await?)
             }
             // The old input stays until it expires, because a server may have
             // read the old schedule and be about to read its input.
             _ => {
                 let input_key = format!("input#{}#{}", updated.event_id, now.as_millis());
-                self.store_large_input(updated, input_key).await?
+                self.inputs.store_if_large(updated, input_key).await?
             }
         };
         let input_key = input.as_ref().map(|input| input.key.sort.as_str());
@@ -235,7 +181,7 @@ impl ScheduleRepository {
             && !is_same_input
             && let Some(input) = input
         {
-            self.delete_unused(&input).await;
+            self.inputs.delete_unused(&input).await;
         }
         result?;
         Ok(())
@@ -250,7 +196,7 @@ impl ScheduleRepository {
         // Comes first, so that there is no moment at which a schedule has work
         // left and its input may be deleted before that.
         let input = match (&current.input, progress.due_at()) {
-            (Some(input), Some(due_at)) => Some(self.keep_input(input, due_at).await?),
+            (Some(input), Some(due_at)) => Some(self.inputs.keep(input, due_at).await?),
             (input, _) => input.clone(),
         };
         let key = schedule_key(&current.schedule.tenant, &current.schedule.name);
@@ -263,65 +209,6 @@ impl ScheduleRepository {
             version,
             input,
         })
-    }
-
-    /// Makes sure that an input outlasts a schedule that is due at `due_at`.
-    ///
-    /// Never fails with [`RepositoryError::Conflict`], which would tell the caller that
-    /// the schedule has changed. If the input has, it was given more time: by an
-    /// earlier try of the same change, or by another server. Whether the
-    /// schedule has changed is found out when it is written.
-    async fn keep_input(
-        &self,
-        input: &StoredInput,
-        due_at: Timestamp,
-    ) -> Result<StoredInput, RepositoryError> {
-        let needed_until = due_at.plus(self.retention);
-        let is_enough = |input: &StoredInput| {
-            input.expires_at >= needed_until.plus(INPUT_MARGIN / 2).as_seconds()
-        };
-        if is_enough(input) {
-            return Ok(input.clone());
-        }
-        let expires_at = needed_until.plus(INPUT_MARGIN).as_seconds();
-        let changes = Changes::from([(attribute::EXPIRES_AT.to_owned(), Some(expires_at.into()))]);
-        match self.store.update(&input.key, changes, &input.version).await {
-            Ok(version) => Ok(StoredInput {
-                key: input.key.clone(),
-                version,
-                expires_at,
-            }),
-            Err(KvError::Conflict) => {
-                let (_, current) = self.load_input(input.key.clone()).await?;
-                if is_enough(&current) {
-                    Ok(current)
-                } else {
-                    let reason = "its input was changed at the same time".to_owned();
-                    Err(RepositoryError::Unavailable(reason))
-                }
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    async fn load_input(&self, key: Key) -> Result<(String, StoredInput), RepositoryError> {
-        let missing = || RepositoryError::Unreadable {
-            key: key.clone(),
-            reason: "the input is missing".to_owned(),
-        };
-        let stored = self.store.get(&key).await?.ok_or_else(missing)?;
-        let attribute = |name| stored.attributes.get(name);
-        let text = attribute(attribute::INPUT).and_then(|text| text.as_str());
-        let expires_at = attribute(attribute::EXPIRES_AT).and_then(|time| time.as_integer());
-        let (Some(text), Some(expires_at)) = (text, expires_at) else {
-            return Err(missing());
-        };
-        let input = StoredInput {
-            key: key.clone(),
-            expires_at,
-            version: stored.version.clone(),
-        };
-        Ok((text.to_owned(), input))
     }
 
     /// Lists schedules in a shard that are probably due at `by`, longest due
@@ -365,135 +252,6 @@ impl ScheduleRepository {
         }
     }
 
-    /// Lists the schedules of a tenant that have not expired, starting after the
-    /// position `after`. The indexes can be out of date, so each schedule is read
-    /// and checked.
-    pub async fn list(
-        &self,
-        tenant: &Name,
-        now: Timestamp,
-        listed: &Listed,
-        limit: usize,
-        after: Option<&ListPosition>,
-    ) -> Result<SchedulePage, RepositoryError> {
-        let (index, up_to) = match listed {
-            Listed::All => (CREATED_INDEX, MAX_INTEGER),
-            Listed::Failed { since } => {
-                let oldest_kept = now.minus(self.retention);
-                let since = since.map_or(oldest_kept, |since| since.max(oldest_kept));
-                (FAILED_INDEX, failed_order(since))
-            }
-        };
-        let after = after.map(|after| (&after.name, order_of(listed, after.time)));
-        // Stores refuse a position beyond the end of the query. A caller can
-        // get there by waiting, as the oldest failures expire.
-        if after.is_some_and(|(_, order)| order > up_to) {
-            return Ok(SchedulePage {
-                schedules: Vec::new(),
-                next: None,
-            });
-        }
-        let page = self
-            .store
-            .query_index(&IndexQuery {
-                index: index.to_owned(),
-                partition: tenant.as_str().into(),
-                up_to: up_to.into(),
-                limit,
-                cursor: after.map(|(name, order)| {
-                    Cursor::in_index(&order.to_string(), &schedule_key(tenant, name))
-                }),
-            })
-            .await?;
-
-        let mut schedules = Vec::new();
-        for entries in page.entries.chunks(READS_AT_ONCE) {
-            let reads = entries
-                .iter()
-                .map(|entry| self.load_listed(entry, listed, now));
-            for schedule in join_all(reads).await {
-                match schedule {
-                    Ok(schedule) => schedules.extend(schedule),
-                    // It would otherwise block the list for good.
-                    Err(error @ RepositoryError::Unreadable { .. }) => {
-                        tracing::error!(%error, "left a schedule out of a list");
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-        let to_position = |cursor| -> Result<ListPosition, KvError> {
-            let (name, order) = to_list_position(tenant, &cursor)?;
-            let time = match listed {
-                Listed::All => Timestamp::from_millis(order),
-                Listed::Failed { .. } => Timestamp::from_millis(order.saturating_neg()),
-            };
-            Ok(ListPosition { time, name })
-        };
-        Ok(SchedulePage {
-            schedules,
-            next: page.cursor.map(to_position).transpose()?,
-        })
-    }
-
-    /// Reads a schedule that an index listed, without its input. Returns `None`
-    /// if the entry is out of date.
-    async fn load_listed(
-        &self,
-        entry: &IndexEntry,
-        listed: &Listed,
-        now: Timestamp,
-    ) -> Result<Option<Schedule>, RepositoryError> {
-        let Some(item) = self.store.get(&entry.key).await? else {
-            return Ok(None);
-        };
-        if has_expired(&item, now) {
-            return Ok(None);
-        }
-        let mut schedule = decode_item(&item)?;
-        schedule.request.target.input.clear();
-        // The name may have been used again since. That schedule has an entry of
-        // its own if it belongs in the list.
-        let time = match (listed, &schedule.progress.state) {
-            (Listed::All, _) => Some(schedule.created_at),
-            (Listed::Failed { .. }, State::Failed { at }) => Some(*at),
-            (Listed::Failed { .. }, _) => None,
-        };
-        let is_current = time.is_some_and(|time| entry.sort == order_of(listed, time).into());
-        Ok(is_current.then_some(schedule))
-    }
-
-    /// Stores the input in an item of its own if it is large. That item is
-    /// written first, so a schedule never refers to an input that is missing.
-    /// Its `sort_key` contains the event ID, so another call for the same name
-    /// cannot replace it.
-    async fn store_large_input(
-        &self,
-        schedule: &Schedule,
-        sort_key: String,
-    ) -> Result<Option<StoredInput>, KvError> {
-        let input = &schedule.request.target.input;
-        if input.len() <= LARGE_INPUT {
-            return Ok(None);
-        }
-        let key = Key::new(
-            schedule_key(&schedule.tenant, &schedule.name).partition,
-            sort_key,
-        );
-        let expires_at = schedule.deadline().plus(self.retention).plus(INPUT_MARGIN);
-        let expires_at = expires_at.as_seconds();
-        let attributes = to_attributes([
-            (attribute::INPUT, input.as_str().into()),
-            (attribute::EXPIRES_AT, expires_at.into()),
-        ]);
-        let version = self.store.put(&key, attributes, Condition::Absent).await?;
-        Ok(Some(StoredInput {
-            key,
-            version,
-            expires_at,
-        }))
-    }
-
     /// Rebuilds a schedule from its item, and from its input's item if it has
     /// one.
     async fn decode(&self, item: &StoredItem) -> Result<StoredSchedule, RepositoryError> {
@@ -501,7 +259,7 @@ impl ScheduleRepository {
         let mut input = None;
         if item.attributes.contains_key(attribute::INPUT_KEY) {
             let key = Key::new(&item.key.partition, text(item, attribute::INPUT_KEY)?);
-            let (text, stored) = self.load_input(key).await?;
+            let (text, stored) = self.inputs.load(key).await?;
             schedule.request.target.input = text;
             input = Some(stored);
         }
@@ -513,55 +271,16 @@ impl ScheduleRepository {
     }
 }
 
-/// What the index of a list sorts a schedule by that was created, or failed, at
-/// `time`.
-fn order_of(listed: &Listed, time: Timestamp) -> i64 {
-    match listed {
-        Listed::All => time.as_millis(),
-        Listed::Failed { .. } => failed_order(time),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::UNIX_EPOCH;
-
-    use kv::MemoryStore;
 
     use super::super::encoding::shard_of;
+    use super::super::inputs::LARGE_INPUT;
+    use super::super::test_support::*;
     use super::*;
-    use crate::domain::{Event, PastRun, Recurrence, Run, Timing};
-    use crate::repository::{SHARD_COUNT, table_schema};
+    use crate::domain::{Event, PastRun, Recurrence, Run, State, Timing};
+    use crate::repository::{DueTarget, SHARD_COUNT};
     use crate::test_support::{seconds, test_schedule, zone};
-
-    const FAILED: Listed = Listed::Failed { since: None };
-
-    const RETENTION: Duration = Duration::from_secs(100);
-
-    fn new_repository() -> (Arc<MemoryStore>, ScheduleRepository) {
-        // The store never deletes anything, so the repository has to notice
-        // expired items itself.
-        let store = Arc::new(MemoryStore::new(table_schema("test")).with_clock(|| UNIX_EPOCH));
-        (store.clone(), ScheduleRepository::new(store, RETENTION))
-    }
-
-    fn key(schedule: &Schedule) -> Key {
-        schedule_key(&schedule.tenant, &schedule.name)
-    }
-
-    async fn get(repository: &ScheduleRepository, name: &str, now: i64) -> Option<StoredSchedule> {
-        let schedule = test_schedule(name);
-        repository
-            .get(&schedule.tenant, &schedule.name, seconds(now))
-            .await
-            .unwrap()
-    }
-
-    fn cancelled(name: &str, at: i64) -> Progress {
-        test_schedule(name)
-            .apply(Event::Cancel, seconds(at))
-            .unwrap()
-    }
 
     fn due(schedule: &Schedule, due_at: i64) -> DueSchedule {
         DueSchedule {
@@ -573,17 +292,6 @@ mod tests {
             due_at: seconds(due_at),
             shard: shard_of(&schedule.tenant, &schedule.name),
         }
-    }
-
-    /// Changes one attribute of a stored schedule behind the repository's back.
-    async fn overwrite(store: &MemoryStore, schedule: &Schedule, name: &str, value: kv::Value) {
-        let mut item = store.get(&key(schedule)).await.unwrap().unwrap();
-        item.attributes.insert(name.to_owned(), value);
-        let condition = Condition::Unchanged(item.version);
-        store
-            .put(&item.key, item.attributes, condition)
-            .await
-            .unwrap();
     }
 
     async fn find_due_anywhere(repository: &ScheduleRepository, now: i64) -> Vec<DueSchedule> {
@@ -761,12 +469,6 @@ mod tests {
         }
     }
 
-    fn with_large_input(name: &str) -> Schedule {
-        let mut schedule = test_schedule(name);
-        schedule.request.target.input = "x".repeat(LARGE_INPUT + 1);
-        schedule
-    }
-
     #[tokio::test]
     async fn a_large_input_is_written_once() {
         let (store, repository) = new_repository();
@@ -797,175 +499,6 @@ mod tests {
         assert!(matches!(outcome, CreateOutcome::Exists(existing) if *existing == first));
         let unused = Key::new(key(&first).partition, "input#other");
         assert_eq!(store.get(&unused).await, Ok(None));
-    }
-
-    fn failed(schedule: Schedule, at: i64) -> Schedule {
-        let state = State::Failed { at: seconds(at) };
-        Schedule {
-            progress: Progress {
-                attempts: 1,
-                last_error: Some("no".to_owned()),
-                state,
-                run: None,
-            },
-            ..schedule
-        }
-    }
-
-    /// The names on each page.
-    async fn list_failed(
-        repository: &ScheduleRepository,
-        tenant: &str,
-        now: i64,
-        since: Option<i64>,
-        limit: usize,
-    ) -> Vec<Vec<String>> {
-        let tenant = tenant.try_into().unwrap();
-        let (mut pages, mut after) = (Vec::new(), None);
-        loop {
-            let since = since.map(seconds);
-            let page = repository
-                .list(
-                    &tenant,
-                    seconds(now),
-                    &Listed::Failed { since },
-                    limit,
-                    after.as_ref(),
-                )
-                .await
-                .unwrap();
-            let names = page.schedules.iter().map(|s| s.name.to_string());
-            pages.push(names.collect());
-            after = page.next;
-            if after.is_none() {
-                return pages;
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_schedules_are_listed_latest_first() {
-        let (_, repository) = new_repository();
-        for (name, at) in [("a", 10), ("b", 30), ("c", 20), ("d", 20), ("e", 20)] {
-            let schedule = failed(test_schedule(name), at);
-            repository.create(&schedule, seconds(0)).await.unwrap();
-        }
-        let mut other = failed(test_schedule("x"), 25);
-        other.tenant = "globex".try_into().unwrap();
-        repository.create(&other, seconds(0)).await.unwrap();
-        for name in ["waiting", "cancelled"] {
-            repository
-                .create(&test_schedule(name), seconds(0))
-                .await
-                .unwrap();
-        }
-        let stored = get(&repository, "cancelled", 0).await.unwrap();
-        let progress = cancelled("cancelled", 1);
-        repository.update(&stored, progress).await.unwrap();
-
-        let list = async |tenant, now, since, limit| {
-            list_failed(&repository, tenant, now, since, limit).await
-        };
-        assert_eq!(
-            list("acme", 40, None, 10).await,
-            [["b", "c", "d", "e", "a"]]
-        );
-        let pages = list("acme", 40, None, 2).await;
-        assert_eq!(pages, [vec!["b", "c"], vec!["d", "e"], vec!["a"]]);
-        assert_eq!(list("globex", 40, None, 10).await, [["x"]]);
-        assert_eq!(list("nobody", 40, None, 10).await, [[""; 0]]);
-        let since = list("acme", 40, Some(20), 10).await;
-        assert_eq!(since, [["b", "c", "d", "e"]]);
-        assert_eq!(list("acme", 119, None, 10).await, since);
-        assert_eq!(list("acme", 120, None, 10).await, [["b"]]);
-    }
-
-    #[tokio::test]
-    async fn a_schedule_is_listed_once_it_has_failed() {
-        let (_, repository) = new_repository();
-        let schedule = test_schedule("a");
-        repository.create(&schedule, seconds(0)).await.unwrap();
-        let steps = [
-            (
-                Event::Claim {
-                    until: seconds(1030),
-                    claim_id: "c".to_owned().into(),
-                },
-                0,
-            ),
-            (Event::Reject { error: "no".into() }, 1),
-        ];
-        for (event, listed) in steps {
-            let stored = get(&repository, "a", 1000).await.unwrap();
-            let next = stored.schedule.apply(event, seconds(1000)).unwrap();
-            repository.update(&stored, next).await.unwrap();
-            let page = repository
-                .list(&schedule.tenant, seconds(1000), &FAILED, 10, None)
-                .await
-                .unwrap();
-            assert_eq!(page.schedules.len(), listed);
-            for found in page.schedules {
-                assert_eq!(found.progress.last_error.as_deref(), Some("no"));
-            }
-        }
-        // Its name is free again after a while, and the next one has not failed.
-        repository
-            .create(&test_schedule("a"), seconds(1100))
-            .await
-            .unwrap();
-        let empty = [[""; 0]];
-        let list = list_failed(&repository, "acme", 1100, Some(0), 10).await;
-        assert_eq!(list, empty);
-    }
-
-    #[tokio::test]
-    async fn no_input_is_listed_whatever_its_size() {
-        let (_, repository) = new_repository();
-        for schedule in [test_schedule("small"), with_large_input("large")] {
-            let schedule = failed(schedule, 10);
-            repository.create(&schedule, seconds(0)).await.unwrap();
-        }
-        let tenant = test_schedule("small").tenant;
-        let page = repository.list(&tenant, seconds(10), &FAILED, 10, None);
-        let schedules = page.await.unwrap().schedules;
-        assert_eq!(schedules.len(), 2);
-        assert!(schedules.iter().all(|s| s.request.target.input.is_empty()));
-    }
-
-    /// Entries that are out of date or cannot be read are left out, and the
-    /// list goes on after them.
-    #[tokio::test]
-    async fn bad_entries_do_not_end_the_list() {
-        let (store, repository) = new_repository();
-        for (name, at) in [("a", 50), ("b", 40), ("c", 30), ("d", 20)] {
-            let schedule = failed(test_schedule(name), at);
-            repository.create(&schedule, seconds(0)).await.unwrap();
-        }
-        let (a, b, c) = (test_schedule("a"), test_schedule("b"), test_schedule("c"));
-        overwrite(&store, &a, attribute::SCHEDULE, "{".into()).await;
-        // As if the index still had the entry of an earlier failure.
-        overwrite(&store, &b, attribute::FAILED_ORDER, (-41_000).into()).await;
-        let delivered = r#"{"attempts":1,"last_error":null,"state":{"Delivered":{"at":1}}}"#;
-        overwrite(&store, &c, attribute::PROGRESS, delivered.into()).await;
-        let pages = list_failed(&repository, "acme", 60, None, 1).await;
-        assert_eq!(pages.concat(), ["d"]);
-        assert!(pages.len() >= 4);
-    }
-
-    #[tokio::test]
-    async fn a_position_that_has_expired_ends_the_list() {
-        let (_, repository) = new_repository();
-        let schedule = failed(test_schedule("a"), 10);
-        repository.create(&schedule, seconds(0)).await.unwrap();
-        let after = ListPosition {
-            time: seconds(10),
-            name: schedule.name,
-        };
-        let page = repository
-            .list(&schedule.tenant, seconds(200), &FAILED, 10, Some(&after))
-            .await
-            .unwrap();
-        assert!(page.schedules.is_empty() && page.next.is_none());
     }
 
     /// Schedules already in a table look like this. If this test fails, a new
@@ -1127,7 +660,7 @@ mod tests {
         let current = get(&repository, "a", 0).await.unwrap();
         let due_at = seconds(100 * 24 * 60 * 60);
         let input = current.input.as_ref().unwrap();
-        repository.keep_input(input, due_at).await.unwrap();
+        repository.inputs.keep(input, due_at).await.unwrap();
 
         let progress = Progress::waiting_until(due_at);
         let updated = repository.update(&current, progress.clone()).await;
@@ -1143,59 +676,6 @@ mod tests {
         let later = Progress::waiting_until(seconds(200 * 24 * 60 * 60));
         let result = repository.update(&current, later).await;
         assert!(matches!(result, Err(RepositoryError::Unreadable { .. })));
-    }
-
-    async fn list_all(
-        repository: &ScheduleRepository,
-        tenant: &str,
-        now: i64,
-        limit: usize,
-    ) -> Vec<Schedule> {
-        let tenant = tenant.try_into().unwrap();
-        let (mut schedules, mut after) = (Vec::new(), None);
-        loop {
-            let page = repository.list(&tenant, seconds(now), &Listed::All, limit, after.as_ref());
-            let page = page.await.unwrap();
-            assert!(page.schedules.len() <= limit);
-            schedules.extend(page.schedules);
-            after = page.next;
-            if after.is_none() {
-                return schedules;
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn all_schedules_of_a_tenant_are_listed_oldest_first() {
-        let (store, repository) = new_repository();
-        for (name, created_at) in [("a", 7), ("b", 5), ("c", 5), ("d", 1)] {
-            let schedule = Schedule {
-                created_at: seconds(created_at),
-                ..with_large_input(name)
-            };
-            repository.create(&schedule, seconds(10)).await.unwrap();
-        }
-        // Items of other kinds that name the tenant do not belong in the list.
-        let keys = crate::repository::ApiKeyRepository::new(store);
-        let key = crate::domain::ApiKey {
-            hash: crate::domain::KeyHash::of("key"),
-            tenant: "acme".try_into().unwrap(),
-            created_at: seconds(1),
-        };
-        keys.add(&key).await.unwrap();
-
-        let stored = get(&repository, "c", 10).await.unwrap();
-        let ended = stored.schedule.apply(Event::Cancel, seconds(20)).unwrap();
-        repository.update(&stored, ended).await.unwrap();
-        for limit in [1, 2, 10] {
-            let list = list_all(&repository, "acme", 30, limit).await;
-            let names: Vec<_> = list.iter().map(|schedule| schedule.name.as_str()).collect();
-            assert_eq!(names, ["d", "b", "c", "a"], "{limit}");
-            assert!(list.iter().all(|s| s.request.target.input.is_empty()));
-        }
-        // The one that has finished is kept for the retention time.
-        assert_eq!(list_all(&repository, "acme", 120, 10).await.len(), 3);
-        assert!(list_all(&repository, "globex", 30, 10).await.is_empty());
     }
 
     /// The old input stays, because a server may be about to read it.

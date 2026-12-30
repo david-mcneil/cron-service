@@ -1,0 +1,137 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use kv::{Changes, Condition, Key, KvError, KvStore, Version};
+
+use super::encoding::schedule_key;
+use super::{RepositoryError, attribute, to_attributes};
+use crate::domain::{Schedule, Timestamp};
+
+/// Inputs longer than this many bytes get an item of their own. Stores charge
+/// for the size of the whole item even if an update changes little of it.
+pub const LARGE_INPUT: usize = 4 * 1024;
+
+/// How much longer an input is kept than the schedule should need it. Half of
+/// this is for the case that the service is down for a while and the schedule
+/// finishes late. While a schedule goes on, its input is given more time
+/// whenever less than that half is left, so about every 15 days.
+const INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// The inputs that have an item of their own.
+pub struct Inputs {
+    store: Arc<dyn KvStore>,
+    /// How long a finished schedule is kept, and its input with it.
+    retention: Duration,
+}
+
+/// Such an item, as it was last read or written.
+#[derive(Debug, Clone)]
+pub struct StoredInput {
+    pub key: Key,
+    pub version: Version,
+    expires_at: i64,
+}
+
+impl Inputs {
+    pub fn new(store: Arc<dyn KvStore>, retention: Duration) -> Self {
+        Self { store, retention }
+    }
+
+    /// Stores the input in an item of its own if it is large. That item is
+    /// written first, so a schedule never refers to an input that is missing.
+    /// Its `sort_key` contains the event ID, so another call for the same name
+    /// cannot replace it.
+    pub async fn store_if_large(
+        &self,
+        schedule: &Schedule,
+        sort_key: String,
+    ) -> Result<Option<StoredInput>, RepositoryError> {
+        let input = &schedule.request.target.input;
+        if input.len() <= LARGE_INPUT {
+            return Ok(None);
+        }
+        let key = Key::new(
+            schedule_key(&schedule.tenant, &schedule.name).partition,
+            sort_key,
+        );
+        let expires_at = schedule.deadline().plus(self.retention).plus(INPUT_MARGIN);
+        let expires_at = expires_at.as_seconds();
+        let attributes = to_attributes([
+            (attribute::INPUT, input.as_str().into()),
+            (attribute::EXPIRES_AT, expires_at.into()),
+        ]);
+        let version = self.store.put(&key, attributes, Condition::Absent).await?;
+        Ok(Some(StoredInput {
+            key,
+            version,
+            expires_at,
+        }))
+    }
+
+    /// Makes sure that an input outlasts a schedule that is due at `due_at`.
+    ///
+    /// Never fails with [`RepositoryError::Conflict`], which would tell the caller that
+    /// the schedule has changed. If the input has, it was given more time: by an
+    /// earlier try of the same change, or by another server. Whether the
+    /// schedule has changed is found out when it is written.
+    pub async fn keep(
+        &self,
+        input: &StoredInput,
+        due_at: Timestamp,
+    ) -> Result<StoredInput, RepositoryError> {
+        let needed_until = due_at.plus(self.retention);
+        let is_enough = |input: &StoredInput| {
+            input.expires_at >= needed_until.plus(INPUT_MARGIN / 2).as_seconds()
+        };
+        if is_enough(input) {
+            return Ok(input.clone());
+        }
+        let expires_at = needed_until.plus(INPUT_MARGIN).as_seconds();
+        let changes = Changes::from([(attribute::EXPIRES_AT.to_owned(), Some(expires_at.into()))]);
+        match self.store.update(&input.key, changes, &input.version).await {
+            Ok(version) => Ok(StoredInput {
+                key: input.key.clone(),
+                version,
+                expires_at,
+            }),
+            Err(KvError::Conflict) => {
+                let (_, current) = self.load(input.key.clone()).await?;
+                if is_enough(&current) {
+                    Ok(current)
+                } else {
+                    let reason = "its input was changed at the same time".to_owned();
+                    Err(RepositoryError::Unavailable(reason))
+                }
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The text of an input, and what is needed to change its item.
+    pub async fn load(&self, key: Key) -> Result<(String, StoredInput), RepositoryError> {
+        let missing = || RepositoryError::Unreadable {
+            key: key.clone(),
+            reason: "the input is missing".to_owned(),
+        };
+        let stored = self.store.get(&key).await?.ok_or_else(missing)?;
+        let attribute = |name| stored.attributes.get(name);
+        let text = attribute(attribute::INPUT).and_then(|text| text.as_str());
+        let expires_at = attribute(attribute::EXPIRES_AT).and_then(|time| time.as_integer());
+        let (Some(text), Some(expires_at)) = (text, expires_at) else {
+            return Err(missing());
+        };
+        let input = StoredInput {
+            key: key.clone(),
+            expires_at,
+            version: stored.version.clone(),
+        };
+        Ok((text.to_owned(), input))
+    }
+
+    /// Deletes an input that no schedule refers to. If that fails, it expires.
+    pub async fn delete_unused(&self, input: &StoredInput) {
+        if let Err(error) = self.store.delete(&input.key, &input.version).await {
+            tracing::debug!(%error, "could not delete an unused input; it will expire");
+        }
+    }
+}

@@ -1,0 +1,33 @@
+use kv::{Cursor, Key};
+
+use crate::domain::{Name, Timestamp};
+
+/// A schedule that the due index listed. It may have changed since.
+/// These sort like the index does: longest due first.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DueSchedule {
+    pub due_at: Timestamp,
+    pub key: Key,
+    pub target: DueTarget,
+    /// The shard of the due index that lists it.
+    pub shard: u32,
+}
+
+/// Where the event of a schedule goes. The same host is another target for
+/// another tenant, so that tenants cannot affect each other through it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DueTarget {
+    pub tenant: Name,
+    /// Empty if the index does not say, as for a schedule that a release from
+    /// before this attribute has stored. Those of one tenant count as having
+    /// the same target.
+    pub host: String,
+}
+
+/// Some of the due schedules in one shard, longest due first.
+#[derive(Debug)]
+pub struct DuePage {
+    pub schedules: Vec<DueSchedule>,
+    /// Where the next page starts, if more schedules may be due.
+    pub next: Option<Cursor>,
+}

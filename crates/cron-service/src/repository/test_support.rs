@@ -1,0 +1,56 @@
+//! What the tests of this module share.
+
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+
+use kv::{Condition, Key, KvStore, MemoryStore};
+
+use super::encoding::schedule_key;
+use super::inputs::LARGE_INPUT;
+use super::{ScheduleRepository, StoredSchedule, table_schema};
+use crate::domain::{Event, Progress, Schedule};
+use crate::test_support::{seconds, test_schedule};
+
+pub const RETENTION: Duration = Duration::from_secs(100);
+
+pub fn new_repository() -> (Arc<MemoryStore>, ScheduleRepository) {
+    // The store never deletes anything, so the repository has to notice
+    // expired items itself.
+    let store = Arc::new(MemoryStore::new(table_schema("test")).with_clock(|| UNIX_EPOCH));
+    (store.clone(), ScheduleRepository::new(store, RETENTION))
+}
+
+pub fn key(schedule: &Schedule) -> Key {
+    schedule_key(&schedule.tenant, &schedule.name)
+}
+
+pub async fn get(repository: &ScheduleRepository, name: &str, now: i64) -> Option<StoredSchedule> {
+    let schedule = test_schedule(name);
+    repository
+        .get(&schedule.tenant, &schedule.name, seconds(now))
+        .await
+        .unwrap()
+}
+
+pub fn cancelled(name: &str, at: i64) -> Progress {
+    test_schedule(name)
+        .apply(Event::Cancel, seconds(at))
+        .unwrap()
+}
+
+/// Changes one attribute of a stored schedule behind the repository's back.
+pub async fn overwrite(store: &MemoryStore, schedule: &Schedule, name: &str, value: kv::Value) {
+    let mut item = store.get(&key(schedule)).await.unwrap().unwrap();
+    item.attributes.insert(name.to_owned(), value);
+    let condition = Condition::Unchanged(item.version);
+    store
+        .put(&item.key, item.attributes, condition)
+        .await
+        .unwrap();
+}
+
+pub fn with_large_input(name: &str) -> Schedule {
+    let mut schedule = test_schedule(name);
+    schedule.request.target.input = "x".repeat(LARGE_INPUT + 1);
+    schedule
+}
