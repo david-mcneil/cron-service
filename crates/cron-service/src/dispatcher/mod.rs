@@ -29,7 +29,6 @@ mod polls;
 mod shards;
 #[cfg(test)]
 mod simulation;
-mod slots;
 mod worker;
 
 use std::sync::Arc;

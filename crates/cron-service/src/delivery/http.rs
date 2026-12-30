@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::error::Error;
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -9,7 +11,7 @@ use reqwest::{Client, Response, StatusCode, redirect, retry};
 use serde::de::IgnoredAny;
 use tokio::time::Instant;
 
-use super::lookup::{LookUp, Lookups, look_up};
+use super::lookup::{Failed, LookUp, Lookups, look_up};
 use super::{Deliver, DeliveryError, HeldSlots, TargetPolicy};
 use crate::domain::Schedule;
 use crate::random::Random;
@@ -195,13 +197,41 @@ fn describe(error: &reqwest::Error) -> DeliveryError {
     tracing::debug!(error = ?error, "delivery failed");
     // A connection that took too long is both of the first two.
     let message = if error.is_connect() {
-        "could not connect to the target"
+        describe_connect(error)
     } else if error.is_timeout() {
         "the target did not answer in time"
     } else {
         "the connection to the target failed"
     };
     DeliveryError::Temporary(message.to_owned())
+}
+
+/// Why there is no connection, for the person who chose the target.
+fn describe_connect(error: &reqwest::Error) -> &'static str {
+    let causes = || std::iter::successors(error.source(), |&cause| cause.source());
+    if causes().any(|cause| cause.is::<NoUsableAddress>()) {
+        // Does not say which of the two, or callers could find out which names
+        // exist in the network of this service.
+        return "the host name of the target could not be looked up, or has no public address";
+    }
+    if error.is_timeout() {
+        return "could not connect to the target in time";
+    }
+    let kind = causes().find_map(|cause| cause.downcast_ref().map(kind_of));
+    match kind {
+        Some(io::ErrorKind::ConnectionRefused) => "the target refused the connection",
+        // What the TLS library reports.
+        Some(io::ErrorKind::InvalidData) => {
+            "could not make a secure connection to the target; its certificate may be invalid"
+        }
+        _ => "could not connect to the target",
+    }
+}
+
+/// Errors of the TLS library come inside another I/O error, which says nothing.
+fn kind_of(error: &io::Error) -> io::ErrorKind {
+    let inner = error.get_ref().and_then(|inner| inner.downcast_ref());
+    inner.map_or_else(|| error.kind(), kind_of)
 }
 
 fn classify(status: StatusCode) -> Result<(), DeliveryError> {
@@ -235,17 +265,22 @@ struct PolicyResolver {
     random: Arc<Random>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("the host name has no address that can be used")]
+struct NoUsableAddress;
+
 impl Resolve for PolicyResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let (policy, lookups) = (self.policy, self.lookups.clone());
         let slots = SLOTS.try_with(HeldSlots::clone);
         let random = self.random.clone();
         Box::pin(async move {
-            let addresses = lookups.addresses(name.as_str(), slots?).await?;
+            let addresses = lookups.addresses(name.as_str(), slots?).await;
+            let addresses = addresses.map_err(|Failed| NoUsableAddress)?;
             let allowed = addresses.iter().copied();
             let mut allowed: Vec<_> = allowed.filter(|a| policy.allows(a.ip())).collect();
             let Some(first) = allowed.first().copied() else {
-                return Err("the host name has no address that is allowed".into());
+                return Err(NoUsableAddress.into());
             };
             // Connections go to the first one that works. Name servers change
             // the order with every answer to spread the load, but an answer is
@@ -260,7 +295,6 @@ impl Resolve for PolicyResolver {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
     use std::net::SocketAddr;
 
     use axum::Router;
@@ -391,7 +425,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
         let unreachable = local_target().deliver(&schedule_to(&url), no_slots()).await;
-        let message = "could not connect to the target".to_owned();
+        let message = "the target refused the connection".to_owned();
         assert_eq!(unreachable, Err(DeliveryError::Temporary(message)));
     }
 
@@ -403,7 +437,7 @@ mod tests {
         let url = format!("https://{}", listener.local_addr().unwrap());
         let started = std::time::Instant::now();
         let result = local_target().deliver(&schedule_to(&url), no_slots()).await;
-        let message = "could not connect to the target".to_owned();
+        let message = "could not connect to the target in time".to_owned();
         assert_eq!(result, Err(DeliveryError::Temporary(message)));
         let took = started.elapsed();
         assert!(
@@ -555,6 +589,33 @@ mod tests {
             .deliver(&schedule_to("https://10.0.0.1/"), no_slots())
             .await;
         assert!(matches!(result, Err(DeliveryError::Permanent(_))));
+    }
+
+    #[tokio::test]
+    async fn an_error_says_what_is_wrong_with_the_target() {
+        fn local(name: &str) -> io::Result<Vec<SocketAddr>> {
+            match name {
+                "local.example" => Ok(vec![SocketAddr::from(([127, 0, 0, 1], 0))]),
+                _ => Err(io::ErrorKind::NotFound.into()),
+            }
+        }
+        let error_from = async |policy, url: &str| {
+            let timeout = Duration::from_secs(5);
+            let target = HttpTarget::with_look_up(policy, timeout, 0, random(), local);
+            let (target, schedule) = (target.unwrap(), schedule_to(url));
+            let result = target.deliver(&schedule, no_slots()).await;
+            result.unwrap_err().to_string()
+        };
+        // It answers without TLS.
+        let url = serve(Router::new()).await.replace("http:", "https:");
+        let error = error_from(TargetPolicy::Any, &url).await;
+        assert!(error.contains("secure connection"), "{error}");
+
+        // The same answer for both keeps the names of internal hosts private.
+        let unknown = error_from(TargetPolicy::Public, "https://unknown.example/").await;
+        let internal = error_from(TargetPolicy::Public, "https://local.example/").await;
+        assert!(unknown.contains("looked up"), "{unknown}");
+        assert_eq!(unknown, internal);
     }
 
     #[tokio::test]

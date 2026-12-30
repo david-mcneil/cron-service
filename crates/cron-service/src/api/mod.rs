@@ -1,8 +1,8 @@
 //! The public HTTP API.
 //!
 //! A request passes these checks, cheapest first, before any work is done:
-//! room on this server, a valid API key, and the tenant's rate limit. The
-//! routes under `/admin` take other keys and have no rate limit.
+//! room on this server, a valid API key, and the tenant's limits. The
+//! routes under `/admin` take other keys and have no such limits.
 
 mod admin;
 mod auth;
@@ -23,7 +23,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
 use crate::api_keys::ApiKeys;
@@ -31,6 +31,7 @@ use crate::delivery::TargetPolicy;
 use crate::domain::{KeyHash, Name};
 use crate::metrics::Metrics;
 use crate::service::ScheduleService;
+use crate::slots::{Slot, Slots};
 
 use error::ApiError;
 use json::{
@@ -52,6 +53,7 @@ const MAX_BODY_BYTES: usize = 6 * MAX_INPUT_BYTES + 16 * 1024;
 pub struct Settings {
     pub request_timeout: Duration,
     pub max_concurrent_requests: usize,
+    pub max_concurrent_requests_per_tenant: usize,
     pub requests_per_second: f64,
     pub burst: u32,
     pub target_policy: TargetPolicy,
@@ -64,6 +66,7 @@ struct Api {
     keys: Arc<ApiKeys>,
     rate_limits: RateLimits,
     slots: Semaphore,
+    tenant_slots: Slots<Name>,
     metrics: Metrics,
     settings: Settings,
 }
@@ -79,6 +82,7 @@ pub fn router(
         keys,
         service,
         slots: Semaphore::new(settings.max_concurrent_requests),
+        tenant_slots: Slots::new(settings.max_concurrent_requests_per_tenant),
         metrics,
         settings,
     });
@@ -156,7 +160,7 @@ async fn admit(
     let (method, path) = (request.method().clone(), request.uri().path().to_owned());
     let mut tenant = None;
     let response = match api.check(access, request, &mut tenant) {
-        Ok((request, _slot)) => {
+        Ok((request, _slots)) => {
             match tokio::time::timeout(api.settings.request_timeout, next.run(request)).await {
                 Ok(response) => response,
                 Err(_) => ApiError::Unavailable.into_response(),
@@ -186,8 +190,9 @@ impl Api {
         access: Access,
         mut request: Request,
         tenant: &mut Option<Name>,
-    ) -> Result<(Request, tokio::sync::SemaphorePermit<'_>), ApiError> {
+    ) -> Result<(Request, RequestSlots<'_>), ApiError> {
         let slot = self.slots.try_acquire().map_err(|_| ApiError::Overloaded)?;
+        let mut tenant_slot = None;
         let key = auth::key_of(request.headers()).ok_or(ApiError::Unauthorized)?;
         match access {
             Access::Admin => {
@@ -198,15 +203,20 @@ impl Api {
             Access::Tenant => {
                 let known = self.keys.tenant_of(&key).ok_or(ApiError::Unauthorized)?;
                 *tenant = Some(known.clone());
+                let free = self.tenant_slots.try_take(&known);
+                tenant_slot = Some(free.ok_or(ApiError::TooManyAtOnce)?);
                 if !self.rate_limits.try_take(&known, Instant::now()) {
                     return Err(ApiError::RateLimited);
                 }
                 request.extensions_mut().insert(known);
             }
         }
-        Ok((request, slot))
+        Ok((request, (slot, tenant_slot)))
     }
 }
+
+/// The slots of the server and of the tenant, if it is a tenant's request.
+type RequestSlots<'a> = (SemaphorePermit<'a>, Option<Slot<Name>>);
 
 type ListQuery = Result<Query<ListSchedulesQuery>, QueryRejection>;
 

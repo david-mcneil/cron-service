@@ -23,6 +23,7 @@ call_timeout_ms = 2000
 [api]
 request_timeout_ms = 5000
 max_concurrent_requests = 500 # Requests beyond this get status 503.
+max_concurrent_requests_per_tenant = 100 # Beyond this, status 429. Must be less than max_concurrent_requests.
 max_connections = 2000 # Keep this below the process's limit on open files.
 requests_per_second = 50.0 # For each tenant.
 burst = 100

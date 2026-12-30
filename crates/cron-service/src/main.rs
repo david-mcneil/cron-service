@@ -2,9 +2,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use cron_service::{Config, Server, dev};
+use cron_service::{Config, Server, dev, logs};
 use tokio::signal::unix::{SignalKind, signal};
-use tracing_subscriber::EnvFilter;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -60,6 +59,11 @@ fn run(command: Command) -> Result<(), Error> {
         }
         Command::Dev { port } => dev::config(*port)?,
     };
+    // Is dropped last, so that the final lines are written.
+    let _logs = logs::start(match &command {
+        Command::Serve { .. } => logs::Format::Json,
+        Command::Dev { .. } => logs::Format::Text,
+    });
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .max_blocking_threads(config.blocking_threads())
@@ -72,23 +76,13 @@ fn run(command: Command) -> Result<(), Error> {
 }
 
 async fn serve(command: Command, config: Config) -> Result<(), Error> {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let logs = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr);
     // Installed before the server starts, so that a signal during startup is
     // not lost.
     let mut terminate = signal(SignalKind::terminate())?;
 
     let mut server = match command {
-        Command::Serve { .. } => {
-            logs.json().init();
-            Server::start(config).await?
-        }
-        Command::Dev { port } => {
-            logs.init();
-            dev::start(port).await?
-        }
+        Command::Serve { .. } => Server::start(config).await?,
+        Command::Dev { port } => dev::start(port).await?,
     };
     // The only line on standard output, so that a script can read the address.
     println!("http://{}", server.address());

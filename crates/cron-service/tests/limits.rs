@@ -108,32 +108,44 @@ async fn a_badly_encoded_name_gets_a_json_error() {
     assert_eq!(body["Code"], "ValidationException");
 }
 
+/// Starts a request whose body never arrives.
+async fn send_half(server: &Server, line: &str) -> tokio::net::TcpStream {
+    use tokio::io::AsyncWriteExt;
+
+    let stream = tokio::net::TcpStream::connect(server.address()).await;
+    let mut stream = stream.unwrap();
+    let head = format!(
+        "{line} HTTP/1.1\r\nhost: x\r\nauthorization: Bearer secret\r\ncontent-length: 10\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    stream
+}
+
 #[tokio::test]
 async fn a_full_server_sheds_load_and_stays_healthy() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncReadExt;
 
-    let (server, url) = start("max_concurrent_requests = 1, request_timeout_ms = 1000").await;
-    // A request whose body never arrives holds the only slot.
-    let mut slow = tokio::net::TcpStream::connect(server.address())
-        .await
-        .unwrap();
-    slow.write_all(
-        b"POST /schedules/a HTTP/1.1\r\nhost: x\r\nauthorization: Bearer secret\r\ncontent-length: 10\r\n\r\n",
-    )
-    .await
-    .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
+    let limits = "max_concurrent_requests = 2, max_concurrent_requests_per_tenant = 1";
+    let (server, url) = start(&format!("{limits}, request_timeout_ms = 1500")).await;
     let client = Client::builder().no_proxy().build().unwrap();
     let get = async |url: String| {
         let request = client.get(url).bearer_auth("secret");
         request.send().await.unwrap().status()
     };
-    assert_eq!(get(url.clone()).await, StatusCode::SERVICE_UNAVAILABLE);
+    let as_operator = format!("http://{}/admin/keys/{HASH}", server.address());
+    let mut slow = send_half(&server, "POST /schedules/a").await;
+    // The tenant is at its limit, and nobody else is.
+    assert_eq!(get(url.clone()).await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(get(as_operator.clone()).await, StatusCode::OK);
+
+    // Another slow request holds the last slot.
+    let _slow = send_half(&server, &format!("PUT /admin/keys/{HASH}")).await;
+    assert_eq!(get(as_operator).await, StatusCode::SERVICE_UNAVAILABLE);
     let health = format!("http://{}/health", server.address());
     assert_eq!(get(health).await, StatusCode::OK);
 
-    // The slow request runs into its time limit, which frees the slot.
+    // The first one runs into its time limit, which frees its slots.
     let mut answer = [0; 12];
     slow.read_exact(&mut answer).await.unwrap();
     assert_eq!(&answer, b"HTTP/1.1 503");

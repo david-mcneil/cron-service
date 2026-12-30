@@ -23,12 +23,14 @@ mod delivery;
 pub mod dev;
 mod dispatcher;
 mod domain;
+pub mod logs;
 mod metered_store;
 mod metrics;
 mod random;
 mod repository;
 mod server;
 mod service;
+mod slots;
 #[cfg(test)]
 mod test_support;
 

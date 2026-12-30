@@ -201,6 +201,8 @@ DYNAMODB_LOCAL_DIR=<directory> scripts/test-dynamodb.sh   # the DynamoDB tests; 
 SIMULATION_SEED=17 cargo test simulation             # replay one simulated run
 ```
 
+On GitHub, [`checks.yml`](.github/workflows/checks.yml) runs all tests and `clippy` for every push to `main` and every pull request. It also looks for known security problems in the libraries, and does all of this once a week as well.
+
 The simulation runs several servers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation, and that the runs of a recurring schedule never overlap, also while it is being updated. Other tests in the same file check that one tenant's backlog does not hold up another tenant.
 
 ## Running it in production
@@ -217,7 +219,7 @@ target/release/cron-service serve --config config.toml
 - **Give a server access to the whole table:** `GetItem`, `Query` (also on the indexes), `PutItem`, `UpdateItem`, `DeleteItem` and `DescribeTimeToLive`, and with `create_table` also `CreateTable`, `DescribeTable` and `UpdateTimeToLive`. It tests its access when it starts, and exits if something is missing.
 - **Set the limit on open files** well above `api.max_connections`, `dispatcher.max_in_flight` and the connections to DynamoDB together. Idle connections to targets come on top: up to `max_in_flight_per_target` for each of about 100 hosts, so about 1,000 with the default settings.
 - **To stop a server,** take it out of the load balancer, then send SIGTERM. Allow it 25 seconds before you kill it. A server that is killed loses nothing, but callers with a request in flight have to repeat it.
-- **Update the time zone rules** when a country changes them. They are part of the program, through the library `jiff-tzdb`, so this takes a build with a newer version of it (`cargo update jiff-tzdb`) and a deployment. A test checks three zones that changed in 2026. The next run of a schedule is worked out when the one before it ends, so a run that was already planned keeps its old time.
+- **Update the time zone rules** when a country changes them. They are part of the program, through the library `jiff-tzdb`, so this takes a build with a newer version of it (`cargo update jiff-tzdb`) and a deployment. A test checks three zones that changed in 2026. The next run of a schedule is worked out when the one before it ends, so a run that was already planned keeps its old time. An `at(...)` keeps the moment that was worked out when it was created. To correct it, update the schedule with the same expression.
 - **To replace all servers,** for example with a new version, start and stop them one at a time, about 20 seconds apart. A new server needs that long to get its share of the shards. If you go faster, few servers do all the deliveries for a while.
 - **Alert on `cron_start_delay_seconds`,** which grows when events start late, on `cron_oldest_due_seconds`, which is how long the longest waiting event in the shards of a server has been due, on `cron_shards_held`, added up over all servers, staying below 64 for a minute, which means that nobody polls some shards, and on `cron_shard_polls_total{result="error"}`, which counts polls that failed. No single one of them covers every failure.
 - **Capacity:** a server makes at most `max_in_flight` deliveries at once, `max_in_flight_per_tenant` for one tenant, and `max_in_flight_per_target` for one host that a tenant's events go to. The second has to be smaller than the first, so that no tenant can use everything. The third keeps a slow or hanging target from holding up the tenant's other targets. With the default of 10, a tenant with a single target gets at most 100 deliveries per second from each server if the target answers in 100 ms, so raise it if your targets can take more. A server starts the next delivery as soon as one finishes. A poll reads at most `poll_limit` index entries per shard, and the next one continues where it ended. While there is more to find, the server polls ten times as often. With the default settings, a backlog of a million events in one shard therefore delays a new event there by a few minutes.
@@ -243,6 +245,7 @@ target/release/cron-service serve --config config.toml
 | `cron_shard_polls_total` | counter by `result` | Polls that worked or failed |
 | `cron_api_requests_total` | counter by `status` | API requests |
 | `cron_api_request_seconds` | histogram | How long API requests took |
+| `cron_log_lines_dropped_total` | counter | Log lines that were dropped because standard error was not read fast enough |
 | `cron_store_call_seconds` | histogram by `operation` and `result` | How long calls to the store took. The result `conflict` is normal: another server or request changed the item first |
 
 If events start late, `cron_in_flight` at its limit points to slow targets or too few slots, and long or failed store calls point to the store.
@@ -255,6 +258,8 @@ Logs go to standard error, as JSON from `serve` and as plain text from `dev`. `R
 - **`attempted delivery`** for each attempt, with the tenant, schedule, event ID, host of the target, attempt number, outcome, duration and error. The event ID is also sent to the target, so one ID finds the event on both sides.
 - **`the shards of this server changed`**, with the shards that it now has.
 - **`started`** and **`stopping`**.
+
+A server never waits for whoever reads its logs. If they are not read fast enough, it keeps up to 20,000 lines in memory, drops any more, and counts those in `cron_log_lines_dropped_total`.
 
 Warnings are problems that the service handles itself, such as a store call that failed. Errors need somebody to look at them. API keys and the inputs of events are not logged. The hash of a key is, when an operator manages it.
 

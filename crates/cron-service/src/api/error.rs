@@ -19,6 +19,8 @@ pub enum ApiError {
     MethodNotAllowed,
     Conflict(String),
     RateLimited,
+    /// The tenant has as many requests in progress as it may.
+    TooManyAtOnce,
     Overloaded,
     /// The request may or may not have taken effect.
     Unavailable,
@@ -89,6 +91,11 @@ impl IntoResponse for ApiError {
                 StatusCode::TOO_MANY_REQUESTS,
                 "ThrottlingException",
                 "the tenant's request rate is too high".to_owned(),
+            ),
+            Self::TooManyAtOnce => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "ThrottlingException",
+                "the tenant has too many requests in progress".to_owned(),
             ),
             Self::Overloaded => (
                 StatusCode::SERVICE_UNAVAILABLE,

@@ -83,6 +83,9 @@ struct ApiSection {
     request_timeout: Duration,
     /// Requests beyond this many at once are turned away.
     max_concurrent_requests: usize,
+    /// Of these, how many one tenant can have. Otherwise a few tenants that send
+    /// their requests slowly could keep everybody else out.
+    max_concurrent_requests_per_tenant: usize,
     /// Connections beyond this many wait to be accepted.
     max_connections: usize,
     /// The steady rate each tenant may use on this server.
@@ -124,6 +127,7 @@ impl Default for ApiSection {
         Self {
             request_timeout: Duration::from_secs(5),
             max_concurrent_requests: 500,
+            max_concurrent_requests_per_tenant: 100,
             max_connections: 2_000,
             requests_per_second: 50.0,
             burst: 100,
@@ -211,6 +215,7 @@ impl TryFrom<ConfigFile> for Config {
             api: api::Settings {
                 request_timeout: api.request_timeout,
                 max_concurrent_requests: api.max_concurrent_requests,
+                max_concurrent_requests_per_tenant: api.max_concurrent_requests_per_tenant,
                 requests_per_second: api.requests_per_second,
                 burst: api.burst,
                 target_policy: if delivery.allow_any_address {
@@ -245,6 +250,10 @@ impl ConfigFile {
             (
                 "api.max_concurrent_requests",
                 api.max_concurrent_requests > 0,
+            ),
+            (
+                "api.max_concurrent_requests_per_tenant",
+                api.max_concurrent_requests_per_tenant > 0,
             ),
             ("api.max_connections", api.max_connections > 0),
             ("api.requests_per_second", rate > 0.0 && rate.is_finite()),
@@ -291,6 +300,12 @@ impl ConfigFile {
         }
         require((1..=1000).contains(&dispatcher.poll_limit), || {
             "dispatcher.poll_limit must be between 1 and 1000".to_owned()
+        })?;
+        let leaves_room = api.max_concurrent_requests_per_tenant < api.max_concurrent_requests;
+        require(leaves_room, || {
+            "api.max_concurrent_requests_per_tenant must be less than \
+             api.max_concurrent_requests, so that one tenant cannot use all of it"
+                .to_owned()
         })?;
         // Otherwise one tenant with a slow target could take every slot, and
         // hold up all the others.
@@ -475,6 +490,12 @@ mod tests {
         assert!(message.contains("max_in_flight"), "{message}");
         let message = error_after(|config| config.api.requests_per_second = f64::NAN);
         assert!(message.contains("requests_per_second"), "{message}");
+    }
+
+    #[test]
+    fn one_tenant_cannot_have_all_requests() {
+        let message = error_after(|config| config.api.max_concurrent_requests = 100);
+        assert!(message.contains("requests_per_tenant"), "{message}");
     }
 
     #[test]

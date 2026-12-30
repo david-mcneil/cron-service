@@ -5,6 +5,8 @@ use prometheus::{
     Opts, Registry, TextEncoder,
 };
 
+use crate::logs;
+
 /// Upper bounds in seconds for how long calls take. The last one is the default
 /// time limit of a delivery.
 const CALL_BUCKETS: [f64; 10] = [0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0];
@@ -47,6 +49,8 @@ pub struct Metrics {
     /// Calls to the store by operation and result. A conflict is normal: it
     /// means that somebody else was faster.
     store_calls: HistogramVec,
+    /// Lines that were not logged because nobody read the ones before them.
+    log_lines_dropped: IntCounter,
 }
 
 /// What became of an attempt.
@@ -138,6 +142,11 @@ impl Metrics {
             .buckets(CALL_BUCKETS.to_vec()),
             &["operation", "result"],
         )?;
+        let log_lines_dropped = IntCounter::new(
+            "cron_log_lines_dropped_total",
+            "Log lines dropped because standard error was not read fast enough",
+        )?;
+        registry.register(Box::new(log_lines_dropped.clone()))?;
         registry.register(Box::new(deliveries.clone()))?;
         registry.register(Box::new(waiting.clone()))?;
         registry.register(Box::new(request_times.clone()))?;
@@ -164,6 +173,7 @@ impl Metrics {
             waiting,
             request_times,
             store_calls,
+            log_lines_dropped,
         })
     }
 
@@ -210,6 +220,7 @@ impl Metrics {
 
     /// Everything in the Prometheus text format.
     pub fn render(&self) -> Result<String, prometheus::Error> {
+        self.log_lines_dropped.inc_by(logs::newly_dropped() as u64);
         let mut buffer = Vec::new();
         TextEncoder::new().encode(&self.registry.gather(), &mut buffer)?;
         Ok(String::from_utf8_lossy(&buffer).into_owned())

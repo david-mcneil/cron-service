@@ -323,10 +323,10 @@ ol.steps .where{display:block;font-size:.92rem}
       </tr>
       <tr>
         <td>API requests at once</td>
-        <td>500 per server</td>
+        <td>500 per server, of which 100 for one tenant</td>
         <td>
-          <code>max_concurrent_requests</code>.
-          Any more get status 503.
+          <code>max_concurrent_requests</code>, <code>max_concurrent_requests_per_tenant</code>.
+          Any more get status 503, or 429 if only the tenant is at its limit.
         </td>
       </tr>
       <tr>
@@ -1610,7 +1610,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>A tenant sends too many requests</td>
         <td>That tenant gets status 429.</td>
         <td>
-          A rate limit of 50 per second for each tenant on each server.
+          A rate limit of 50 per second for each tenant on each server, and a limit of 100 requests in progress.
           A list call reads up to 100 schedules, and counts as one request for every 10 that it asks for.
         </td>
         <td>The number of pending schedules is not limited.</td>
@@ -1623,6 +1623,15 @@ ol.steps .where{display:block;font-size:.92rem}
           More shards.
           The number is calculated from DynamoDB’s limit of 1,000 writes per second for each partition and four index writes for each event.
         </td>
+      </tr>
+      <tr>
+        <td>Nobody reads the logs of a server</td>
+        <td>Lines are missing from the logs.</td>
+        <td>
+          A thread of its own writes the logs, so nothing else waits for them.
+          Once 20,000 lines are waiting, any more are dropped and counted.
+        </td>
+        <td>An alert on <code>cron_log_lines_dropped_total</code>.</td>
       </tr>
       <tr>
         <td>A server cannot use the table, for example after a wrong setting</td>
@@ -1921,7 +1930,8 @@ ol.steps .where{display:block;font-size:.92rem}
         <td class="st">◐ Partly</td>
         <td>
           Deliveries are limited for each tenant and for each of its target hosts.
-          The limit on API requests at once is shared by all tenants.
+          API requests in progress are limited for each tenant.
+          Several tenants together can still use all that a server takes.
         </td>
       </tr>
       <tr>

@@ -285,7 +285,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
 <p>What happens on <code>POST /schedules/{Name}</code>:</p>
 <ol class="steps api">
   <li>
-    Check for room on the server, a valid API key and the tenant’s rate limit, in that order.
+    Check for room on the server, a valid API key and the tenant’s limits, in that order.
     Failing any of them costs no storage call.<span class="where"><a href="crates/cron-service/src/api/mod.rs"><code>api/mod.rs · admit, Api::check</code></a></span>
   </li>
   <li>
@@ -455,6 +455,8 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
           <a href="crates/cron-service/src/api_keys.rs"><code>api_keys.rs</code></a> keeps the keys of all tenants in memory and reads them again once a minute.
           <a href="crates/cron-service/src/dev.rs"><code>dev.rs</code></a> is development mode with its inbox.
           <a href="crates/cron-service/src/clock.rs"><code>clock.rs</code></a>, <a href="crates/cron-service/src/random.rs"><code>random.rs</code></a> and <a href="crates/cron-service/src/metrics.rs"><code>metrics.rs</code></a> are used throughout.
+          <a href="crates/cron-service/src/slots.rs"><code>slots.rs</code></a> counts what each tenant or target has in progress, for the API and the dispatcher.
+          <a href="crates/cron-service/src/logs.rs"><code>logs.rs</code></a> writes the logs.
           <a href="crates/cron-service/src/metered_store.rs"><code>metered_store.rs</code></a> is a <code>KvStore</code> that measures each call and passes it on to the real store.
         </td>
         <td>
@@ -705,7 +707,12 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
       <tr>
         <td><code>tracing-subscriber</code></td>
         <td>Prints those events, as JSON in production, and filters them by <code>RUST_LOG</code>.</td>
-        <td><a href="crates/cron-service/src/main.rs"><code>main.rs</code></a></td>
+        <td><a href="crates/cron-service/src/logs.rs"><code>logs.rs</code></a></td>
+      </tr>
+      <tr>
+        <td><code>tracing-appender</code></td>
+        <td>Writes the logs from a thread of its own, so that a server never waits for whoever reads them.</td>
+        <td><a href="crates/cron-service/src/logs.rs"><code>logs.rs</code></a></td>
       </tr>
       <tr>
         <td><code>prometheus</code></td>
@@ -789,6 +796,16 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
           Starts development mode on a free port.
           These tests also serve as API examples.
         </td>
+      </tr>
+      <tr>
+        <td>What the API refuses</td>
+        <td><a href="crates/cron-service/tests/limits.rs"><code>crates/cron-service/tests/limits.rs</code></a></td>
+        <td>Covers the rate limit, the limits on requests in progress, and what a refusal does to the connection.</td>
+      </tr>
+      <tr>
+        <td>Logs that nobody reads</td>
+        <td><a href="crates/cron-service/tests/logs.rs"><code>crates/cron-service/tests/logs.rs</code></a></td>
+        <td>Starts the program itself and checks that it still delivers events.</td>
       </tr>
       <tr>
         <td>The service on DynamoDB</td>

@@ -1,0 +1,52 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Security problems become known in libraries that have not changed here.
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  # A newer clippy can have new warnings, which are errors here. Raise this on
+  # purpose, and not whenever a release comes out.
+  RUSTUP_TOOLCHAIN: "1.99.1"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+
+  dynamodb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local
+        ports: ["8000:8000"]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: scripts/test-dynamodb.sh
+        env:
+          DYNAMODB_ENDPOINT: http://127.0.0.1:8000
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit

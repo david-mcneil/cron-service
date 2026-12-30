@@ -2,12 +2,13 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// Limits how many deliveries each holder, such as a tenant, has in flight.
+/// Limits how many deliveries or requests each holder, such as a tenant, has in
+/// progress.
 #[derive(Clone)]
 pub struct Slots<K: Hash + Eq> {
     limit: usize,
-    /// Holders with no delivery in flight have no entry, so the map cannot
-    /// outgrow the number of deliveries.
+    /// Holders with nothing in progress have no entry, so the map cannot outgrow
+    /// what is in progress.
     in_use: Arc<Mutex<HashMap<K, usize>>>,
 }
 

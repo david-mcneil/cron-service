@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::slots::{Slot, Slots};
 use crate::domain::{Name, Timestamp};
 use crate::repository::{DueSchedule, DueTarget};
+use crate::slots::{Slot, Slots};
 
 /// How many schedules are kept for a tenant or a target, for each delivery that
 /// it may have in flight. This many can start one after the other before a poll
