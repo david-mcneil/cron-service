@@ -1,3 +1,9 @@
+//! Creates, reads and changes schedules in the table.
+//!
+//! Several servers and callers can work on the same schedule. A write therefore
+//! says which version of the schedule it is based on, and fails if somebody has
+//! changed the schedule since. This makes locks unnecessary.
+
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -1,3 +1,10 @@
+//! Describes a table, and checks that calls to it would work on every supported
+//! store.
+//!
+//! Each store has limits of its own, for example for the length of a key or the
+//! size of a number. The strictest of them apply here to all, so that the data
+//! can move from one store to another.
+
 use std::collections::BTreeMap;
 
 use crate::{Attributes, Changes, IndexQuery, Key, KvError, Value, ValueType};

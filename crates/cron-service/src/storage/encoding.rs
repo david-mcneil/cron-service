@@ -1,4 +1,8 @@
-//! The stored form of a schedule: its attributes, and how to read them back. Nothing here calls the store.
+//! How a schedule is written to the table, and how it is read back.
+//!
+//! Old and new servers share one table during a deployment, so a change to this
+//! file has to follow the rules for that in [`super`]. Nothing here calls the
+//! store.
 
 use std::time::Duration;
 

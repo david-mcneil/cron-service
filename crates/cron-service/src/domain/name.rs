@@ -1,3 +1,9 @@
+//! The names of schedules and tenants.
+//!
+//! People choose these names, and they become part of URLs, of keys in the
+//! store and of log lines. A [`Name`] can only have characters that are safe in
+//! all of them, so no other code has to check or escape one.
+
 use std::fmt;
 
 use serde::{Deserialize, Serialize};

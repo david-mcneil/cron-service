@@ -1,4 +1,5 @@
-//! Checks that a server turns work away once it is at its limits.
+//! Checks that a server refuses calls to its API once it is at its limits, and
+//! still answers the others.
 
 #![allow(clippy::unwrap_used)]
 

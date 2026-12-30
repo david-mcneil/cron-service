@@ -1,5 +1,9 @@
-//! Runs the service on DynamoDB Local. `scripts/test-dynamodb.sh` starts it
-//! and runs these tests, which are ignored otherwise.
+//! Runs whole servers with DynamoDB as their store, to find what tests with the
+//! in-memory store cannot show.
+//!
+//! They need DynamoDB Local, a version of DynamoDB for one machine.
+//! `scripts/test-dynamodb.sh` starts it and runs these tests, which are ignored
+//! otherwise.
 
 #![cfg(feature = "dynamodb")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]

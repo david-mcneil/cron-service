@@ -1,3 +1,11 @@
+//! Polls the due index, which lists schedules by the time at which a server has
+//! to look at them next.
+//!
+//! The index is split into parts, called shards, and a poll is one query for
+//! what is due in one shard. This file decides when each shard is polled next
+//! and where that poll goes on. What happens to the schedules that it finds is
+//! up to the rest of the dispatcher.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;

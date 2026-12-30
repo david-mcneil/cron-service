@@ -1,3 +1,10 @@
+//! Works out when a recurring schedule runs next.
+//!
+//! Its rule is either `rate(5 minutes)` or `cron(...)`. This file handles
+//! rates, and leaves cron expressions to `cron`. It also handles what is the
+//! same for both: the first and last time for a run, and the run delay, which
+//! is how long after its time each run fires.
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};

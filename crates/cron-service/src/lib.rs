@@ -1,5 +1,12 @@
 //! Delivers events over HTTP at a requested time.
 //!
+//! A caller creates a schedule through the API: when, where to and what. When it
+//! is due, the dispatcher sends an event to its target, which is a URL. Any
+//! number of servers can run at once and share one table. The words of the
+//! service have fixed meanings, which are in `governance/terms.md`.
+//!
+//! These are the main parts of a server. An arrow means "calls":
+//!
 //! ```text
 //! api ──▶ service, api_keys, host_rules, targets ──▶ storage
 //! dispatcher ──▶ storage ──▶ kv (memory, DynamoDB)

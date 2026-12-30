@@ -1,3 +1,8 @@
+//! Gets the API key out of a request to the API.
+//!
+//! Only the hash of the key is passed on. The rest of the service never has the
+//! key itself, so it cannot end up in the store or in a log.
+
 use axum::http::HeaderMap;
 use axum::http::header::AUTHORIZATION;
 

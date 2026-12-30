@@ -1,3 +1,10 @@
+//! Points in time, and how they are written.
+//!
+//! The service stores and compares times as a number of milliseconds, which
+//! means the same everywhere. A caller writes what a clock shows, such as
+//! `2027-01-05T13:00:00`, which is a point in time only once a time zone is
+//! known. This file converts between the two.
+
 use std::fmt;
 use std::time::Duration;
 

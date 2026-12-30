@@ -1,3 +1,10 @@
+//! The window in which a caller allows an event to start, and the choice of a
+//! moment in it.
+//!
+//! Many schedules ask for the same popular time, such as midnight. A caller who
+//! does not need the exact minute can give a window, and the service then
+//! spreads the events over it.
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};

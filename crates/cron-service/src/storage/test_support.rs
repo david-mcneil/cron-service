@@ -1,4 +1,4 @@
-//! What the tests of this module share.
+//! Helpers for the tests of the storage module.
 
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};

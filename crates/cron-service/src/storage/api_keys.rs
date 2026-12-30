@@ -1,3 +1,8 @@
+//! Stores the API keys of the tenants.
+//!
+//! This is the original. [`crate::api_keys`] keeps a copy in memory, which is
+//! what a call to the API is checked against.
+
 use std::sync::Arc;
 
 use kv::{Condition, Key, KvError, KvStore, PartitionQuery, StoredItem};

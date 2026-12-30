@@ -1,3 +1,8 @@
+//! Stores the operator's rules for hosts.
+//!
+//! This is the original. [`crate::host_rules`] keeps a copy in memory, which is
+//! what a URL is checked against.
+
 use std::sync::Arc;
 
 use kv::{Condition, Key, KvStore, PartitionQuery, StoredItem};

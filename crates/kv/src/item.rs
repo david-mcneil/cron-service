@@ -1,3 +1,8 @@
+//! What a store holds: items, each with a key, some attributes and a version.
+//!
+//! The types allow only what all supported stores can keep in the same way.
+//! That is why there are no fractions, nested values or nulls.
+
 use std::collections::BTreeMap;
 
 /// The address of an item.

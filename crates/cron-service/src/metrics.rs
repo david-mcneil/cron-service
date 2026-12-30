@@ -1,3 +1,10 @@
+//! The metrics of a server, in the format of Prometheus, for the dashboards and
+//! alerts of its operators.
+//!
+//! All metrics are defined here, so this file shows what there is to watch.
+//! None of them names a tenant. There can be many thousands of tenants, and a
+//! monitoring system would have to keep separate numbers for each.
+
 use std::time::Duration;
 
 use prometheus::core::Collector;

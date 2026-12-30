@@ -1,3 +1,11 @@
+//! Deals with calls to the API that are answered before all of their body has
+//! arrived.
+//!
+//! A call with an invalid key, for example, is refused at once, while its body
+//! may still be on the way. What is left of the body would be in the way of the
+//! next call on the same connection, which would then fail for no reason that
+//! its sender could see.
+
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -16,11 +24,10 @@ const MAX_WAIT: Duration = Duration::from_secs(1);
 
 /// Reads what the handler has left of a request, before it is answered.
 ///
-/// A request can be refused before all of it has arrived. The rest is then in
-/// the way of the next request on the connection, and hyper closes it without
-/// saying so. The client, or the load balancer in front of this server, would
-/// see the next request fail. If the rest is too long or too slow, the answer
-/// says that the connection closes.
+/// If the rest were left there, hyper would close the connection without saying
+/// so. The client, or the load balancer in front of this server, would then see
+/// its next request fail. If the rest is too long or too slow, the answer says
+/// that the connection closes.
 pub async fn finish(request: Request, next: Next) -> Response {
     let (head, body) = request.into_parts();
     let body = Arc::new(Mutex::new(body.into_data_stream()));

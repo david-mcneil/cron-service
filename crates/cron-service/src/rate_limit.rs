@@ -1,4 +1,8 @@
-//! Limits how often something happens, for each tenant or each host.
+//! Limits how often something happens: the calls of a tenant to the API, and
+//! the codes that are sent to a host when a target is registered.
+//!
+//! `slots` has the other kind of limit, on how much is in progress at the same
+//! time.
 
 use std::collections::HashMap;
 use std::hash::Hash;

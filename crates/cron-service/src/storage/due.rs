@@ -1,3 +1,9 @@
+//! What a poll of the due index returns.
+//!
+//! An index can be behind the table, so an entry only says that a schedule is
+//! probably due. It does include the tenant and the host of the target, because
+//! the limits for both are applied before the schedule is read.
+
 use kv::{Cursor, Key};
 
 use crate::domain::{Name, Timestamp};

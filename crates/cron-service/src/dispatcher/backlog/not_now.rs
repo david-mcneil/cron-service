@@ -1,3 +1,11 @@
+//! Remembers which schedules a server has to leave alone for the moment,
+//! although its polls keep finding them.
+//!
+//! Polls read the due index, which can be a little behind the table. They can
+//! therefore still find a schedule whose event this server is delivering, or
+//! has just delivered. Without this file, the server would start work on it
+//! again, only to notice after another read that there is nothing to do.
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 

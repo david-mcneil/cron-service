@@ -1,3 +1,14 @@
+//! The backlog: the events that a server has found and not started. This module
+//! also picks the next one to start.
+//!
+//! A server can only have a limited number of deliveries in progress. When more
+//! events are due, one tenant with thousands of them, or with a target that
+//! does not answer, must not make the events of the others late. The slots and
+//! turns in this module prevent that. A slot is permission to have one delivery
+//! in progress. Of the files, `turns` decides which tenant is next,
+//! `tenant_queue` holds what one tenant has waiting, and `not_now` remembers
+//! what must not be started again yet.
+
 mod not_now;
 mod tenant_queue;
 mod turns;

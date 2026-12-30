@@ -1,11 +1,17 @@
-//! Finds due schedules and delivers them.
+//! Finds the schedules that are due and delivers their events.
+//!
+//! This is the half of the service that works without being asked. The API is
+//! the other half, and the two meet only in the table. The due index of the
+//! table lists schedules by the time at which a server has to look at them
+//! next. It is split into parts, called shards, so that servers can share the
+//! work.
 //!
 //! Any number of servers can run this against the same table:
 //!
-//! 1. The servers divide the shards of the due index evenly, by means of leases,
-//!    and each polls only its own, see [`ShardLeases`]. This saves duplicate
-//!    polling, and nothing depends on it for correctness: for a few seconds
-//!    after a shard has moved, two servers poll it.
+//! 1. The servers divide the shards evenly, by means of leases, and each polls
+//!    only its own, see [`ShardLeases`]. This saves duplicate polling, and
+//!    nothing depends on it for correctness: for a few seconds after a shard has
+//!    moved, two servers poll it.
 //! 2. Before calling a target, a server claims the schedule with a
 //!    compare-and-swap, so of all the servers that found it, one goes ahead.
 //! 3. The claim has a time limit. If the server disappears, the schedule comes

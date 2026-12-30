@@ -1,3 +1,6 @@
+//! Checks the in-memory store: first what every store must do, and then what
+//! only this one has, such as an index that lags for as long as a test wants.
+
 #![allow(clippy::unwrap_used)]
 
 use std::sync::Arc;

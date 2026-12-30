@@ -1,3 +1,10 @@
+//! Hosts that events go to, and the rules that an operator has made for them.
+//!
+//! One host can be written in many ways, for example in capitals or with a
+//! period at the end. An operator who blocks a host means all of them. [`Host`]
+//! therefore brings every way of writing a host into one form, and the rules
+//! for hosts are compared in that form.
+
 use std::borrow::Borrow;
 use std::fmt;
 

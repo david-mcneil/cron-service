@@ -1,5 +1,5 @@
-//! The random IDs of the service. Each kind has a type of its own, so that one
-//! cannot be passed where another is meant.
+//! The random IDs of the service. Each kind has a type of its own, so that the
+//! compiler notices when one is passed where another is meant.
 
 use std::fmt;
 

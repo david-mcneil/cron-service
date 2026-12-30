@@ -1,3 +1,11 @@
+//! Decides which tenant is next when several have events in the backlog.
+//!
+//! They take turns, so a tenant with many events does not keep the others
+//! waiting. There is one complication. While a host that many tenants use is
+//! down, thousands of tenants can be waiting for it, and going through all of
+//! them each time an event starts would take too long. They are set aside until
+//! that host has a free slot.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 

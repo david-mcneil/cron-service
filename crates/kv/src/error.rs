@@ -1,3 +1,9 @@
+//! What can go wrong in a call to a store.
+//!
+//! DynamoDB and the others each have a long list of errors of their own. A
+//! caller only has to know which of three things to do, so every store reduces
+//! its errors to these.
+
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

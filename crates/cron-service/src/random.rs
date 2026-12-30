@@ -1,3 +1,9 @@
+//! Where the service gets random numbers from. It uses them for IDs, and to
+//! spread out what would otherwise happen at the same moment.
+//!
+//! There is one source for all of them. A test that gives it a fixed seed gets
+//! the same numbers each time, so it can repeat a run that went wrong.
+
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 

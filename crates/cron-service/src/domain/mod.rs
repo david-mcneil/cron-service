@@ -1,7 +1,8 @@
-//! What a schedule is and how it changes.
+//! The rules of the service: what a schedule is, when it runs and what can
+//! happen to it.
 //!
-//! Nothing here does I/O, reads a clock or picks a random number. Those come
-//! in as arguments, so every rule can be tested by calling a function.
+//! Nothing here does I/O, reads a clock or picks a random number. Those come in
+//! as arguments, so every rule can be tested by calling a function.
 
 mod api_key;
 mod cron;

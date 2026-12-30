@@ -1,8 +1,13 @@
+//! What can go wrong when something is read from the store or written to it.
+//!
+//! The rest of the service sees only these errors, and not those of the store.
+//! There is one for each way to react: read again and decide anew, try again
+//! later, look for a bug, or have somebody look at the data.
+
 use kv::{Key, KvError};
 use thiserror::Error;
 
-/// Why the table could not be read or written. The rest of the service sees
-/// only these errors, and not those of the key-value store below.
+/// Why the table could not be read or written.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum StorageError {
     /// Something else has changed the item since it was read. Nothing was

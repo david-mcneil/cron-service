@@ -1,3 +1,10 @@
+//! Looks up the addresses of host names, and remembers them for a short time.
+//!
+//! Many schedules are due at the same moment, on the minute, and many have the
+//! same hosts as their targets. If each attempt asked the name server, it could
+//! refuse to answer that many questions. AWS, for example, allows a network
+//! interface 1,024 packets per second.
+
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -20,12 +27,7 @@ const MAX_JOIN_AGE: Duration = Duration::from_secs(1);
 /// Beyond this many hosts, those that are too old are removed.
 const MAX_HOSTS: usize = 100_000;
 
-/// Looks up host names, and remembers the answers for a short time.
-///
-/// Many events are due at the same moment, on the minute, and many go to the
-/// same hosts. Without this, each would ask the name server, which may refuse to
-/// answer that many questions. AWS allows a network interface 1,024 packets per
-/// second.
+/// The lookups in progress, and the answers of recent ones.
 pub struct Lookups {
     look_up: LookUp,
     max_hosts: usize,

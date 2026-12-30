@@ -1,3 +1,11 @@
+//! Keeps large inputs apart from their schedules. The input is the text that is
+//! sent to the target, and can be up to 64 KB.
+//!
+//! A schedule is written several times for each event, and stores charge for
+//! the size of the whole item each time. A large input therefore gets an item
+//! of its own, which is seldom written. This file also makes sure that the
+//! input is not deleted while its schedule still needs it.
+
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -1,3 +1,8 @@
+//! The interface that every store implements, and what goes in and out of it.
+//!
+//! The service reads and writes its data only through this. It has few
+//! functions, because it is limited to what all supported stores can do.
+
 use async_trait::async_trait;
 
 use crate::{Attributes, Changes, Key, KvError, StoredItem, Value, Version};

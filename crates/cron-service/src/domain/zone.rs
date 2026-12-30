@@ -1,3 +1,11 @@
+//! Time zones: what clocks show at some moment, and at which moment they show
+//! some time.
+//!
+//! The second question can have two answers or none. An hour comes twice when
+//! clocks are set back, and is skipped when they are set forward. This file has
+//! one function for the first of two answers and one for the last, so that the
+//! code that uses it has to say which one it means.
+
 use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use serde::{Deserialize, Serialize};

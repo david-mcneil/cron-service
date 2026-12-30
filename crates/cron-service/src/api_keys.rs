@@ -1,9 +1,9 @@
-//! Which API keys are valid.
+//! Which API keys are valid, and which tenant each of them belongs to.
 //!
-//! Every server has all of them in memory, so checking one needs no call and
-//! somebody who tries many costs little. The table has the original. Each
-//! server keeps reading it, in small parts and at a steady rate, however many
-//! keys change.
+//! Every server has all keys in memory, so checking one needs no call to the
+//! store, and somebody who tries many keys costs little. The original is in the
+//! store. Each server keeps reading it, in small parts and at a steady rate,
+//! however many keys change.
 
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};

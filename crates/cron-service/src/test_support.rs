@@ -1,4 +1,4 @@
-//! Values shared by the unit tests.
+//! Example schedules and other values that the unit tests share.
 
 use std::time::Duration;
 

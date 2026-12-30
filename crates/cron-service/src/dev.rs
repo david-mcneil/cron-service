@@ -1,10 +1,11 @@
 //! Development mode: a complete server that needs no configuration, no
 //! database and no other service.
 //!
-//! It keeps schedules in memory, accepts the API key `dev` and the admin key `admin`, delivers to local
-//! addresses and reacts faster than a production server. It also includes an
-//! inbox, a target that remembers what was delivered to it, so that a test can
-//! see the result with the same HTTP client it used to schedule the event:
+//! It keeps schedules in memory, accepts the API key `dev` and the admin
+//! key `admin`, delivers to local addresses and reacts faster than a production
+//! server. It also includes an inbox, a target that remembers what was delivered
+//! to it, so that a test can see the result with the same HTTP client it used to
+//! schedule the event:
 //!
 //! - `POST /dev/inbox/<any path>` receives an event. With `?status=503` it
 //!   answers with that status instead of 200, and with `&times=2` it does so

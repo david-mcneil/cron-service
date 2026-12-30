@@ -1,3 +1,9 @@
+//! Lists the schedules of a tenant, one page at a time.
+//!
+//! The schedules of a tenant are spread over the table, so the lists come from
+//! indexes. An index can be behind the table, so every schedule is read and
+//! checked before it is listed.
+
 use futures_util::future::join_all;
 use kv::{Cursor, IndexEntry, IndexQuery, KvError, MAX_INTEGER};
 

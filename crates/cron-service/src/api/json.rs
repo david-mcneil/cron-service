@@ -1,5 +1,6 @@
 //! The JSON that the API accepts and returns, and its conversion to and from
-//! the domain's types.
+//! the types in `domain`. Only this file knows both, so either can change
+//! without the other.
 //!
 //! The names follow EventBridge Scheduler's `CreateSchedule`, `UpdateSchedule`
 //! and `ListSchedules`. A field or value that this service does not support is

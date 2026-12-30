@@ -1,3 +1,10 @@
+//! Divides the shards between the servers, without one server being in charge.
+//!
+//! A shard is one of the parts that the index of due schedules is split into. A
+//! server polls only the shards on which it has a lease, which is a right that
+//! runs out unless it is renewed. When a server crashes, its leases run out,
+//! and the others take over its shards.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;

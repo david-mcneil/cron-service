@@ -1,7 +1,8 @@
-//! Stores schedules, shard leases, API keys, registered targets and rules for hosts
-//! as key-value items.
+//! Turns everything that the service keeps into items of its table: schedules,
+//! API keys, registered targets, rules for hosts, and the leases of servers.
 //!
-//! This is the only module that knows how items are laid out:
+//! The table is in a key-value store, which finds an item by its partition key
+//! and its sort key. This is the only module that knows how items are laid out:
 //!
 //! | Item | Partition key | Sort key |
 //! |---|---|---|

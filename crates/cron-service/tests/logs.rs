@@ -1,4 +1,6 @@
-//! Checks that a server does its work whatever happens to its logs.
+//! Checks that a server goes on delivering events when nobody reads its logs.
+//! These tests start the real program, because the logs belong to the whole
+//! process.
 
 #![allow(clippy::unwrap_used)]
 

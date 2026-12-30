@@ -1,9 +1,14 @@
+//! The part of the backlog that belongs to one tenant.
+//!
+//! A tenant can have several targets, and one of them may be slow and have many
+//! events waiting. Each target has a queue of its own here, so that events for
+//! the others can go ahead.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::storage::{DueSchedule, DueTarget};
 
-/// The waiting schedules of one tenant. Each target has a queue of its own, so
-/// that one with a long queue does not hide the others.
+/// The waiting schedules of one tenant, by target.
 #[derive(Default)]
 pub struct TenantQueue {
     /// Longest due first. No target has an empty set.

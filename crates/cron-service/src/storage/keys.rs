@@ -1,4 +1,4 @@
-//! The keys of the items.
+//! How the keys are made under which items are stored in the table.
 //!
 //! The parts of a partition key are separated by `~`. A [`Name`] cannot contain
 //! it, and it never has to be encoded in a URL, so it stays readable wherever

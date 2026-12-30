@@ -1,3 +1,10 @@
+//! Limits how much each tenant, target or host can have in progress at the same
+//! time. A slot is permission for one delivery or one request.
+//!
+//! Without this, one tenant with a slow target could use up everything that a
+//! server can do at once. `rate_limit` has the other kind of limit, on how
+//! often something happens.
+
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

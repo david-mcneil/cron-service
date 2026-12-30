@@ -1,7 +1,7 @@
-//! Hands events to their targets.
+//! Sends events to their targets, which are the URLs that tenants have chosen.
 //!
 //! This module makes one attempt and reports how it went. Whether and when to
-//! try again is decided by the dispatcher.
+//! try again is decided by the [`dispatcher`](crate::dispatcher).
 
 mod http;
 mod lookup;

@@ -1,3 +1,10 @@
+//! Stores which servers are running, and the leases that say which server polls
+//! which shard of the due index.
+//!
+//! Servers do not talk to each other, so this is how they learn about one
+//! another. This file only reads and writes. Which server should have which
+//! shard is decided in the dispatcher.
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

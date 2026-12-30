@@ -1,4 +1,5 @@
-//! Drives a complete development server over HTTP, the way a caller would.
+//! Calls a complete development server over HTTP, the way a caller would. These
+//! tests also serve as examples of how to use the API.
 
 #![allow(clippy::unwrap_used)]
 

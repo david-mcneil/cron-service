@@ -1,3 +1,11 @@
+//! What a caller gets when its call to the API fails.
+//!
+//! The modules below the API have error types of their own, which say what went
+//! wrong and know nothing of HTTP. This file turns each of them into a status
+//! code and a message. The same problem therefore gets the same answer on every
+//! route, and details that are only for operators go to the log and not to the
+//! caller.
+
 use axum::Json;
 use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderValue, StatusCode};

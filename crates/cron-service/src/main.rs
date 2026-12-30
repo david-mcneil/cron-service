@@ -1,3 +1,9 @@
+//! The `cron-service` program: reads the command line, starts a server, and
+//! stops it when it is told to.
+//!
+//! Everything else is in the library, so that tests can start servers without
+//! starting a program.
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 

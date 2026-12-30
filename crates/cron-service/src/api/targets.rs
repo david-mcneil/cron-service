@@ -1,4 +1,8 @@
-//! The routes with which a tenant registers its targets.
+//! The routes with which a tenant registers its targets, which are the URLs
+//! that its events are sent to.
+//!
+//! This file only translates from and to HTTP. The work is done in
+//! [`crate::targets`], which also says why targets have to be registered.
 
 use std::sync::Arc;
 

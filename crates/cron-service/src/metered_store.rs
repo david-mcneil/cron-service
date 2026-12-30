@@ -1,3 +1,8 @@
+//! Measures how long calls to the store take and how they end.
+//!
+//! This wraps a store and is a store itself. All calls are measured this way,
+//! without any code for it in the stores or in the code that calls them.
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -9,8 +14,7 @@ use tokio::time::Instant;
 
 use crate::metrics::Metrics;
 
-/// Measures every call to a store. Being a store itself, it covers all callers
-/// and every kind of store without either knowing about it.
+/// Passes every call on to another store, and measures it.
 pub struct MeteredStore {
     store: Arc<dyn KvStore>,
     metrics: Metrics,

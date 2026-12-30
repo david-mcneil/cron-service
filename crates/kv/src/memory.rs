@@ -1,3 +1,9 @@
+//! A store that keeps everything in memory, for development and tests.
+//!
+//! It checks every call against the same rules as the other stores, and its
+//! indexes can be made to lag behind. Mistakes in the use of a store therefore
+//! show up in quick tests that need no other program.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

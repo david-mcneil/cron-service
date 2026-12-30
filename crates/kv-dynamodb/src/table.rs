@@ -1,3 +1,9 @@
+//! Creates the table in DynamoDB and prepares it for use.
+//!
+//! A server does this when it starts, if its configuration says so. It works
+//! however many servers start at the same moment, and also if an earlier one
+//! stopped halfway.
+
 use std::time::Duration;
 
 use aws_sdk_dynamodb::error::{BuildError, SdkError};

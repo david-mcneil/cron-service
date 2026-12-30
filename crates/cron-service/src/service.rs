@@ -1,4 +1,11 @@
-//! The operations that callers can perform on schedules.
+//! What callers can do with their schedules: create, update, read, list and
+//! cancel them.
+//!
+//! This is where the difficult cases of these calls are decided. A caller that
+//! got no answer repeats its call, and has to get the result of the first one.
+//! A server may also be delivering the event of a schedule at the moment when
+//! the caller changes it. HTTP and the layout of the table are left to other
+//! modules.
 
 use std::sync::Arc;
 use std::time::Duration;

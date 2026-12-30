@@ -1,5 +1,9 @@
-//! Runs against DynamoDB Local. `scripts/test-dynamodb.sh` starts it and runs
-//! these tests, which are ignored otherwise.
+//! Checks the store for DynamoDB: first what every store must do, and then what
+//! is special about DynamoDB.
+//!
+//! These tests need DynamoDB Local, a version of DynamoDB for one machine.
+//! `scripts/test-dynamodb.sh` starts it and runs them. They are ignored
+//! otherwise.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

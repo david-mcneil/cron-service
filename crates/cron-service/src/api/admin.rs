@@ -1,8 +1,9 @@
-//! The routes with which an operator manages tenants, meaning their API keys and
-//! their schedules, and the hosts that events can go to.
+//! The routes under `/admin`, for the operator of the service. An operator adds
+//! and removes the API keys of tenants, stops the schedules of a tenant, and
+//! sets the rules for hosts, which say where events may go.
 //!
-//! Those for keys take the hash of a key and never see the key itself. The
-//! caller chooses the key, so a call whose answer was lost can simply be
+//! The routes for keys take the hash of a key and never see the key itself. The
+//! operator chooses the key, so a call whose answer was lost can simply be
 //! repeated.
 
 use std::sync::Arc;

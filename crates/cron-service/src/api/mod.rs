@@ -1,8 +1,11 @@
-//! The public HTTP API.
+//! The HTTP API: its routes, and the checks that come before any work is done
+//! for a caller.
 //!
-//! A request passes these checks, cheapest first, before any work is done:
-//! room on this server, a valid API key, and the tenant's limits. The
-//! routes under `/admin` take other keys and have no such limits.
+//! The checks are, cheapest first: is there room on this server, is the API key
+//! valid, and is the tenant within its limits. A tenant is a customer of the
+//! service. In this order, a server that gets too many calls spends little on
+//! those that it refuses. The routes under `/admin` are for operators. They
+//! take other keys and have no limits for a tenant.
 
 mod admin;
 mod auth;

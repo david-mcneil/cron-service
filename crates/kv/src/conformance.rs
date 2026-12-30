@@ -1,9 +1,12 @@
-#![allow(clippy::unwrap_used)] // A failed check should panic.
-
 //! Tests that define what a [`KvStore`] must do.
 //!
-//! Every store runs [`check_all`] from its own tests, on a table created from
-//! [`schema`]. Each check uses its own partitions, so they can share a table.
+//! The service relies on details in which stores could differ, such as what a
+//! write returns when somebody else was faster. Every store runs [`check_all`]
+//! from its own tests, so one can be used in place of another. The table for
+//! this is created from [`schema`]. Each check uses its own partitions, so they
+//! can share a table.
+
+#![allow(clippy::unwrap_used)] // A failed check should panic.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

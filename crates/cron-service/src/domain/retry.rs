@@ -1,3 +1,9 @@
+//! How long to wait after a failed attempt, and when to give up on an event.
+//!
+//! The waits get longer each time, to give a target that is in trouble time to
+//! recover. They also vary at random, so that events that failed together do
+//! not all come back at the same moment.
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};

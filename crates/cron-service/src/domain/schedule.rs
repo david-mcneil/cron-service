@@ -1,3 +1,13 @@
+//! What a schedule is, the states that it goes through, and what moves it from
+//! one state to the next.
+//!
+//! If you read only one file of this service, read this one. A [`Transition`]
+//! is something that happens to a schedule: a server claims it, an attempt
+//! works or fails, or somebody cancels it. [`Schedule::apply`] says what each
+//! transition does in each state, or why it is refused. It stores nothing, so
+//! these rules can be read and tested without the servers and the store. An
+//! update by the caller is not a transition, and has functions of its own here.
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};

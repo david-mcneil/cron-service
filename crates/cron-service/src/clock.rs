@@ -1,3 +1,10 @@
+//! Where the service gets the time from.
+//!
+//! Much of this service is about time: a schedule is due in an hour, or a claim
+//! on it runs out after 30 seconds. The time therefore comes from a trait that
+//! tests can implement. A test can then let a day pass in milliseconds, and
+//! gets the same result every time.
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::domain::Timestamp;

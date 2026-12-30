@@ -1,3 +1,10 @@
+//! What a caller can ask for when it lists schedules, and one page of the
+//! result.
+//!
+//! A tenant can have more schedules than fit in one answer. These types say
+//! which part of the list is meant. How the API writes that down, and how the
+//! storage finds it, is left to those modules.
+
 use super::{Name, Schedule, Timestamp};
 
 /// Which schedules of a tenant to list.

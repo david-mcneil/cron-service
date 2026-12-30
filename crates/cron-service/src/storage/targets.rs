@@ -1,3 +1,7 @@
+//! Stores the targets that tenants have registered.
+//!
+//! What a tenant has to do to register one is decided in [`crate::targets`].
+
 use std::sync::Arc;
 
 use kv::{Condition, Key, KvStore, PartitionQuery, StoredItem, Version};

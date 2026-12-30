@@ -1,3 +1,14 @@
+//! Decides which URLs and addresses events can be sent to.
+//!
+//! This protects the network that the service runs in. Tenants choose the URLs,
+//! and the service calls them from inside that network. Without a check, a
+//! tenant could reach internal systems, or a cloud provider's metadata service,
+//! which hands out credentials.
+//!
+//! A URL is checked when a schedule is accepted and again before every attempt.
+//! The addresses that its host name leads to are checked each time a connection
+//! is made, because they can change at any time.
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
@@ -10,11 +21,7 @@ use crate::host_rules::KnownHosts;
 
 const MAX_URL_LENGTH: usize = 2048;
 
-/// Decides which targets events may be sent to.
-///
-/// Callers choose the URLs, and this service calls them from inside its own
-/// network. Without a check, a caller could reach internal services or a
-/// cloud provider's metadata service, which hands out credentials.
+/// The rules that this server applies.
 pub struct TargetPolicy {
     pub addresses: AllowedAddresses,
     /// Public addresses that are refused as well.

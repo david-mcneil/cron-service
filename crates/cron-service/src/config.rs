@@ -1,3 +1,11 @@
+//! Reads the configuration file of a server and checks it.
+//!
+//! Each part of the server defines and checks its own settings. This file puts
+//! them together, and checks the rules between settings of different parts. For
+//! example, the claim that a server has on an event has to last longer than an
+//! attempt to deliver it can take. A [`Config`] can only be made by passing all
+//! checks, so no other code has to check again.
+
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::Arc;

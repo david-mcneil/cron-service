@@ -1,7 +1,8 @@
-//! Which hosts the operator allows and blocks.
+//! The operator's rules for hosts, which say where events may and may not go.
 //!
-//! Every server has all rules in memory, because each delivery asks for one. The
-//! table has the original, which every server reads again about once a minute.
+//! Every server has all rules in memory, because each attempt needs them. The
+//! original is in the store, which every server reads again about once a
+//! minute.
 
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};

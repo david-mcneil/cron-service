@@ -1,3 +1,8 @@
+//! API keys, which tell the service which tenant a call comes from.
+//!
+//! A key is only ever kept as a hash, so somebody who can read the store or the
+//! configuration does not get a key that works.
+
 use std::fmt;
 
 use sha2::{Digest, Sha256};

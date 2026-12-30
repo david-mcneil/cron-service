@@ -1,3 +1,10 @@
+//! Reads `cron(...)` expressions and works out when they match next.
+//!
+//! The expressions follow EventBridge and not Unix: they have a sixth field for
+//! the year, one of the two fields for days has to be `?`, and Sunday is 1. The
+//! difficult part is when clocks change, since some times are then skipped and
+//! others come twice.
+
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 

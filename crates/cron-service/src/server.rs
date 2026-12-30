@@ -1,4 +1,7 @@
-//! Puts the parts together and runs them.
+//! Builds a server out of its parts, starts it and stops it.
+//!
+//! This is the only file that knows all the parts. Each part is given what it
+//! needs, such as the store and the clock, so tests can give it something else.
 
 use std::io;
 use std::net::SocketAddr;

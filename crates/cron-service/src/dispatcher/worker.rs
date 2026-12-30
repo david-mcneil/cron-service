@@ -1,3 +1,10 @@
+//! Takes one schedule that is due through one attempt to deliver its event.
+//!
+//! There are four steps: read the schedule, claim it so that no other server
+//! makes an attempt at the same time, send the event to its target, and store
+//! the outcome. At each step the store may fail, or somebody may have changed
+//! the schedule in between. This file decides what happens then.
+
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -1,6 +1,9 @@
 //! Accepts HTTP connections and limits what an idle or malicious client can
 //! hold on to: how many connections there are, and how long each may wait for
 //! its client, whether that is to send a request or to read an answer.
+//!
+//! The server that comes with axum, our web framework, does not have these
+//! limits. That is why this file uses hyper, the library that axum is built on.
 
 use std::io;
 use std::pin::Pin;

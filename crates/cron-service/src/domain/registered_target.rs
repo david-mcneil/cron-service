@@ -1,3 +1,11 @@
+//! A URL that a tenant has registered as a target, and which other URLs it
+//! covers.
+//!
+//! A tenant can send events only to URLs where it has shown that it can read
+//! what arrives. A tenant with many URLs on one host should not have to do that
+//! for each, so a confirmed URL also covers the paths below it. How a tenant
+//! confirms one is in the module `targets`, outside `domain`.
+
 use url::Url;
 
 use super::{Host, Timestamp};

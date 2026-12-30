@@ -1,4 +1,9 @@
-//! Conversions between `kv` items and DynamoDB items.
+//! Converts items between the form that the [`kv`] interface uses and that of
+//! DynamoDB.
+//!
+//! Something else may have written to the table, for example a person who
+//! repaired an item by hand. This file therefore copes with values that this
+//! program never writes.
 
 use std::collections::HashMap;
 

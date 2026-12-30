@@ -1,3 +1,11 @@
+//! Sends an event to its target as an HTTP request, and decides what the answer
+//! means.
+//!
+//! Targets belong to tenants, so some are slow, broken or malicious. Much of
+//! this file makes sure that such a target cannot hold on to connections, open
+//! files or threads of the server for long, and that no request goes to an
+//! address that the rules in `policy` refuse.
+
 use std::collections::HashMap;
 use std::error::Error;
 use std::io;
