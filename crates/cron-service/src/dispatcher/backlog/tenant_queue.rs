@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::domain::Timestamp;
 use crate::storage::{DueSchedule, DueTarget};
 
 /// The waiting schedules of one tenant, by target.
@@ -75,8 +76,21 @@ impl TenantQueue {
     }
 
     /// Those that have something waiting.
+    #[cfg(test)]
     pub fn targets(&self) -> impl Iterator<Item = &DueTarget> {
         self.by_target.keys()
+    }
+
+    /// When the first schedule of a target comes due.
+    pub fn first_due(&self, target: &DueTarget) -> Option<Timestamp> {
+        Some(self.by_target.get(target)?.first()?.due_at)
+    }
+
+    /// Those that have something due at `now`.
+    pub fn due_targets(&self, now: Timestamp) -> impl Iterator<Item = &DueTarget> {
+        self.firsts()
+            .filter(move |due| due.due_at <= now)
+            .map(|due| &due.target)
     }
 
     /// The first schedule of each target.

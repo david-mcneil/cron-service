@@ -11,7 +11,7 @@ use std::ops::Bound;
 
 use crate::domain::Name;
 
-/// Whose turn it is among the tenants that have something waiting.
+/// Whose turn it is among the tenants that have something due.
 #[derive(Default)]
 pub struct Turns {
     /// The tenants to look at for the next schedule to start. Those that are
