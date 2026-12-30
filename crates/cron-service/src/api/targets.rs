@@ -1,0 +1,119 @@
+//! The routes with which a tenant registers its targets.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::rejection::{BytesRejection, QueryRejection};
+use axum::extract::{Extension, Query, State};
+use axum::http::StatusCode;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use super::error::ApiError;
+use super::json::parse_url;
+use super::{Api, read_body, read_query};
+use crate::domain::{Name, RegisteredTarget, Registration};
+
+/// Sending a code makes a request to somebody who may not want it, so it uses up
+/// more of the rate limit than other calls.
+const REQUESTS_PER_CODE: usize = 10;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct TargetUrl {
+    url: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct ConfirmBody {
+    url: String,
+    code: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct TargetBody {
+    url: String,
+    state: &'static str,
+    creation_time: String,
+    /// Until when the code can be returned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expiration_time: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct TargetsBody {
+    targets: Vec<TargetBody>,
+}
+
+impl From<RegisteredTarget> for TargetBody {
+    fn from(target: RegisteredTarget) -> Self {
+        let (state, expires_at) = match target.state {
+            Registration::Pending { expires_at, .. } => ("PENDING", Some(expires_at)),
+            Registration::Confirmed => ("CONFIRMED", None),
+        };
+        Self {
+            url: target.url.into(),
+            state,
+            creation_time: target.created_at.to_string(),
+            expiration_time: expires_at.map(|time| time.to_string()),
+        }
+    }
+}
+
+type Body = Result<Bytes, BytesRejection>;
+
+pub async fn register(
+    State(api): State<Arc<Api>>,
+    Extension(tenant): Extension<Name>,
+    body: Body,
+) -> Result<Json<TargetBody>, ApiError> {
+    // It has been counted as one request already.
+    api.rate_limits.charge(&tenant, REQUESTS_PER_CODE - 1);
+    let body: TargetUrl = parse(body)?;
+    let url = parse_url(&body.url, &api.target_policy)?;
+    Ok(Json(api.targets.register(&tenant, url).await?.into()))
+}
+
+pub async fn confirm(
+    State(api): State<Arc<Api>>,
+    Extension(tenant): Extension<Name>,
+    body: Body,
+) -> Result<Json<TargetBody>, ApiError> {
+    let body: ConfirmBody = parse(body)?;
+    let url = parse_url(&body.url, &api.target_policy)?;
+    let target = api.targets.confirm(&tenant, url, &body.code).await?;
+    Ok(Json(target.into()))
+}
+
+pub async fn list(
+    State(api): State<Arc<Api>>,
+    Extension(tenant): Extension<Name>,
+) -> Result<Json<TargetsBody>, ApiError> {
+    let targets = api.targets.list(&tenant).await?;
+    let mut targets: Vec<_> = targets.into_iter().map(TargetBody::from).collect();
+    targets.sort_by(|a, b| a.url.cmp(&b.url));
+    Ok(Json(TargetsBody { targets }))
+}
+
+pub async fn remove(
+    State(api): State<Arc<Api>>,
+    Extension(tenant): Extension<Name>,
+    query: Result<Query<TargetUrl>, QueryRejection>,
+) -> Result<StatusCode, ApiError> {
+    // One whose host has been blocked since can be removed, too.
+    let url = read_query(query)?.url;
+    let url = url
+        .parse()
+        .map_err(|_| ApiError::Validation("Url is not a valid URL".to_owned()))?;
+    api.targets.remove(&tenant, url).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn parse<T: DeserializeOwned>(body: Body) -> Result<T, ApiError> {
+    serde_json::from_slice(&read_body(body)?)
+        .map_err(|error| ApiError::Validation(error.to_string()))
+}

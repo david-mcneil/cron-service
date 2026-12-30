@@ -1,4 +1,5 @@
-//! Stores schedules, shard leases, API keys and rules for hosts as key-value items.
+//! Stores schedules, shard leases, API keys, registered targets and rules for hosts
+//! as key-value items.
 //!
 //! This is the only module that knows how items are laid out:
 //!
@@ -9,6 +10,7 @@
 //! | Shard lease | `servers` | `shard<shard>` |
 //! | Running server | `servers` | `server<server id>` |
 //! | API key | `api-keys~<first digit>` | the hash of the key |
+//! | Registered target | `targets~<tenant>` | the hash of the URL |
 //! | Rule for a host | `hosts` | the hash of the host |
 //!
 //! The item of a schedule keeps what was accepted (`schedule`) apart from how
@@ -44,6 +46,7 @@ mod keys;
 mod leases;
 mod lists;
 mod schedules;
+mod targets;
 #[cfg(test)]
 mod test_support;
 
@@ -61,6 +64,7 @@ pub use error::StorageError;
 pub use host_rules::HostRuleStorage;
 pub use leases::{Lease, LeaseStorage, Leases, Presence};
 pub use schedules::{CreateOutcome, ScheduleStorage, StoredSchedule};
+pub use targets::TargetStorage;
 
 /// How many parts the due index is split into. Servers divide the shards
 /// between them, and a store's limits on one index key apply to each shard.
@@ -100,6 +104,10 @@ mod attribute {
     pub const INPUT_KEY: &str = "inputKey";
     pub const INPUT: &str = "input";
 
+    /// The URL of a registered target.
+    pub const TARGET_URL: &str = "targetUrl";
+    pub const CODE_HASH: &str = "codeHash";
+
     pub const HOST: &str = "host";
     pub const HOST_ACCESS: &str = "hostAccess";
 
@@ -130,6 +138,8 @@ pub fn table_schema(table_name: &str) -> TableSchema {
         (attribute::PROGRESS, String),
         (attribute::INPUT_KEY, String),
         (attribute::INPUT, String),
+        (attribute::TARGET_URL, String),
+        (attribute::CODE_HASH, String),
         (attribute::HOST, String),
         (attribute::HOST_ACCESS, String),
         (attribute::LEASE_OWNER, String),

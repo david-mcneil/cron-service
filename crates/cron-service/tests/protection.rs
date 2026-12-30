@@ -34,7 +34,7 @@ struct TestServer {
 
 impl TestServer {
     async fn start() -> Self {
-        Self::start_with("").await
+        Self::start_with("require_registered_targets = false").await
     }
 
     async fn start_with(delivery_settings: &str) -> Self {
@@ -259,7 +259,7 @@ async fn a_tenant_cannot_reach_the_schedules_of_another() {
 
 #[tokio::test]
 async fn an_operator_decides_which_hosts_can_be_used() {
-    let server = TestServer::start_with("only_allowed_hosts = false").await;
+    let server = TestServer::start_with("require_registered_targets = false").await;
     let strict = TestServer::start_with("only_allowed_hosts = true").await;
     let set = async |server: &TestServer, host: &str, access: &str| {
         let path = format!("/admin/hosts/{host}");
@@ -310,4 +310,101 @@ async fn an_operator_decides_which_hosts_can_be_used() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(set(&server, "*.example.com", "BLOCKED").await, refused);
     assert_eq!(set(&server, "example.com", "SOMETIMES").await, refused);
+}
+
+/// A target that keeps the codes it gets.
+async fn serve_target() -> (String, tokio::sync::mpsc::Receiver<Value>) {
+    let (sender, received) = tokio::sync::mpsc::channel(10);
+    let hook = axum::routing::post(async move |body: String| {
+        sender
+            .send(serde_json::from_str(&body).unwrap())
+            .await
+            .unwrap();
+    });
+    let router = axum::Router::new().route("/hooks/{*path}", hook.clone());
+    let router = router.route("/hooks", hook);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (url, received)
+}
+
+/// The target is on this machine, so the addresses are not checked here.
+#[tokio::test]
+async fn events_go_only_to_targets_that_the_tenant_has_confirmed() {
+    let server = TestServer::start_with("allow_any_address = true").await;
+    let (origin, mut received) = serve_target().await;
+    let hooks = format!("{origin}/hooks");
+    let post = async |key: &str, path: &str, body: Value| {
+        server.call(key, Method::POST, path, Some(&body)).await
+    };
+    let create = async |key: &str, name: &str, url: &str| {
+        let path = format!("/schedules/{name}");
+        let mut body = body(url, "{}");
+        body["ScheduleExpression"] = "rate(1 day)".into();
+        body["StartDate"] = "2027-12-01T00:00:00".into();
+        post(key, &path, body).await
+    };
+    let (ok, refused) = (StatusCode::OK, StatusCode::BAD_REQUEST);
+
+    let (status, answer) = create(ACME.0, "a", &hooks).await;
+    assert_eq!(status, refused);
+    let message = answer["Message"].as_str().unwrap();
+    assert!(message.contains("POST /targets"), "{message}");
+
+    // The code arrives at the target and is not in the answer.
+    let (status, target) = post(ACME.0, "/targets", json!({ "Url": hooks })).await;
+    assert_eq!((status, &target["State"]), (ok, &json!("PENDING")));
+    let code = received.recv().await.unwrap()["Code"].clone();
+    assert!(!target.to_string().contains(code.as_str().unwrap()));
+    assert_eq!(create(ACME.0, "a", &hooks).await.0, refused);
+
+    let confirm = async |key: &str, code: &Value| {
+        let body = json!({ "Url": hooks, "Code": code });
+        post(key, "/targets/confirm", body).await
+    };
+    assert_eq!(confirm(ACME.0, &json!("0")).await.0, refused);
+    // The code is for one tenant only.
+    assert_eq!(confirm(GLOBEX.0, &code).await.0, refused);
+    let (status, target) = confirm(ACME.0, &code).await;
+    assert_eq!((status, &target["State"]), (ok, &json!("CONFIRMED")));
+    assert_eq!(confirm(ACME.0, &code).await.0, ok);
+
+    assert_eq!(create(ACME.0, "a", &hooks).await.0, ok);
+    assert_eq!(create(ACME.0, "b", &format!("{hooks}/b?c=1")).await.0, ok);
+    assert_eq!(
+        create(ACME.0, "c", &format!("{origin}/other")).await.0,
+        refused
+    );
+    assert_eq!(create(GLOBEX.0, "a", &hooks).await.0, refused);
+    // An update cannot lead to another target either.
+    let other = body(&format!("{origin}/other"), "{}");
+    let (status, _) = server
+        .call(ACME.0, Method::PUT, "/schedules/a", Some(&other))
+        .await;
+    assert_eq!(status, refused);
+
+    // Nothing is sent to a target that is confirmed.
+    post(ACME.0, "/targets", json!({ "Url": hooks })).await;
+    assert!(received.try_recv().is_err());
+    // A code that does not arrive is reported.
+    let nowhere = json!({ "Url": format!("{origin}/other") });
+    let (status, answer) = post(ACME.0, "/targets", nowhere).await;
+    assert_eq!(status, refused);
+    assert!(answer["Message"].as_str().unwrap().contains("404"));
+
+    let (_, list) = server.call(ACME.0, Method::GET, "/targets", None).await;
+    let list = list["Targets"].as_array().unwrap();
+    let states: Vec<_> = list.iter().map(|target| &target["State"]).collect();
+    assert_eq!(json!(states), json!(["CONFIRMED", "PENDING"]));
+    let path = format!("/targets?Url={hooks}");
+    let (status, _) = server.call(ACME.0, Method::DELETE, &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(create(ACME.0, "d", &hooks).await.0, refused);
+
+    // What the operator allows needs no proof.
+    let allow = json!({ "Access": "ALLOWED" });
+    let rule = "/admin/hosts/127.0.0.1";
+    server.call(ADMIN, Method::PUT, rule, Some(&allow)).await;
+    assert_eq!(create(GLOBEX.0, "a", &hooks).await.0, ok);
 }

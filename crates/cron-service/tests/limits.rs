@@ -17,6 +17,7 @@ async fn start(api_settings: &str) -> (Server, String) {
         signing_keys = ["{HASH}"]
         api = {{ {api_settings} }}
         store = {{ kind = "memory" }}
+        delivery = {{ require_registered_targets = false }}
         "#
     ))
     .unwrap();

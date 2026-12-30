@@ -10,6 +10,7 @@ mod error;
 mod json;
 mod rate_limit;
 mod request_body;
+mod targets;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -36,6 +37,7 @@ use crate::service::ScheduleService;
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
 use crate::signing::Signer;
 use crate::slots::{Slot, Slots};
+use crate::targets::Targets;
 
 use error::ApiError;
 use json::{
@@ -126,6 +128,7 @@ pub struct Dependencies {
     pub admin_keys: HashSet<KeyHash>,
     pub target_policy: Arc<TargetPolicy>,
     pub signer: Arc<Signer>,
+    pub targets: Targets,
     pub metrics: Metrics,
 }
 
@@ -136,6 +139,7 @@ struct Api {
     admin_keys: HashSet<KeyHash>,
     target_policy: Arc<TargetPolicy>,
     signer: Arc<Signer>,
+    targets: Targets,
     request_timeout: Duration,
     rate_limits: RateLimits,
     slots: Semaphore,
@@ -151,6 +155,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         admin_keys,
         target_policy,
         signer,
+        targets,
         metrics,
     } = dependencies;
     let api = Arc::new(Api {
@@ -160,6 +165,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         admin_keys,
         target_policy,
         signer,
+        targets,
         request_timeout: settings.request_timeout,
         service,
         slots: Semaphore::new(settings.max_concurrent_requests),
@@ -188,6 +194,13 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
     Router::new()
         .route("/schedules", get(list_schedules))
         .route("/signing-secrets", get(list_signing_secrets))
+        .route(
+            "/targets",
+            post(targets::register)
+                .get(targets::list)
+                .delete(targets::remove),
+        )
+        .route("/targets/confirm", post(targets::confirm))
         .route(
             "/schedules/{name}",
             post(create_schedule)
@@ -320,6 +333,7 @@ async fn create_schedule(
     let name = parse_name(name)?;
     let (request, client_token) =
         ScheduleRequestBody::parse(&read_body(body)?)?.into_request(&api.target_policy)?;
+    api.targets.check(&tenant, &request.target.url).await?;
     let schedule = api
         .service
         .create(tenant, name, request, client_token)
@@ -336,6 +350,7 @@ async fn update_schedule(
     let name = parse_name(name)?;
     let body = ScheduleRequestBody::parse(&read_body(body)?)?;
     let request = body.into_update(&api.target_policy)?;
+    api.targets.check(&tenant, &request.target.url).await?;
     let schedule = api.service.update(&tenant, &name, request).await?;
     Ok(Json(schedule.into()))
 }

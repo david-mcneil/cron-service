@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::service::ServiceError;
 use crate::storage::StorageError;
+use crate::targets::TargetError;
 
 /// Everything the API can answer besides success. The codes follow
 /// EventBridge Scheduler where it has one for the case.
@@ -49,6 +50,19 @@ impl From<ServiceError> for ApiError {
                 Self::Unavailable
             }
             ServiceError::Internal(cause) => Self::Internal(cause.to_string()),
+        }
+    }
+}
+
+impl From<TargetError> for ApiError {
+    fn from(error: TargetError) -> Self {
+        match error {
+            TargetError::NotRegistered
+            | TargetError::NotSent(_)
+            | TargetError::WrongCode
+            | TargetError::TooMany => Self::Validation(error.to_string()),
+            TargetError::Busy => Self::TooManyAtOnce,
+            TargetError::Storage(error) => error.into(),
         }
     }
 }

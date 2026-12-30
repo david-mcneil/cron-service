@@ -47,6 +47,7 @@ fn config(table: &str, create_table: bool) -> Config {
         create_table = {create_table}
         [delivery]
         allow_any_address = true
+        require_registered_targets = false
         "#
     ))
     .unwrap()

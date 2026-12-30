@@ -59,6 +59,10 @@ All of these hold for each server. The total of a fleet is the limit times the n
 | L-FIX-12 | Schedules returned by one list call | `MAX_RESULTS: std::ops::RangeInclusive<usize> = 1..=100` | |
 | L-FIX-13 | Size of a stored item | `MAX_ITEM_BYTES: usize = 400 * 1024` | The smallest limit of the stores that the data should fit into |
 | L-FIX-14 | Lines of log that wait for their reader | `MOST_QUEUED_LINES: usize = 20_000` | Beyond this, lines are dropped and counted |
+| L-FIX-15 | Targets of a tenant | `MAX_TARGETS: usize = 100` | Every new schedule and every update reads all of them |
+| L-FIX-16 | How long the code for a target can be returned | `CODE_LIFETIME: Duration = Duration::from_secs(60 * 60)` | |
+| L-FIX-17 | Time for a target to accept a code | `CODE_TIMEOUT: Duration = Duration::from_secs(4)` | Less than L-API-6, because the caller is waiting |
+| L-FIX-18 | Codes being sent at once, for all tenants and for one | `CODES_AT_ONCE: usize = 50`, `CODES_AT_ONCE_PER_TENANT: usize = 5` | Each can need a thread |
 
 Limits that depend on each other are checked together when a server starts. `a_claim_has_to_outlast_a_delivery`, `a_lease_has_to_outlast_its_renewal`, `a_takeover_has_to_fit_in_the_margin_of_a_window` and `one_tenant_cannot_have_every_slot` test those checks.
 

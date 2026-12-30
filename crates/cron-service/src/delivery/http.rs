@@ -129,7 +129,7 @@ impl HttpDelivery {
     }
 
     /// Sends a signed request once.
-    async fn send(
+    pub async fn send(
         &self,
         tenant: &Name,
         target: &Target,

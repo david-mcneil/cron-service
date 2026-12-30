@@ -521,6 +521,10 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td><a href="crates/cron-service/src/api/admin.rs"><code>admin.rs</code></a></td>
         <td>The routes for operators: adding and removing API keys, allowing and blocking hosts, and stopping a tenant.</td>
       </tr>
+      <tr>
+        <td><a href="crates/cron-service/src/api/targets.rs"><code>targets.rs</code></a></td>
+        <td>The routes with which a tenant registers its targets.</td>
+      </tr>
     </tbody>
   </table>
 </div>
@@ -671,7 +675,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 </div>
 <h3 id="storage">storage: how things are kept</h3>
 <p>
-  The only module that knows how schedules, leases, API keys and rules for hosts become items: their keys, attributes and indexes.
+  The only module that knows how schedules, leases, API keys, targets and rules for hosts become items: their keys, attributes and indexes.
   Other modules see <code>Schedule</code>, <code>Lease</code> and <code>StorageError</code>.
   An error of the key-value store does not get past this module.
 </p>
@@ -713,8 +717,8 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td>What a poll returns.</td>
       </tr>
       <tr>
-        <td><a href="crates/cron-service/src/storage/leases.rs"><code>leases.rs</code></a>, <a href="crates/cron-service/src/storage/api_keys.rs"><code>api_keys.rs</code></a>, <a href="crates/cron-service/src/storage/host_rules.rs"><code>host_rules.rs</code></a></td>
-        <td>Shard leases, running servers, API keys and rules for hosts.</td>
+        <td><a href="crates/cron-service/src/storage/leases.rs"><code>leases.rs</code></a>, <a href="crates/cron-service/src/storage/api_keys.rs"><code>api_keys.rs</code></a>, <a href="crates/cron-service/src/storage/host_rules.rs"><code>host_rules.rs</code></a>, <a href="crates/cron-service/src/storage/targets.rs"><code>targets.rs</code></a></td>
+        <td>Shard leases, running servers, API keys, rules for hosts and registered targets.</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/storage/error.rs"><code>error.rs</code></a></td>
@@ -797,6 +801,10 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <tr>
         <td><a href="crates/cron-service/src/host_rules.rs"><code>host_rules.rs</code></a></td>
         <td>The operator’s rules for hosts, in memory. They are read again once a minute.</td>
+      </tr>
+      <tr>
+        <td><a href="crates/cron-service/src/targets.rs"><code>targets.rs</code></a></td>
+        <td>Sends a code to a URL and confirms the target when the tenant returns it. Which URLs a target covers is in <a href="crates/cron-service/src/domain/registered_target.rs"><code>domain/registered_target.rs</code></a>.</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/signing.rs"><code>signing.rs</code></a></td>

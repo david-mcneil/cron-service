@@ -34,6 +34,7 @@ mod settings;
 mod signing;
 mod slots;
 mod storage;
+mod targets;
 #[cfg(test)]
 mod test_support;
 

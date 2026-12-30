@@ -63,7 +63,7 @@ pub fn config(port: u16) -> Result<Config, ConfigError> {
         store = {{ kind = "memory" }}
         admin_keys = ["{admin_key}"]
         signing_keys = ["{SIGNING_KEY}"]
-        delivery = {{ allow_any_address = true }}
+        delivery = {{ allow_any_address = true, require_registered_targets = false }}
         dispatcher = {{ poll_interval_ms = 50 }}
         [api]
         requests_per_second = 100000.0

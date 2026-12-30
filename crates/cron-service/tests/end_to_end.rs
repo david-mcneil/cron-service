@@ -581,3 +581,41 @@ async fn a_target_can_check_who_sent_an_event() {
     assert!(check(&signed).is_ok());
     assert!(check(&signed.replace("42", "43")).is_err());
 }
+
+#[tokio::test]
+async fn a_tenant_has_a_limited_number_of_targets() {
+    let server = TestServer::start().await;
+    let register = async |number: u32| {
+        let url = format!("{}/dev/inbox/{number}", server.url);
+        let request = server.request(Method::POST, "/targets");
+        let response = request.json(&json!({ "Url": url })).send().await.unwrap();
+        response.status()
+    };
+    for number in 0..100 {
+        assert_eq!(register(number).await, StatusCode::OK);
+    }
+    assert_eq!(register(100).await, StatusCode::BAD_REQUEST);
+    // A new code for one that exists.
+    assert_eq!(register(0).await, StatusCode::OK);
+}
+
+/// The target accepts connections and never answers.
+#[tokio::test]
+async fn a_tenant_can_wait_for_a_few_codes_at_once() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", silent.local_addr().unwrap());
+    let server = TestServer::start().await;
+    let register = async || {
+        let request = server.request(Method::POST, "/targets");
+        let response = request.json(&json!({ "Url": url })).send().await.unwrap();
+        let status = response.status();
+        (status, response.text().await.unwrap())
+    };
+    let answers = futures_util::future::join_all((0..6).map(|_| register())).await;
+    let with = |status| answers.iter().filter(move |answer| answer.0 == status);
+    assert_eq!(with(StatusCode::TOO_MANY_REQUESTS).count(), 1);
+    // Two calls at the same moment can get in each other's way and be told to
+    // try again.
+    let mut timed_out = with(StatusCode::BAD_REQUEST);
+    assert!(timed_out.any(|answer| answer.1.contains("did not answer in time")));
+}

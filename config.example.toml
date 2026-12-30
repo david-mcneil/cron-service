@@ -38,6 +38,7 @@ burst = 100
 [delivery]
 timeout_ms = 10000 # How long a target may take to answer, including the connection.
 allow_any_address = false # For development: allows http:// and private addresses.
+require_registered_targets = true # Tenants have to show that a target is theirs, see POST /targets.
 only_allowed_hosts = false # With true, events go only to hosts that an operator has allowed, see /admin/hosts.
 # Ranges of public addresses that events must not go to, such as those of your
 # own internal services. A single address is a range too: "203.0.113.7/32".

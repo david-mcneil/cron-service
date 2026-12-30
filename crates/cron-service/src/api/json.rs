@@ -239,7 +239,7 @@ impl TargetBody {
     }
 }
 
-fn parse_url(text: &str, policy: &TargetPolicy) -> Result<Url, ApiError> {
+pub fn parse_url(text: &str, policy: &TargetPolicy) -> Result<Url, ApiError> {
     let url = text
         .parse()
         .map_err(|_| invalid("Url is not a valid URL"))?;

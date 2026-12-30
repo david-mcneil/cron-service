@@ -10,6 +10,7 @@ mod id;
 mod name;
 mod page;
 mod recurrence;
+mod registered_target;
 mod retry;
 mod schedule;
 mod time;
@@ -22,6 +23,7 @@ pub use id::{ClaimId, EventId, ScheduleId, ServerId};
 pub use name::Name;
 pub use page::{ListPosition, Listed, SchedulePage};
 pub use recurrence::{FirstRun, Recurrence, Rule};
+pub use registered_target::{RegisteredTarget, Registration};
 pub use retry::{RetryPolicy, retry_delay};
 #[cfg(test)]
 pub use schedule::Run;

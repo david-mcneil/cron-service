@@ -1047,10 +1047,12 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   <dd>
     Callers choose how much they send, and also which address this service calls.
     The service runs inside a private network, so it could reach systems there that the caller cannot.
+    It could also be made to send events to strangers, and a target cannot see who really sent an event.
   </dd>
   <dt>What is added</dt>
   <dd>
     Checks before anything is stored, and a second check of the address at the moment of connecting.
+    Tenants show that a target is theirs, operators can block hosts, and every request is signed.
   </dd>
 </dl>
 <figure>
@@ -1100,7 +1102,10 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <text class="d" x="190" y="30" text-anchor="start">The cheapest check comes first. A request that fails one costs no call to the table.</text>
     </svg>
   </div>
-  <figcaption>What a request has to pass before anything is stored, and the status code if it does not.</figcaption>
+  <figcaption>
+    What a request has to pass before anything is stored, and the status code if it does not.
+    Not drawn: the check whether the tenant has registered the target, which comes last and reads the table.
+  </figcaption>
 </figure>
 <h3>Which addresses can be a target</h3>
 <p>
@@ -1151,6 +1156,25 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     </tbody>
   </table>
 </div>
+<h3>Whose target it is</h3>
+<p>
+  Without a further check, a caller could have events sent to a stranger.
+  So a tenant registers a target first.
+  The service sends a random code to the URL, and the tenant returns that code through the API.
+  Only somebody who can read what arrives at the URL can do that.
+  The target needs no change for it.
+</p>
+<p>
+  A confirmed URL covers all paths below it.
+  Each new schedule and each update reads the targets of the tenant and is refused if none of them covers its URL.
+  Deliveries do not repeat this check, so removing a target stops no schedule.
+</p>
+<p>
+  A stranger can still get such a code.
+  The request says what it is about, and that ignoring it is enough.
+  It counts as 10 requests for the rate limit, and a tenant can have 5 of them in progress.
+</p>
+
 <h3>What an operator can decide</h3>
 <p>
   An operator can block a host for all tenants, or allow it.
@@ -1158,6 +1182,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   The rules are in the table, and every server keeps them in memory, as it does with the API keys.
   They are checked when a schedule is accepted and again before every attempt, so blocking a host also stops what was accepted before.
   With the setting <code>only_allowed_hosts</code>, a host needs a rule that allows it.
+  Nobody has to register a target on an allowed host, which suits services that show nobody what they receive.
 </p>
 <p>
   No rule can allow a private address.
@@ -1187,9 +1212,9 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     List it in <code>delivery.blocked_addresses</code>, and run the service in a network from which only the internet and DynamoDB can be reached.
   </li>
   <li>
-    <strong>Somebody else’s website.</strong>
-    Nobody has to prove that a target belongs to them, so a caller can send events to a stranger.
-    The slots of a tenant limit how many at once.
+    <strong>A target that changes hands.</strong>
+    A URL is confirmed once.
+    If somebody else runs it later, the events keep going there until the tenant or an operator stops them.
   </li>
 </ul>
 <p>
@@ -1358,7 +1383,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 </div>
 <h3 id="data">What data is stored where</h3>
 <p>
-  The table holds schedules, shard leases, a list of the running servers, API keys and rules for hosts, and three indexes over the schedules.
+  The table holds schedules, shard leases, a list of the running servers, API keys, registered targets and rules for hosts, and three indexes over the schedules.
   It is the only data whose loss would matter.
 </p>
 <figure>
@@ -1568,6 +1593,14 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         </td>
       </tr>
       <tr>
+        <td>Registered targets of a tenant</td>
+        <td>DynamoDB table, one item each</td>
+        <td>
+          Until the tenant removes them, or for an hour if they are not confirmed.
+          Read for each new schedule and each update.
+        </td>
+      </tr>
+      <tr>
         <td>Rules for hosts</td>
         <td>DynamoDB table, one item each, and the memory of every server</td>
         <td>
@@ -1681,6 +1714,16 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>Run</td>
         <td>One time that a rule gives, with all attempts to deliver its event.</td>
         <td>7</td>
+      </tr>
+      <tr>
+        <td>Registered target</td>
+        <td>A URL that a tenant has confirmed with a code that was sent there. It covers the paths below it.</td>
+        <td>8</td>
+      </tr>
+      <tr>
+        <td>Signing secret</td>
+        <td>What the targets of one tenant at one scheme, host and port need to check that an event is genuine.</td>
+        <td>8</td>
       </tr>
       <tr>
         <td>Store</td>
@@ -1798,6 +1841,11 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>API key</td>
         <td><code>api-keys~&lt;first digit of the hash></code></td>
         <td><code>&lt;hash></code>, the SHA-256 of the key in hexadecimal</td>
+      </tr>
+      <tr>
+        <td>Registered target</td>
+        <td><code>targets~&lt;tenant></code></td>
+        <td><code>&lt;hash></code>, the SHA-256 of the URL in hexadecimal</td>
       </tr>
       <tr>
         <td>Rule for a host</td>
@@ -1984,6 +2032,33 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td><code>createdAt</code></td>
         <td>Number</td>
         <td>When the key was added.</td>
+      </tr>
+      <tr class="g">
+        <th colspan="3">Registered target</th>
+      </tr>
+      <tr>
+        <td><code>targetUrl</code></td>
+        <td>String</td>
+        <td>The URL. It covers all paths below it.</td>
+      </tr>
+      <tr>
+        <td><code>codeHash</code></td>
+        <td>String</td>
+        <td>The SHA-256 of the code that was sent there. A confirmed target has none.</td>
+      </tr>
+      <tr>
+        <td><code>createdAt</code></td>
+        <td>Number</td>
+        <td>When it was registered.</td>
+      </tr>
+      <tr>
+        <td><code>expiresAt</code></td>
+        <td>Number</td>
+        <td>
+          One hour later, in seconds.
+          DynamoDB then deletes the item.
+          A confirmed target has none.
+        </td>
       </tr>
       <tr class="g">
         <th colspan="3">Rule for a host</th>

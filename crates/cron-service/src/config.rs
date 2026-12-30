@@ -14,9 +14,11 @@ use crate::domain::{END_MARGIN, KeyHash};
 use crate::host_rules::KnownHosts;
 use crate::settings::{days, milliseconds, require, require_positive};
 use crate::signing::SigningKey;
+use crate::targets::CODES_AT_ONCE;
 
-/// For the lookups that the store's client makes, and for reading files.
-const OTHER_BLOCKING_THREADS: usize = 50;
+/// For the lookups that the store's client makes, for reading files, and for the
+/// lookups when a target is registered.
+const OTHER_BLOCKING_THREADS: usize = 50 + CODES_AT_ONCE;
 
 /// The settings of a server. A value of this type has passed all checks.
 #[derive(Debug, Clone)]
@@ -91,6 +93,8 @@ pub struct DeliverySettings {
     pub blocked_addresses: Vec<IpNet>,
     /// Refuses every host that the operator has not allowed.
     pub only_allowed_hosts: bool,
+    /// Whether a tenant has to show that a target is theirs.
+    pub require_registered_targets: bool,
     /// How long schedules are kept after they have finished.
     #[serde(rename = "retention_days", deserialize_with = "days")]
     pub retention: Duration,
@@ -103,6 +107,7 @@ impl Default for DeliverySettings {
             allow_any_address: false,
             blocked_addresses: Vec::new(),
             only_allowed_hosts: false,
+            require_registered_targets: true,
             retention: Duration::from_secs(7 * 24 * 60 * 60),
         }
     }

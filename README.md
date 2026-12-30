@@ -45,6 +45,8 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 | `GET /schedules` | [Lists all schedules](#listing-schedules), oldest first |
 | `GET /schedules?State=FAILED` | Lists the schedules that have failed, latest first |
 | `DELETE /schedules/{Name}` | Cancels it; status 409 while a one-time event is being delivered |
+| `POST /targets`, `POST /targets/confirm` | [Registers a target](#registering-a-target), which has to happen before events can go there |
+| `GET /targets`, `DELETE /targets?Url={Url}` | Lists the registered targets, or removes one |
 | `GET /signing-secrets?Url={Url}` | Returns the secrets with which a target can [check signatures](#checking-that-an-event-is-genuine) |
 | `PUT`, `GET`, `DELETE /admin/keys/{Hash}` | Manages the [keys of tenants](#keys); needs an admin key |
 | `GET`, `DELETE /admin/tenants/{Tenant}/schedules` | Lists or [stops the schedules of a tenant](#stopping-a-tenant); needs an admin key |
@@ -120,6 +122,24 @@ Where clocks change, a `cron` rule follows the clocks of its time zone:
 
 To send a failed event again, create a schedule with another name.
 
+### Registering a target
+
+Before a tenant can send events to a URL, it has to show that it can read what arrives there. Otherwise anybody with an API key could send events to a stranger.
+
+```sh
+curl "$server/targets" -H "Authorization: Bearer $key" -d '{"Url":"https://example.com/hooks"}'
+# The service sends {"Type":"TargetConfirmation","Code":"...",...} to that URL. Look it up there, then:
+curl "$server/targets/confirm" -H "Authorization: Bearer $key" -d '{"Url":"https://example.com/hooks","Code":"..."}'
+```
+
+- A confirmed URL covers all paths below it, with any query: `https://example.com/hooks` covers `https://example.com/hooks/a?b=1`. One with a query covers only itself. The scheme, host and port have to be the same.
+- The code can be returned for an hour. Another `POST /targets` sends a new one. It has to be accepted with a 2xx answer within 4 seconds.
+- Creating or updating a schedule for any other URL is refused with status 400.
+- Removing a target does not stop the schedules that use it.
+- A tenant can have 100 targets. Registering one counts as 10 requests for the rate limit.
+- Some services show nobody what they receive, so no code can be read there. An operator can [allow such a host](#allowing-and-blocking-hosts), and then no tenant has to register it.
+- `delivery.require_registered_targets = false` turns this off, as in development mode. Registering works there too, for trying it out.
+
 ### What a target receives
 
 A POST with `Input` as its body and these headers:
@@ -181,6 +201,7 @@ curl -X PUT "$server/admin/hosts/example.com" -H "Authorization: Bearer $admin_k
 - A schedule with a blocked host is refused with status 400. One that was accepted earlier fails at its next attempt, without a retry. A recurring schedule goes on, and each of its runs fails.
 - `GET /admin/hosts` lists all rules, and `DELETE /admin/hosts/{host}` removes one. The server that handles a call applies it at once, and the others follow within about a minute.
 - With `delivery.only_allowed_hosts = true`, a host needs a rule that allows it.
+- Nobody has to [register a target](#registering-a-target) on a host that a rule allows. Anybody with an API key can then send events to every URL there, so allow only hosts where the URL itself is a secret, or which can deal with that.
 - A rule for a name says nothing about its addresses. `delivery.blocked_addresses` in the configuration lists ranges of addresses that events never go to, whatever name leads there.
 - No rule can allow a private address.
 
@@ -220,12 +241,13 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 | `crates/kv` | The storage interface, an in-memory store, and the tests that every store must pass |
 | `crates/kv-dynamodb` | The same interface on DynamoDB |
 | `crates/cron-service/src/domain` | The rules: windows, recurrence, retries and the state machine, without any I/O |
-| `.../storage` | How schedules, API keys, rules for hosts and shard leases are stored |
+| `.../storage` | How schedules, API keys, registered targets, rules for hosts and shard leases are stored |
 | `.../service.rs` | Create, update, get, list and cancel |
 | `.../api_keys.rs` | The keys of tenants, kept in memory |
 | `.../api` | HTTP, JSON, access and limits |
 | `.../dispatcher` | Finds due schedules, claims them and retries |
 | `.../delivery` | Makes one delivery attempt; decides which addresses are allowed |
+| `.../targets.rs` | Has tenants show that a target is theirs |
 | `.../signing.rs` | Signs what is sent to targets |
 
 [`architecture.html`](architecture.html) describes the running system: data, sharding, failure modes, and how the design follows the Reliable Services principles. [`code-guide.html`](code-guide.html) walks through the source code, with a diagram. Open them in a browser.

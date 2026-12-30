@@ -27,9 +27,10 @@ use crate::random::Random;
 use crate::service::ScheduleService;
 use crate::signing::Signer;
 use crate::storage::{
-    ApiKeyStorage, HostRuleStorage, LeaseStorage, ScheduleStorage, StorageError, check_access,
-    table_schema,
+    ApiKeyStorage, HostRuleStorage, LeaseStorage, ScheduleStorage, StorageError, TargetStorage,
+    check_access, table_schema,
 };
+use crate::targets::Targets;
 
 const MEMORY_TABLE: &str = "schedules";
 
@@ -114,7 +115,7 @@ impl Server {
 
         let drain_timeout = config.dispatcher.drain_timeout;
         let signer = Arc::new(Signer::new(config.signing_keys));
-        let target = HttpDelivery::new(
+        let http = HttpDelivery::new(
             &delivery::Settings {
                 timeout: config.delivery.timeout,
                 max_idle: config.dispatcher.delivery_slots_per_target,
@@ -126,12 +127,21 @@ impl Server {
                 random: random.clone(),
             },
         )?;
+        let http = Arc::new(http);
+        let targets = Targets::new(
+            TargetStorage::new(store.clone()),
+            http.clone(),
+            target_policy.clone(),
+            config.delivery.require_registered_targets,
+            clock.clone(),
+            random.clone(),
+        );
         let dispatcher = Dispatcher::new(
             config.dispatcher,
             Dependencies {
                 schedules: schedules.clone(),
                 leases: LeaseStorage::new(store),
-                target: Arc::new(target),
+                target: http.clone(),
                 delivery_timeout: config.delivery.timeout,
                 clock: clock.clone(),
                 random: random.clone(),
@@ -147,6 +157,7 @@ impl Server {
                 admin_keys: config.admin_keys,
                 target_policy,
                 signer,
+                targets,
                 metrics,
             },
         )
