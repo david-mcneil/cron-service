@@ -7,6 +7,7 @@ mod auth;
 mod error;
 mod json;
 mod rate_limit;
+mod request_body;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -88,6 +89,7 @@ pub fn router(
         .route("/metrics", get(render_metrics))
         .fallback(async || ApiError::NoSuchRoute)
         .method_not_allowed_fallback(async || ApiError::MethodNotAllowed)
+        .layer(middleware::from_fn(request_body::finish))
         .with_state(api)
 }
 

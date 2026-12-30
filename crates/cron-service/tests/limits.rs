@@ -103,3 +103,78 @@ async fn a_full_server_sheds_load_and_stays_healthy() {
     assert_eq!(&answer, b"HTTP/1.1 503");
     assert_eq!(get(url).await, StatusCode::NOT_FOUND);
 }
+
+/// Clients and load balancers use a connection again. One that closes without
+/// notice makes the next request on it fail, whoever sent it.
+#[tokio::test]
+async fn a_refused_request_does_not_cost_the_next_one_its_connection() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let (server, _) = start("requests_per_second = 0.001, burst = 1").await;
+    let mut stream = BufReader::new(
+        tokio::net::TcpStream::connect(server.address())
+            .await
+            .unwrap(),
+    );
+    let refused = [
+        ("POST /nowhere", "secret", "404"),
+        ("PUT /schedules/a", "wrong", "405"),
+        ("POST /health", "secret", "405"),
+        ("POST /schedules/a", "wrong", "401"),
+        // Takes the only token of the tenant.
+        ("GET /schedules/a", "secret", "404"),
+        ("POST /schedules/a", "secret", "429"),
+        ("GET /health", "secret", "200"),
+    ];
+    for (request, key, status) in refused {
+        let head = format!(
+            "{request} HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {key}\r\ncontent-length: 5000\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        // The body takes longer to arrive.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let sent = stream.write_all(&[b'x'; 5000]).await;
+        assert!(sent.is_ok(), "{request} {status}: {sent:?}");
+
+        let (mut first, mut length) = (String::new(), 0);
+        stream.read_line(&mut first).await.unwrap();
+        assert!(first.contains(status), "{request} {status}: {first:?}");
+        loop {
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            if let Some(value) = line.strip_prefix("content-length: ") {
+                length = value.trim().parse().unwrap();
+            }
+            if line == "\r\n" {
+                break;
+            }
+        }
+        stream.read_exact(&mut vec![0; length]).await.unwrap();
+    }
+}
+
+/// Nobody waits for the rest of a request that is too large or too slow. The
+/// client learns that it needs a new connection.
+#[tokio::test]
+async fn an_answer_says_when_the_connection_closes() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (server, _) = start("").await;
+    for (length, sent) in [(10, 0), (10_000_000, 2_000_000)] {
+        let mut stream = tokio::net::TcpStream::connect(server.address())
+            .await
+            .unwrap();
+        let head = format!(
+            "POST /schedules/a HTTP/1.1\r\nhost: x\r\nauthorization: Bearer wrong\r\ncontent-length: {length}\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let (mut read, mut write) = stream.split();
+        let mut answer = [0; 1000];
+        let body = vec![b'x'; sent];
+        // The server may stop reading before all of it has been sent.
+        let (count, _) = tokio::join!(read.read(&mut answer), write.write_all(&body));
+        let answer = String::from_utf8_lossy(&answer[..count.unwrap()]).into_owned();
+        assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+        assert!(answer.contains("connection: close"), "{answer}");
+    }
+}
