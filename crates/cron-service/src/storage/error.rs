@@ -4,7 +4,7 @@ use thiserror::Error;
 /// Why the table could not be read or written. The rest of the service sees
 /// only these errors, and not those of the key-value store below.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum RepositoryError {
+pub enum StorageError {
     /// Something else has changed the item since it was read. Nothing was
     /// written.
     #[error("the item has changed since it was read")]
@@ -22,7 +22,7 @@ pub enum RepositoryError {
     Unreadable { key: Key, reason: String },
 }
 
-impl From<KvError> for RepositoryError {
+impl From<KvError> for StorageError {
     fn from(error: KvError) -> Self {
         match error {
             KvError::Conflict => Self::Conflict,

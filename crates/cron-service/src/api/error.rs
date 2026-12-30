@@ -4,8 +4,8 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
-use crate::repository::RepositoryError;
 use crate::service::ServiceError;
+use crate::storage::StorageError;
 
 /// Everything the API can answer besides success. The codes follow
 /// EventBridge Scheduler where it has one for the case.
@@ -53,8 +53,8 @@ impl From<ServiceError> for ApiError {
     }
 }
 
-impl From<RepositoryError> for ApiError {
-    fn from(error: RepositoryError) -> Self {
+impl From<StorageError> for ApiError {
+    fn from(error: StorageError) -> Self {
         ServiceError::from(error).into()
     }
 }

@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use crate::clock::Clock;
 use crate::domain::{ServerId, Timestamp};
 use crate::random::Random;
-use crate::repository::{Lease, LeaseRepository, Leases, Presence, RepositoryError, SHARD_COUNT};
+use crate::storage::{Lease, LeaseStorage, Leases, Presence, SHARD_COUNT, StorageError};
 
 /// How long after a server's entry has run out the others remove it. By then it
 /// has run out by every server's clock.
@@ -36,7 +36,7 @@ const LEFTOVERS_PER_REFRESH: usize = 10;
 /// A server that crashes stops renewing its entry and its leases, and they run
 /// out together.
 pub struct ShardLeases {
-    repository: LeaseRepository,
+    storage: LeaseStorage,
     /// New for every process, so that a restarted server does not mistake its
     /// predecessor's leases for its own.
     id: ServerId,
@@ -77,13 +77,13 @@ type Wanted = (u32, Option<Version>);
 
 impl ShardLeases {
     pub fn new(
-        repository: LeaseRepository,
+        storage: LeaseStorage,
         lease_length: Duration,
         clock: Arc<dyn Clock>,
         random: Arc<Random>,
     ) -> Self {
         Self {
-            repository,
+            storage,
             id: random.id(),
             since: clock.now(),
             lease_length,
@@ -128,8 +128,8 @@ impl ShardLeases {
         }
     }
 
-    async fn refresh(&mut self, now: Timestamp) -> Result<(), RepositoryError> {
-        let stored = self.repository.list().await?;
+    async fn refresh(&mut self, now: Timestamp) -> Result<(), StorageError> {
+        let stored = self.storage.list().await?;
         let wanted = self.choose(&stored, now);
         let entry = stored.servers.get(&self.id).map(|entry| &entry.version);
 
@@ -145,11 +145,12 @@ impl ShardLeases {
             owner: self.id.clone(),
             until,
         };
-        let put_entry = self.repository.put_server(&self.id, &presence, entry);
-        let put_shards =
-            join_all(wanted.iter().map(|(shard, version)| {
-                self.repository.put_shard(*shard, &lease, version.as_ref())
-            }));
+        let put_entry = self.storage.put_server(&self.id, &presence, entry);
+        let put_shards = join_all(
+            wanted
+                .iter()
+                .map(|(shard, version)| self.storage.put_shard(*shard, &lease, version.as_ref())),
+        );
         let remove_leftovers = self.remove_leftovers(&stored, now);
         let (entry_result, shard_results, ()) =
             join3(put_entry, put_shards, remove_leftovers).await;
@@ -166,7 +167,7 @@ impl ShardLeases {
                     held.insert(shard, HeldLease { until, version });
                 }
                 // Another server was faster.
-                Err(RepositoryError::Conflict) => {}
+                Err(StorageError::Conflict) => {}
                 Err(error) => {
                     tracing::warn!(shard, %error, "could not write a shard lease");
                     // An earlier lease on the shard still counts until it ends.
@@ -251,7 +252,7 @@ impl ShardLeases {
         let deletes = leftovers
             .into_iter()
             .take(LEFTOVERS_PER_REFRESH)
-            .map(|(id, other)| self.repository.delete_server(id, &other.version));
+            .map(|(id, other)| self.storage.delete_server(id, &other.version));
         for error in join_all(deletes).await.into_iter().filter_map(Result::err) {
             // Usually another server has done it already.
             tracing::debug!(%error, "could not remove the entry of a crashed server");
@@ -265,11 +266,11 @@ impl ShardLeases {
         let entry = self.entry.take();
         let delete_shards = join_all(
             held.iter()
-                .map(|(shard, lease)| self.repository.delete_shard(*shard, &lease.version)),
+                .map(|(shard, lease)| self.storage.delete_shard(*shard, &lease.version)),
         );
         let delete_entry = async {
             match &entry {
-                Some(version) => self.repository.delete_server(&self.id, version).await,
+                Some(version) => self.storage.delete_server(&self.id, version).await,
                 None => Ok(()),
             }
         };
@@ -321,7 +322,7 @@ mod tests {
 
     use super::*;
     use crate::clock::TokioClock;
-    use crate::repository::table_schema;
+    use crate::storage::table_schema;
     use crate::test_support::seconds;
 
     const LEASE: Duration = Duration::from_secs(15);
@@ -346,7 +347,7 @@ mod tests {
 
         fn server(&self) -> ShardLeases {
             let leases = ShardLeases::new(
-                LeaseRepository::new(self.store.clone()),
+                LeaseStorage::new(self.store.clone()),
                 LEASE,
                 self.clock.clone(),
                 self.random.clone(),
@@ -586,14 +587,14 @@ mod tests {
         for _ in 0..50 {
             fixture.server().refresh_if_due().await;
         }
-        let repository = LeaseRepository::new(fixture.store.clone());
-        assert_eq!(repository.list().await.unwrap().servers.len(), 50);
+        let storage = LeaseStorage::new(fixture.store.clone());
+        assert_eq!(storage.list().await.unwrap().servers.len(), 50);
 
         let mut servers = vec![fixture.server(), fixture.server()];
         run(&mut servers, Duration::from_secs(60)).await;
-        assert_eq!(repository.list().await.unwrap().servers.len(), 52);
+        assert_eq!(storage.list().await.unwrap().servers.len(), 52);
         run(&mut servers, Duration::from_secs(45)).await;
-        assert_eq!(repository.list().await.unwrap().servers.len(), 2);
+        assert_eq!(storage.list().await.unwrap().servers.len(), 2);
     }
 
     #[tokio::test(start_paused = true)]

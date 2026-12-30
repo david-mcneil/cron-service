@@ -2,14 +2,14 @@ use futures_util::future::join_all;
 use kv::{Cursor, IndexEntry, IndexQuery, KvError, MAX_INTEGER};
 
 use super::encoding::{decode_item, failed_order, has_expired, schedule_key, to_list_position};
-use super::{CREATED_INDEX, FAILED_INDEX, RepositoryError, ScheduleRepository};
+use super::{CREATED_INDEX, FAILED_INDEX, ScheduleStorage, StorageError};
 use crate::domain::{ListPosition, Listed, Name, Schedule, SchedulePage, State, Timestamp};
 
 /// How many schedules a list call reads at the same time.
 const READS_AT_ONCE: usize = 10;
 
 /// The lists of a tenant's schedules.
-impl ScheduleRepository {
+impl ScheduleStorage {
     /// Lists the schedules of a tenant that have not expired, starting after the
     /// position `after`. The indexes can be out of date, so each schedule is read
     /// and checked.
@@ -20,7 +20,7 @@ impl ScheduleRepository {
         listed: &Listed,
         limit: usize,
         after: Option<&ListPosition>,
-    ) -> Result<SchedulePage, RepositoryError> {
+    ) -> Result<SchedulePage, StorageError> {
         let (index, up_to) = match listed {
             Listed::All => (CREATED_INDEX, MAX_INTEGER),
             Listed::Failed { since } => {
@@ -60,7 +60,7 @@ impl ScheduleRepository {
                 match schedule {
                     Ok(schedule) => schedules.extend(schedule),
                     // It would otherwise block the list for good.
-                    Err(error @ RepositoryError::Unreadable { .. }) => {
+                    Err(error @ StorageError::Unreadable { .. }) => {
                         tracing::error!(%error, "left a schedule out of a list");
                     }
                     Err(error) => return Err(error),
@@ -88,7 +88,7 @@ impl ScheduleRepository {
         entry: &IndexEntry,
         listed: &Listed,
         now: Timestamp,
-    ) -> Result<Option<Schedule>, RepositoryError> {
+    ) -> Result<Option<Schedule>, StorageError> {
         let Some(item) = self.store.get(&entry.key).await? else {
             return Ok(None);
         };
@@ -123,7 +123,7 @@ mod tests {
     use super::super::test_support::*;
     use super::*;
     use crate::domain::{Event, Progress};
-    use crate::repository::attribute;
+    use crate::storage::attribute;
     use crate::test_support::{seconds, test_schedule};
 
     const FAILED: Listed = Listed::Failed { since: None };
@@ -143,7 +143,7 @@ mod tests {
 
     /// The names on each page.
     async fn list_failed(
-        repository: &ScheduleRepository,
+        storage: &ScheduleStorage,
         tenant: &str,
         now: i64,
         since: Option<i64>,
@@ -153,7 +153,7 @@ mod tests {
         let (mut pages, mut after) = (Vec::new(), None);
         loop {
             let since = since.map(seconds);
-            let page = repository
+            let page = storage
                 .list(
                     &tenant,
                     seconds(now),
@@ -174,26 +174,26 @@ mod tests {
 
     #[tokio::test]
     async fn failed_schedules_are_listed_latest_first() {
-        let (_, repository) = new_repository();
+        let (_, storage) = new_storage();
         for (name, at) in [("a", 10), ("b", 30), ("c", 20), ("d", 20), ("e", 20)] {
             let schedule = failed(test_schedule(name), at);
-            repository.create(&schedule, seconds(0)).await.unwrap();
+            storage.create(&schedule, seconds(0)).await.unwrap();
         }
         let mut other = failed(test_schedule("x"), 25);
         other.tenant = "globex".try_into().unwrap();
-        repository.create(&other, seconds(0)).await.unwrap();
+        storage.create(&other, seconds(0)).await.unwrap();
         for name in ["waiting", "cancelled"] {
-            repository
+            storage
                 .create(&test_schedule(name), seconds(0))
                 .await
                 .unwrap();
         }
-        let stored = get(&repository, "cancelled", 0).await.unwrap();
+        let stored = get(&storage, "cancelled", 0).await.unwrap();
         let progress = cancelled("cancelled", 1);
-        repository.update(&stored, progress).await.unwrap();
+        storage.update(&stored, progress).await.unwrap();
 
         let list = async |tenant, now, since, limit| {
-            list_failed(&repository, tenant, now, since, limit).await
+            list_failed(&storage, tenant, now, since, limit).await
         };
         assert_eq!(
             list("acme", 40, None, 10).await,
@@ -211,9 +211,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_schedule_is_listed_once_it_has_failed() {
-        let (_, repository) = new_repository();
+        let (_, storage) = new_storage();
         let schedule = test_schedule("a");
-        repository.create(&schedule, seconds(0)).await.unwrap();
+        storage.create(&schedule, seconds(0)).await.unwrap();
         let steps = [
             (
                 Event::Claim {
@@ -225,10 +225,10 @@ mod tests {
             (Event::Reject { error: "no".into() }, 1),
         ];
         for (event, listed) in steps {
-            let stored = get(&repository, "a", 1000).await.unwrap();
+            let stored = get(&storage, "a", 1000).await.unwrap();
             let next = stored.schedule.apply(event, seconds(1000)).unwrap();
-            repository.update(&stored, next).await.unwrap();
-            let page = repository
+            storage.update(&stored, next).await.unwrap();
+            let page = storage
                 .list(&schedule.tenant, seconds(1000), &FAILED, 10, None)
                 .await
                 .unwrap();
@@ -238,24 +238,24 @@ mod tests {
             }
         }
         // Its name is free again after a while, and the next one has not failed.
-        repository
+        storage
             .create(&test_schedule("a"), seconds(1100))
             .await
             .unwrap();
         let empty = [[""; 0]];
-        let list = list_failed(&repository, "acme", 1100, Some(0), 10).await;
+        let list = list_failed(&storage, "acme", 1100, Some(0), 10).await;
         assert_eq!(list, empty);
     }
 
     #[tokio::test]
     async fn no_input_is_listed_whatever_its_size() {
-        let (_, repository) = new_repository();
+        let (_, storage) = new_storage();
         for schedule in [test_schedule("small"), with_large_input("large")] {
             let schedule = failed(schedule, 10);
-            repository.create(&schedule, seconds(0)).await.unwrap();
+            storage.create(&schedule, seconds(0)).await.unwrap();
         }
         let tenant = test_schedule("small").tenant;
-        let page = repository.list(&tenant, seconds(10), &FAILED, 10, None);
+        let page = storage.list(&tenant, seconds(10), &FAILED, 10, None);
         let schedules = page.await.unwrap().schedules;
         assert_eq!(schedules.len(), 2);
         assert!(schedules.iter().all(|s| s.request.target.input.is_empty()));
@@ -265,10 +265,10 @@ mod tests {
     /// list goes on after them.
     #[tokio::test]
     async fn bad_entries_do_not_end_the_list() {
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         for (name, at) in [("a", 50), ("b", 40), ("c", 30), ("d", 20)] {
             let schedule = failed(test_schedule(name), at);
-            repository.create(&schedule, seconds(0)).await.unwrap();
+            storage.create(&schedule, seconds(0)).await.unwrap();
         }
         let (a, b, c) = (test_schedule("a"), test_schedule("b"), test_schedule("c"));
         overwrite(&store, &a, attribute::SCHEDULE, "{".into()).await;
@@ -276,21 +276,21 @@ mod tests {
         overwrite(&store, &b, attribute::FAILED_ORDER, (-41_000).into()).await;
         let delivered = r#"{"attempts":1,"last_error":null,"state":{"Delivered":{"at":1}}}"#;
         overwrite(&store, &c, attribute::PROGRESS, delivered.into()).await;
-        let pages = list_failed(&repository, "acme", 60, None, 1).await;
+        let pages = list_failed(&storage, "acme", 60, None, 1).await;
         assert_eq!(pages.concat(), ["d"]);
         assert!(pages.len() >= 4);
     }
 
     #[tokio::test]
     async fn a_position_that_has_expired_ends_the_list() {
-        let (_, repository) = new_repository();
+        let (_, storage) = new_storage();
         let schedule = failed(test_schedule("a"), 10);
-        repository.create(&schedule, seconds(0)).await.unwrap();
+        storage.create(&schedule, seconds(0)).await.unwrap();
         let after = ListPosition {
             time: seconds(10),
             name: schedule.name,
         };
-        let page = repository
+        let page = storage
             .list(&schedule.tenant, seconds(200), &FAILED, 10, Some(&after))
             .await
             .unwrap();
@@ -298,7 +298,7 @@ mod tests {
     }
 
     async fn list_all(
-        repository: &ScheduleRepository,
+        storage: &ScheduleStorage,
         tenant: &str,
         now: i64,
         limit: usize,
@@ -306,7 +306,7 @@ mod tests {
         let tenant = tenant.try_into().unwrap();
         let (mut schedules, mut after) = (Vec::new(), None);
         loop {
-            let page = repository.list(&tenant, seconds(now), &Listed::All, limit, after.as_ref());
+            let page = storage.list(&tenant, seconds(now), &Listed::All, limit, after.as_ref());
             let page = page.await.unwrap();
             assert!(page.schedules.len() <= limit);
             schedules.extend(page.schedules);
@@ -319,16 +319,16 @@ mod tests {
 
     #[tokio::test]
     async fn all_schedules_of_a_tenant_are_listed_oldest_first() {
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         for (name, created_at) in [("a", 7), ("b", 5), ("c", 5), ("d", 1)] {
             let schedule = Schedule {
                 created_at: seconds(created_at),
                 ..with_large_input(name)
             };
-            repository.create(&schedule, seconds(10)).await.unwrap();
+            storage.create(&schedule, seconds(10)).await.unwrap();
         }
         // Items of other kinds that name the tenant do not belong in the list.
-        let keys = crate::repository::ApiKeyRepository::new(store);
+        let keys = crate::storage::ApiKeyStorage::new(store);
         let key = crate::domain::ApiKey {
             hash: crate::domain::KeyHash::of("key"),
             tenant: "acme".try_into().unwrap(),
@@ -336,17 +336,17 @@ mod tests {
         };
         keys.add(&key).await.unwrap();
 
-        let stored = get(&repository, "c", 10).await.unwrap();
+        let stored = get(&storage, "c", 10).await.unwrap();
         let ended = stored.schedule.apply(Event::Cancel, seconds(20)).unwrap();
-        repository.update(&stored, ended).await.unwrap();
+        storage.update(&stored, ended).await.unwrap();
         for limit in [1, 2, 10] {
-            let list = list_all(&repository, "acme", 30, limit).await;
+            let list = list_all(&storage, "acme", 30, limit).await;
             let names: Vec<_> = list.iter().map(|schedule| schedule.name.as_str()).collect();
             assert_eq!(names, ["d", "b", "c", "a"], "{limit}");
             assert!(list.iter().all(|s| s.request.target.input.is_empty()));
         }
         // The one that has finished is kept for the retention time.
-        assert_eq!(list_all(&repository, "acme", 120, 10).await.len(), 3);
-        assert!(list_all(&repository, "globex", 30, 10).await.is_empty());
+        assert_eq!(list_all(&storage, "acme", 120, 10).await.len(), 3);
+        assert!(list_all(&storage, "globex", 30, 10).await.is_empty());
     }
 }

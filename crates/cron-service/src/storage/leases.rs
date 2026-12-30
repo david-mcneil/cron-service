@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use kv::{Attributes, Condition, Key, KvStore, PartitionQuery, StoredItem, Version};
 
-use super::{RepositoryError, attribute, to_attributes};
+use super::{StorageError, attribute, to_attributes};
 use crate::domain::{ServerId, Timestamp};
 
 /// Everything that servers tell each other is in one partition, so that a
@@ -48,16 +48,16 @@ pub struct Leases {
     pub servers: BTreeMap<ServerId, StoredPresence>,
 }
 
-pub struct LeaseRepository {
+pub struct LeaseStorage {
     store: Arc<dyn KvStore>,
 }
 
-impl LeaseRepository {
+impl LeaseStorage {
     pub fn new(store: Arc<dyn KvStore>) -> Self {
         Self { store }
     }
 
-    pub async fn list(&self) -> Result<Leases, RepositoryError> {
+    pub async fn list(&self) -> Result<Leases, StorageError> {
         let mut leases = Leases::default();
         let mut query = PartitionQuery {
             partition: PARTITION.to_owned(),
@@ -85,7 +85,7 @@ impl LeaseRepository {
         shard: u32,
         lease: &Lease,
         current: Option<&Version>,
-    ) -> Result<Version, RepositoryError> {
+    ) -> Result<Version, StorageError> {
         let attributes = to_attributes([
             (attribute::LEASE_OWNER, lease.owner.as_str().into()),
             (attribute::LEASE_UNTIL, lease.until.as_millis().into()),
@@ -99,7 +99,7 @@ impl LeaseRepository {
         id: &ServerId,
         presence: &Presence,
         current: Option<&Version>,
-    ) -> Result<Version, RepositoryError> {
+    ) -> Result<Version, StorageError> {
         let attributes = to_attributes([
             (attribute::RUNNING_SINCE, presence.since.as_millis().into()),
             (attribute::LEASE_UNTIL, presence.until.as_millis().into()),
@@ -112,7 +112,7 @@ impl LeaseRepository {
         key: &Key,
         attributes: Attributes,
         current: Option<&Version>,
-    ) -> Result<Version, RepositoryError> {
+    ) -> Result<Version, StorageError> {
         let condition = match current {
             Some(version) => Condition::Unchanged(version.clone()),
             None => Condition::Absent,
@@ -121,7 +121,7 @@ impl LeaseRepository {
     }
 
     /// Gives up a shard, so that another server can take it at once.
-    pub async fn delete_shard(&self, shard: u32, version: &Version) -> Result<(), RepositoryError> {
+    pub async fn delete_shard(&self, shard: u32, version: &Version) -> Result<(), StorageError> {
         Ok(self.store.delete(&shard_key(shard), version).await?)
     }
 
@@ -130,7 +130,7 @@ impl LeaseRepository {
         &self,
         id: &ServerId,
         version: &Version,
-    ) -> Result<(), RepositoryError> {
+    ) -> Result<(), StorageError> {
         Ok(self.store.delete(&server_key(id), version).await?)
     }
 }
@@ -198,7 +198,7 @@ mod tests {
     use kv::MemoryStore;
 
     use super::*;
-    use crate::repository::table_schema;
+    use crate::storage::table_schema;
     use crate::test_support::seconds;
 
     fn server(id: &str) -> ServerId {
@@ -212,38 +212,38 @@ mod tests {
         }
     }
 
-    fn new_repository() -> (Arc<MemoryStore>, LeaseRepository) {
+    fn new_storage() -> (Arc<MemoryStore>, LeaseStorage) {
         let store = Arc::new(MemoryStore::new(table_schema("test")));
-        (store.clone(), LeaseRepository::new(store))
+        (store.clone(), LeaseStorage::new(store))
     }
 
     #[tokio::test]
     async fn a_lease_can_be_written_listed_and_deleted() {
-        let (_, repository) = new_repository();
-        assert_eq!(repository.list().await.unwrap(), Leases::default());
+        let (_, storage) = new_storage();
+        assert_eq!(storage.list().await.unwrap(), Leases::default());
 
-        let first = repository.put_shard(3, &lease("a"), None).await.unwrap();
+        let first = storage.put_shard(3, &lease("a"), None).await.unwrap();
         assert_eq!(
-            repository.put_shard(3, &lease("b"), None).await,
-            Err(RepositoryError::Conflict)
+            storage.put_shard(3, &lease("b"), None).await,
+            Err(StorageError::Conflict)
         );
-        let second = repository
+        let second = storage
             .put_shard(3, &lease("b"), Some(&first))
             .await
             .unwrap();
 
-        let listed = repository.list().await.unwrap();
+        let listed = storage.list().await.unwrap();
         assert_eq!(listed.shards.len(), 1);
         assert_eq!(listed.shards[&3].lease, lease("b"));
         assert_eq!(listed.shards[&3].version, second);
         assert!(listed.servers.is_empty());
 
         assert_eq!(
-            repository.delete_shard(3, &first).await,
-            Err(RepositoryError::Conflict)
+            storage.delete_shard(3, &first).await,
+            Err(StorageError::Conflict)
         );
-        repository.delete_shard(3, &second).await.unwrap();
-        assert_eq!(repository.list().await.unwrap(), Leases::default());
+        storage.delete_shard(3, &second).await.unwrap();
+        assert_eq!(storage.list().await.unwrap(), Leases::default());
     }
 
     fn presence(until: i64) -> Presence {
@@ -255,43 +255,37 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_can_be_added_renewed_and_removed() {
-        let (_, repository) = new_repository();
-        let first = repository
+        let (_, storage) = new_storage();
+        let first = storage
             .put_server(&server("a"), &presence(10), None)
             .await
             .unwrap();
-        let second = repository
+        let second = storage
             .put_server(&server("a"), &presence(20), Some(&first))
             .await
             .unwrap();
-        let listed = repository.list().await.unwrap();
+        let listed = storage.list().await.unwrap();
         assert!(listed.shards.is_empty());
         assert_eq!(listed.servers[&server("a")].presence, presence(20));
         assert_eq!(listed.servers[&server("a")].version, second);
 
-        repository
-            .delete_server(&server("a"), &second)
-            .await
-            .unwrap();
-        assert_eq!(repository.list().await.unwrap(), Leases::default());
+        storage.delete_server(&server("a"), &second).await.unwrap();
+        assert_eq!(storage.list().await.unwrap(), Leases::default());
     }
 
     #[tokio::test]
     async fn lists_more_servers_than_fit_on_a_page() {
-        let (_, repository) = new_repository();
+        let (_, storage) = new_storage();
         for id in 0..1001 {
             let id = server(&format!("s{id}"));
-            repository
-                .put_server(&id, &presence(10), None)
-                .await
-                .unwrap();
+            storage.put_server(&id, &presence(10), None).await.unwrap();
         }
-        assert_eq!(repository.list().await.unwrap().servers.len(), 1001);
+        assert_eq!(storage.list().await.unwrap().servers.len(), 1001);
     }
 
     #[tokio::test]
     async fn a_damaged_server_entry_counts_as_run_out() {
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         store
             .put(
                 &server_key(&server("a")),
@@ -300,20 +294,20 @@ mod tests {
             )
             .await
             .unwrap();
-        let listed = repository.list().await.unwrap();
+        let listed = storage.list().await.unwrap();
         assert_eq!(listed.servers[&server("a")].presence.until, seconds(0));
     }
 
     #[tokio::test]
     async fn a_damaged_lease_can_be_taken() {
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         store
             .put(&shard_key(3), Attributes::new(), Condition::Absent)
             .await
             .unwrap();
-        let damaged = repository.list().await.unwrap().shards.remove(&3).unwrap();
+        let damaged = storage.list().await.unwrap().shards.remove(&3).unwrap();
         assert_eq!(damaged.lease.until, seconds(0));
-        repository
+        storage
             .put_shard(3, &lease("a"), Some(&damaged.version))
             .await
             .unwrap();

@@ -185,7 +185,7 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 | `crates/kv` | The storage interface, an in-memory store, and the tests that every store must pass |
 | `crates/kv-dynamodb` | The same interface on DynamoDB |
 | `crates/cron-service/src/domain` | The rules: windows, recurrence, retries and the state machine, without any I/O |
-| `.../repository` | How schedules, API keys and shard leases are stored |
+| `.../storage` | How schedules, API keys and shard leases are stored |
 | `.../service.rs` | Create, update, get, list and cancel |
 | `.../api_keys.rs` | The keys of tenants, kept in memory |
 | `.../api` | HTTP, JSON, access and limits |

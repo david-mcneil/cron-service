@@ -18,7 +18,7 @@ use super::error::ApiError;
 use super::json::{ListSchedulesBody, StopSchedulesBody, StopSchedulesQuery};
 use super::{Api, ListQuery, read_body, read_query};
 use crate::domain::{ApiKey, KeyHash, Name};
-use crate::repository::AddKeyOutcome;
+use crate::storage::AddKeyOutcome;
 
 pub const MAX_BODY_BYTES: usize = 1024;
 

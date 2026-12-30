@@ -7,7 +7,7 @@ use kv::{Attributes, Changes, Cursor, IndexEntry, Key, KvError, StoredItem};
 use serde::{Deserialize, Serialize};
 
 use super::due::{DueSchedule, DueTarget};
-use super::{RepositoryError, SHARDS_IN_USE, attribute, to_attributes};
+use super::{SHARDS_IN_USE, StorageError, attribute, to_attributes};
 use crate::domain::{EventId, Name, Progress, Request, Schedule, State, Timestamp};
 
 const PARTITION_PREFIX: &str = "schedule#";
@@ -114,7 +114,7 @@ pub fn encode_progress(progress: &Progress, retention: Duration) -> Result<Chang
 
 /// Rebuilds a schedule from its item alone. The input is empty if it has an
 /// item of its own.
-pub fn decode_item(item: &StoredItem) -> Result<Schedule, RepositoryError> {
+pub fn decode_item(item: &StoredItem) -> Result<Schedule, StorageError> {
     let Accepted {
         tenant,
         name,
@@ -143,15 +143,15 @@ pub fn decode_item(item: &StoredItem) -> Result<Schedule, RepositoryError> {
     })
 }
 
-pub fn text<'a>(item: &'a StoredItem, name: &str) -> Result<&'a str, RepositoryError> {
+pub fn text<'a>(item: &'a StoredItem, name: &str) -> Result<&'a str, StorageError> {
     item.attributes
         .get(name)
         .and_then(|value| value.as_str())
         .ok_or_else(|| unreadable(item, format!("it has no {name:?}")))
 }
 
-pub fn unreadable(item: &StoredItem, reason: String) -> RepositoryError {
-    RepositoryError::Unreadable {
+pub fn unreadable(item: &StoredItem, reason: String) -> StorageError {
+    StorageError::Unreadable {
         key: item.key.clone(),
         reason,
     }

@@ -45,8 +45,8 @@ use crate::clock::Clock;
 use crate::delivery::Deliver;
 use crate::metrics::Metrics;
 use crate::random::Random;
-use crate::repository::{LeaseRepository, ScheduleRepository};
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
+use crate::storage::{LeaseStorage, ScheduleStorage};
 
 use backlog::Backlog;
 use polls::Polls;
@@ -157,8 +157,8 @@ impl Settings {
 
 /// What the dispatcher works with.
 pub struct Dependencies {
-    pub schedules: Arc<ScheduleRepository>,
-    pub leases: LeaseRepository,
+    pub schedules: Arc<ScheduleStorage>,
+    pub leases: LeaseStorage,
     pub target: Arc<dyn Deliver>,
     /// How long `target` may take for one delivery.
     pub delivery_timeout: Duration,

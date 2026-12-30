@@ -13,7 +13,7 @@ use crate::clock::Clock;
 use crate::domain::Timestamp;
 use crate::metrics::{Metrics, PollResult};
 use crate::random::Random;
-use crate::repository::{DuePage, DueSchedule, RepositoryError, ScheduleRepository};
+use crate::storage::{DuePage, DueSchedule, ScheduleStorage, StorageError};
 
 /// How much sooner than usual the next poll comes while there is more to find
 /// than the last one returned.
@@ -28,7 +28,7 @@ const LOOK_AHEAD: u32 = 2;
 /// Each shard has its own timing, and at most one poll in progress. One that
 /// is slow or fails therefore holds up nothing in the others.
 pub struct Polls {
-    schedules: Arc<ScheduleRepository>,
+    schedules: Arc<ScheduleStorage>,
     interval: Duration,
     limit: usize,
     clock: Arc<dyn Clock>,
@@ -63,12 +63,12 @@ enum Timing {
 struct Finished {
     shard: u32,
     started: Timestamp,
-    result: Result<DuePage, RepositoryError>,
+    result: Result<DuePage, StorageError>,
 }
 
 impl Polls {
     pub fn new(
-        schedules: Arc<ScheduleRepository>,
+        schedules: Arc<ScheduleStorage>,
         interval: Duration,
         limit: usize,
         clock: Arc<dyn Clock>,
@@ -210,13 +210,13 @@ mod tests {
 
     use super::*;
     use crate::clock::TokioClock;
-    use crate::repository::{SHARD_COUNT, table_schema};
+    use crate::storage::{SHARD_COUNT, table_schema};
     use crate::test_support::{seconds, test_schedule};
 
     #[tokio::test(start_paused = true)]
     async fn the_oldest_event_is_forgotten_with_its_shard() {
         let store = Arc::new(MemoryStore::new(table_schema("test")));
-        let schedules = Arc::new(ScheduleRepository::new(store, Duration::from_secs(60)));
+        let schedules = Arc::new(ScheduleStorage::new(store, Duration::from_secs(60)));
         let mut schedule = test_schedule("a");
         schedule.progress = crate::domain::Progress::waiting_until(seconds(0));
         schedules.create(&schedule, seconds(0)).await.unwrap();

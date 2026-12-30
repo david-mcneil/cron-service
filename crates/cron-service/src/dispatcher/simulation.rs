@@ -29,8 +29,8 @@ use crate::delivery::{DeliveryError, HeldSlots};
 use crate::domain::{
     EventId, Listed, Name, Recurrence, Schedule, State, Timestamp, Timing, Window,
 };
-use crate::repository::{SHARD_COUNT, table_schema};
 use crate::service::{ScheduleService, ServiceError};
+use crate::storage::{SHARD_COUNT, table_schema};
 use crate::test_support::{name, seconds, test_request};
 
 const SEEDS: u64 = 40;
@@ -337,13 +337,13 @@ impl World {
         }
     }
 
-    fn repository(&self) -> Arc<ScheduleRepository> {
+    fn storage(&self) -> Arc<ScheduleStorage> {
         let retention = Duration::from_secs(7 * 24 * 60 * 60);
-        Arc::new(ScheduleRepository::new(self.store.clone(), retention))
+        Arc::new(ScheduleStorage::new(self.store.clone(), retention))
     }
 
     fn service(&self) -> ScheduleService {
-        ScheduleService::new(self.repository(), self.clock.clone(), self.random.clone())
+        ScheduleService::new(self.storage(), self.clock.clone(), self.random.clone())
     }
 
     fn start_server(&self, settings: Settings) -> (JoinHandle<()>, CancellationToken) {
@@ -358,8 +358,8 @@ impl World {
         let dispatcher = Dispatcher::new(
             settings,
             Dependencies {
-                schedules: self.repository(),
-                leases: LeaseRepository::new(self.store.clone()),
+                schedules: self.storage(),
+                leases: LeaseStorage::new(self.store.clone()),
                 target,
                 delivery_timeout: DELIVERY_TIMEOUT,
                 clock: self.server_clock.clone(),
@@ -1117,7 +1117,7 @@ async fn check_sharing(seed: u64) {
     // and two refreshes follow.
     tokio::time::sleep(Duration::from_secs(80 + 15 + 12)).await;
 
-    let leases = LeaseRepository::new(world.store.clone());
+    let leases = LeaseStorage::new(world.store.clone());
     let now = world.clock.now();
     let leases = leases.list().await.unwrap();
     let mut shares: BTreeMap<_, _> = leases

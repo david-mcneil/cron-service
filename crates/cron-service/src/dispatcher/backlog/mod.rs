@@ -9,8 +9,8 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::domain::{Name, Timestamp};
-use crate::repository::{DueSchedule, DueTarget};
 use crate::slots::{Slot, Slots};
+use crate::storage::{DueSchedule, DueTarget};
 
 use not_now::NotNow;
 use tenant_queue::TenantQueue;

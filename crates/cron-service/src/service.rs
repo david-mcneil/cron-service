@@ -12,7 +12,7 @@ use crate::domain::{
     SchedulePage, State, Timestamp, Timing, WindowError,
 };
 use crate::random::Random;
-use crate::repository::{CreateOutcome, RepositoryError, ScheduleRepository};
+use crate::storage::{CreateOutcome, ScheduleStorage, StorageError};
 
 /// How often a change is tried again when something else changes the schedule at
 /// the same moment.
@@ -25,7 +25,7 @@ const STOPPED_PER_CALL: usize = 100;
 const STOPS_AT_ONCE: usize = 10;
 
 pub struct ScheduleService {
-    repository: Arc<ScheduleRepository>,
+    schedules: Arc<ScheduleStorage>,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
 }
@@ -46,18 +46,16 @@ pub enum ServiceError {
     CannotUpdate(Refusal),
     /// The operation may or may not have happened.
     #[error("the operation could not be completed; it is safe to repeat")]
-    Unavailable(#[source] RepositoryError),
+    Unavailable(#[source] StorageError),
     #[error("internal error")]
-    Internal(#[source] RepositoryError),
+    Internal(#[source] StorageError),
 }
 
-impl From<RepositoryError> for ServiceError {
-    fn from(error: RepositoryError) -> Self {
+impl From<StorageError> for ServiceError {
+    fn from(error: StorageError) -> Self {
         match error {
-            RepositoryError::Unavailable(_) | RepositoryError::Conflict => Self::Unavailable(error),
-            RepositoryError::Invalid(_) | RepositoryError::Unreadable { .. } => {
-                Self::Internal(error)
-            }
+            StorageError::Unavailable(_) | StorageError::Conflict => Self::Unavailable(error),
+            StorageError::Invalid(_) | StorageError::Unreadable { .. } => Self::Internal(error),
         }
     }
 }
@@ -79,12 +77,12 @@ enum Change {
 
 impl ScheduleService {
     pub fn new(
-        repository: Arc<ScheduleRepository>,
+        schedules: Arc<ScheduleStorage>,
         clock: Arc<dyn Clock>,
         random: Arc<Random>,
     ) -> Self {
         Self {
-            repository,
+            schedules,
             clock,
             random,
         }
@@ -105,7 +103,7 @@ impl ScheduleService {
             // This may be a repeat of a call that arrived in time. Its caller
             // has to learn that the schedule exists.
             Err(closed) => {
-                return match self.repository.get(&tenant, &name, now).await? {
+                return match self.schedules.get(&tenant, &name, now).await? {
                     Some(stored) => {
                         match_repeat(stored.schedule, &request, client_token.as_deref())
                     }
@@ -115,7 +113,7 @@ impl ScheduleService {
         };
         let event_id = self.random.id();
         let schedule = Schedule::new(tenant, name, request, client_token, event_id, &first, now);
-        match self.repository.create(&schedule, now).await? {
+        match self.schedules.create(&schedule, now).await? {
             CreateOutcome::Created => Ok(schedule),
             CreateOutcome::Exists(existing) => match_repeat(
                 *existing,
@@ -149,7 +147,7 @@ impl ScheduleService {
     }
 
     pub async fn get(&self, tenant: &Name, name: &Name) -> Result<Schedule, ServiceError> {
-        self.repository
+        self.schedules
             .get(tenant, name, self.clock.now())
             .await?
             .map(|stored| stored.schedule)
@@ -196,7 +194,7 @@ impl ScheduleService {
         after: Option<&ListPosition>,
     ) -> Result<SchedulePage, ServiceError> {
         let now = self.clock.now();
-        let page = self.repository.list(tenant, now, listed, limit, after);
+        let page = self.schedules.list(tenant, now, listed, limit, after);
         Ok(page.await?)
     }
 
@@ -274,7 +272,7 @@ impl ScheduleService {
     ) -> Result<Schedule, ServiceError> {
         for _ in 0..CHANGE_ATTEMPTS {
             let stored = self
-                .repository
+                .schedules
                 .get(tenant, name, self.clock.now())
                 .await?
                 .ok_or(ServiceError::NotFound)?;
@@ -285,20 +283,20 @@ impl ScheduleService {
             let result = match decide(&stored.schedule, now)? {
                 Change::Nothing => return Ok(stored.schedule),
                 Change::Progress(progress) => {
-                    let updated = self.repository.update(&stored, progress).await;
+                    let updated = self.schedules.update(&stored, progress).await;
                     updated.map(|updated| updated.schedule)
                 }
                 Change::Everything(updated) => {
-                    let replaced = self.repository.replace(&stored, &updated, now).await;
+                    let replaced = self.schedules.replace(&stored, &updated, now).await;
                     replaced.map(|()| *updated)
                 }
             };
             match result {
-                Err(RepositoryError::Conflict) => {}
+                Err(StorageError::Conflict) => {}
                 result => return Ok(result?),
             }
         }
-        Err(RepositoryError::Conflict.into())
+        Err(StorageError::Conflict.into())
     }
 }
 
@@ -327,7 +325,7 @@ mod tests {
 
     use super::*;
     use crate::domain::{Recurrence, State};
-    use crate::repository::table_schema;
+    use crate::storage::table_schema;
     use crate::test_support::{name, name as test_name, seconds, test_request};
 
     struct ManualClock(Mutex<Timestamp>);
@@ -346,7 +344,7 @@ mod tests {
 
     struct Fixture {
         clock: Arc<ManualClock>,
-        repository: Arc<ScheduleRepository>,
+        schedules: Arc<ScheduleStorage>,
         service: ScheduleService,
     }
 
@@ -354,12 +352,12 @@ mod tests {
         fn new() -> Self {
             let clock = Arc::new(ManualClock(Mutex::new(seconds(0))));
             let store = Arc::new(MemoryStore::new(table_schema("test")).with_clock(|| UNIX_EPOCH));
-            let repository = Arc::new(ScheduleRepository::new(store, Duration::from_secs(1000)));
+            let schedules = Arc::new(ScheduleStorage::new(store, Duration::from_secs(1000)));
             let random = Arc::new(Random::from_seed(1));
-            let service = ScheduleService::new(repository.clone(), clock.clone(), random);
+            let service = ScheduleService::new(schedules.clone(), clock.clone(), random);
             Self {
                 clock,
-                repository,
+                schedules,
                 service,
             }
         }
@@ -379,13 +377,13 @@ mod tests {
         async fn apply(&self, event: Event) {
             let now = self.clock.now();
             let stored = self
-                .repository
+                .schedules
                 .get(&name("acme"), &name("a"), now)
                 .await
                 .unwrap()
                 .unwrap();
             let next = stored.schedule.apply(event, now).unwrap();
-            self.repository.update(&stored, next).await.unwrap();
+            self.schedules.update(&stored, next).await.unwrap();
         }
     }
 

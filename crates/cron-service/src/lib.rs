@@ -1,7 +1,7 @@
 //! Delivers events over HTTP at a requested time.
 //!
 //! ```text
-//! api ──┬──▶ service ──▶ repository ──▶ kv (memory, DynamoDB)
+//! api ──┬──▶ service ──▶ storage ──▶ kv (memory, DynamoDB)
 //!       └──▶ api_keys ──────▲  ▲
 //! dispatcher ──────────────────┘
 //!     └──▶ delivery ──▶ the caller's URL
@@ -27,11 +27,11 @@ pub mod logs;
 mod metered_store;
 mod metrics;
 mod random;
-mod repository;
 mod server;
 mod service;
 mod settings;
 mod slots;
+mod storage;
 #[cfg(test)]
 mod test_support;
 

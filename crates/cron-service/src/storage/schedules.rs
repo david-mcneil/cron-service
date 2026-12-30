@@ -10,10 +10,10 @@ use super::encoding::{
     decode_item, encode, encode_progress, has_expired, schedule_key, text, to_due,
 };
 use super::inputs::{Inputs, StoredInput};
-use super::{DUE_INDEX, RepositoryError, attribute};
+use super::{DUE_INDEX, StorageError, attribute};
 use crate::domain::{Name, Progress, Schedule, Timestamp};
 
-pub struct ScheduleRepository {
+pub struct ScheduleStorage {
     pub(super) store: Arc<dyn KvStore>,
     inputs: Inputs,
     /// How long a finished schedule can still be read. Its name stays taken
@@ -38,7 +38,7 @@ pub enum CreateOutcome {
     Exists(Box<Schedule>),
 }
 
-impl ScheduleRepository {
+impl ScheduleStorage {
     pub fn new(store: Arc<dyn KvStore>, retention: Duration) -> Self {
         Self {
             inputs: Inputs::new(store.clone(), retention),
@@ -52,7 +52,7 @@ impl ScheduleRepository {
         &self,
         schedule: &Schedule,
         now: Timestamp,
-    ) -> Result<CreateOutcome, RepositoryError> {
+    ) -> Result<CreateOutcome, StorageError> {
         let input_key = format!("input#{}", schedule.event_id);
         let input = self.inputs.store_if_large(schedule, input_key).await?;
         let input_key = input.as_ref().map(|input| input.key.sort.as_str());
@@ -73,7 +73,7 @@ impl ScheduleRepository {
         schedule: &Schedule,
         attributes: Attributes,
         now: Timestamp,
-    ) -> Result<CreateOutcome, RepositoryError> {
+    ) -> Result<CreateOutcome, StorageError> {
         let key = schedule_key(&schedule.tenant, &schedule.name);
         match self
             .store
@@ -87,7 +87,7 @@ impl ScheduleRepository {
 
         let Some(item) = self.store.get(&key).await? else {
             // The item was deleted in between. The caller can simply retry.
-            return Err(RepositoryError::Unavailable(
+            return Err(StorageError::Unavailable(
                 "the name was just released".to_owned(),
             ));
         };
@@ -108,7 +108,7 @@ impl ScheduleRepository {
         tenant: &Name,
         name: &Name,
         now: Timestamp,
-    ) -> Result<Option<StoredSchedule>, RepositoryError> {
+    ) -> Result<Option<StoredSchedule>, StorageError> {
         match self.store.get(&schedule_key(tenant, name)).await? {
             Some(item) if !has_expired(&item, now) => Ok(Some(self.decode(&item).await?)),
             _ => Ok(None),
@@ -116,12 +116,12 @@ impl ScheduleRepository {
     }
 
     /// Records how far a delivery has got, provided nobody else has changed the
-    /// schedule since it was read. Fails with [`RepositoryError::Conflict`] otherwise.
+    /// schedule since it was read. Fails with [`StorageError::Conflict`] otherwise.
     pub async fn update(
         &self,
         current: &StoredSchedule,
         progress: Progress,
-    ) -> Result<StoredSchedule, RepositoryError> {
+    ) -> Result<StoredSchedule, StorageError> {
         let changes = encode_progress(&progress, self.retention)?;
         self.write(current, progress, changes).await
     }
@@ -134,7 +134,7 @@ impl ScheduleRepository {
         current: &StoredSchedule,
         progress: Progress,
         shard: u32,
-    ) -> Result<StoredSchedule, RepositoryError> {
+    ) -> Result<StoredSchedule, StorageError> {
         let mut changes = encode_progress(&progress, self.retention)?;
         changes.insert(
             attribute::DUE_SHARD.to_owned(),
@@ -150,7 +150,7 @@ impl ScheduleRepository {
         current: &StoredSchedule,
         updated: &Schedule,
         now: Timestamp,
-    ) -> Result<(), RepositoryError> {
+    ) -> Result<(), StorageError> {
         let is_same_input = updated.request.target.input == current.schedule.request.target.input;
         let input = match (&current.input, updated.progress.due_at()) {
             (Some(input), Some(due_at)) if is_same_input => {
@@ -192,7 +192,7 @@ impl ScheduleRepository {
         current: &StoredSchedule,
         progress: Progress,
         changes: Changes,
-    ) -> Result<StoredSchedule, RepositoryError> {
+    ) -> Result<StoredSchedule, StorageError> {
         // Comes first, so that there is no moment at which a schedule has work
         // left and its input may be deleted before that.
         let input = match (&current.input, progress.due_at()) {
@@ -220,7 +220,7 @@ impl ScheduleRepository {
         by: Timestamp,
         limit: usize,
         cursor: Option<Cursor>,
-    ) -> Result<DuePage, RepositoryError> {
+    ) -> Result<DuePage, StorageError> {
         let page = self
             .store
             .query_index(&IndexQuery {
@@ -245,7 +245,7 @@ impl ScheduleRepository {
     pub async fn load_due(
         &self,
         due: &DueSchedule,
-    ) -> Result<Option<StoredSchedule>, RepositoryError> {
+    ) -> Result<Option<StoredSchedule>, StorageError> {
         match self.store.get(&due.key).await? {
             Some(item) => Ok(Some(self.decode(&item).await?)),
             None => Ok(None),
@@ -254,7 +254,7 @@ impl ScheduleRepository {
 
     /// Rebuilds a schedule from its item, and from its input's item if it has
     /// one.
-    async fn decode(&self, item: &StoredItem) -> Result<StoredSchedule, RepositoryError> {
+    async fn decode(&self, item: &StoredItem) -> Result<StoredSchedule, StorageError> {
         let mut schedule = decode_item(item)?;
         let mut input = None;
         if item.attributes.contains_key(attribute::INPUT_KEY) {
@@ -279,7 +279,7 @@ mod tests {
     use super::super::test_support::*;
     use super::*;
     use crate::domain::{Event, PastRun, Recurrence, Run, State, Timing};
-    use crate::repository::{DueTarget, SHARD_COUNT};
+    use crate::storage::{DueTarget, SHARD_COUNT};
     use crate::test_support::{seconds, test_schedule, zone};
 
     fn due(schedule: &Schedule, due_at: i64) -> DueSchedule {
@@ -294,10 +294,10 @@ mod tests {
         }
     }
 
-    async fn find_due_anywhere(repository: &ScheduleRepository, now: i64) -> Vec<DueSchedule> {
+    async fn find_due_anywhere(storage: &ScheduleStorage, now: i64) -> Vec<DueSchedule> {
         let mut found = Vec::new();
         for shard in 0..SHARD_COUNT {
-            let page = repository.find_due(shard, seconds(now), 10, None).await;
+            let page = storage.find_due(shard, seconds(now), 10, None).await;
             found.extend(page.unwrap().schedules);
         }
         found
@@ -305,24 +305,24 @@ mod tests {
 
     #[tokio::test]
     async fn reads_back_a_created_schedule() {
-        let (_, repository) = new_repository();
+        let (_, storage) = new_storage();
         let schedule = test_schedule("a");
-        let outcome = repository.create(&schedule, seconds(0)).await.unwrap();
+        let outcome = storage.create(&schedule, seconds(0)).await.unwrap();
         assert!(matches!(outcome, CreateOutcome::Created));
-        assert_eq!(get(&repository, "a", 0).await.unwrap().schedule, schedule);
-        assert!(get(&repository, "b", 0).await.is_none());
+        assert_eq!(get(&storage, "a", 0).await.unwrap().schedule, schedule);
+        assert!(get(&storage, "b", 0).await.is_none());
     }
 
     #[tokio::test]
     async fn a_taken_name_returns_the_schedule_that_has_it() {
-        let (_, repository) = new_repository();
+        let (_, storage) = new_storage();
         let first = test_schedule("a");
         let second = Schedule {
             event_id: "other".to_owned().into(),
             ..first.clone()
         };
-        repository.create(&first, seconds(0)).await.unwrap();
-        match repository.create(&second, seconds(0)).await.unwrap() {
+        storage.create(&first, seconds(0)).await.unwrap();
+        match storage.create(&second, seconds(0)).await.unwrap() {
             CreateOutcome::Exists(existing) => assert_eq!(*existing, first),
             CreateOutcome::Created => panic!("the name was taken"),
         }
@@ -330,50 +330,50 @@ mod tests {
 
     #[tokio::test]
     async fn an_expired_schedule_is_absent_and_its_name_is_free() {
-        let (_, repository) = new_repository();
+        let (_, storage) = new_storage();
         let finished = Schedule {
             progress: cancelled("a", 10),
             ..test_schedule("a")
         };
-        repository.create(&finished, seconds(10)).await.unwrap();
-        assert!(get(&repository, "a", 109).await.is_some());
-        assert!(get(&repository, "a", 110).await.is_none());
+        storage.create(&finished, seconds(10)).await.unwrap();
+        assert!(get(&storage, "a", 109).await.is_some());
+        assert!(get(&storage, "a", 110).await.is_none());
 
-        let outcome = repository
+        let outcome = storage
             .create(&test_schedule("a"), seconds(110))
             .await
             .unwrap();
         assert!(matches!(outcome, CreateOutcome::Created));
-        assert!(get(&repository, "a", 110).await.is_some());
+        assert!(get(&storage, "a", 110).await.is_some());
     }
 
     #[tokio::test]
     async fn an_update_fails_if_the_schedule_has_changed() {
-        let (_, repository) = new_repository();
-        repository
+        let (_, storage) = new_storage();
+        storage
             .create(&test_schedule("a"), seconds(0))
             .await
             .unwrap();
-        let stored = get(&repository, "a", 0).await.unwrap();
-        repository.update(&stored, cancelled("a", 1)).await.unwrap();
-        let second = repository.update(&stored, cancelled("a", 2)).await;
-        assert_eq!(second.unwrap_err(), RepositoryError::Conflict);
+        let stored = get(&storage, "a", 0).await.unwrap();
+        storage.update(&stored, cancelled("a", 1)).await.unwrap();
+        let second = storage.update(&stored, cancelled("a", 2)).await;
+        assert_eq!(second.unwrap_err(), StorageError::Conflict);
     }
 
     #[tokio::test]
     async fn only_due_and_unfinished_schedules_are_found() {
-        let (_, repository) = new_repository();
+        let (_, storage) = new_storage();
         let schedule = test_schedule("a");
         let due_at = schedule.progress.due_at().unwrap().as_seconds();
-        repository.create(&schedule, seconds(0)).await.unwrap();
+        storage.create(&schedule, seconds(0)).await.unwrap();
 
-        assert_eq!(find_due_anywhere(&repository, due_at - 1).await, vec![]);
-        let found = find_due_anywhere(&repository, due_at).await;
+        assert_eq!(find_due_anywhere(&storage, due_at - 1).await, vec![]);
+        let found = find_due_anywhere(&storage, due_at).await;
         assert_eq!(found, vec![due(&schedule, due_at)]);
 
-        let stored = get(&repository, "a", 0).await.unwrap();
-        repository.update(&stored, cancelled("a", 1)).await.unwrap();
-        assert_eq!(find_due_anywhere(&repository, due_at).await, vec![]);
+        let stored = get(&storage, "a", 0).await.unwrap();
+        storage.update(&stored, cancelled("a", 1)).await.unwrap();
+        assert_eq!(find_due_anywhere(&storage, due_at).await, vec![]);
     }
 
     /// Ignoring a new field of the request would deliver something else than
@@ -382,16 +382,16 @@ mod tests {
     async fn a_schedule_with_an_unknown_field_is_refused() {
         let schedule = test_schedule("a");
         for name in [attribute::SCHEDULE, attribute::PROGRESS] {
-            let (store, repository) = new_repository();
-            repository.create(&schedule, seconds(0)).await.unwrap();
+            let (store, storage) = new_storage();
+            storage.create(&schedule, seconds(0)).await.unwrap();
             let item = store.get(&key(&schedule)).await.unwrap().unwrap();
             let json = item.attributes[name].as_str().unwrap();
             let mut json: serde_json::Value = serde_json::from_str(json).unwrap();
             json["added"] = "x".into();
             overwrite(&store, &schedule, name, json.to_string().into()).await;
-            let error = repository.load_due(&due(&schedule, 0)).await.unwrap_err();
+            let error = storage.load_due(&due(&schedule, 0)).await.unwrap_err();
             assert!(
-                matches!(error, RepositoryError::Unreadable { .. }),
+                matches!(error, StorageError::Unreadable { .. }),
                 "{error:?}"
             );
         }
@@ -401,9 +401,9 @@ mod tests {
     /// that this one makes, and so does everything that was accepted.
     #[tokio::test]
     async fn a_change_leaves_the_rest_of_the_item_alone() {
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         let schedule = test_schedule("a");
-        repository.create(&schedule, seconds(0)).await.unwrap();
+        storage.create(&schedule, seconds(0)).await.unwrap();
         // Declared in the table, and not known for a schedule.
         overwrite(&store, &schedule, attribute::LEASE_OWNER, "x".into()).await;
         let before = store.get(&key(&schedule)).await.unwrap().unwrap();
@@ -414,10 +414,10 @@ mod tests {
         };
         let events = [(claim, 1000), (Event::Accept, 1001)];
         for (event, now) in events {
-            let stored = get(&repository, "a", now).await.unwrap();
+            let stored = get(&storage, "a", now).await.unwrap();
             let next = stored.schedule.apply(event, seconds(now)).unwrap();
-            let updated = repository.update(&stored, next).await.unwrap();
-            let read = get(&repository, "a", now).await.unwrap();
+            let updated = storage.update(&stored, next).await.unwrap();
+            let read = get(&storage, "a", now).await.unwrap();
             assert_eq!(read.schedule, updated.schedule);
 
             let after = store.get(&key(&schedule)).await.unwrap().unwrap();
@@ -439,46 +439,46 @@ mod tests {
 
     #[tokio::test]
     async fn an_update_moves_a_schedule_only_when_asked_to() {
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         let schedule = test_schedule("a");
-        repository.create(&schedule, seconds(0)).await.unwrap();
+        storage.create(&schedule, seconds(0)).await.unwrap();
         // As if it had been created when schedules were spread differently.
         overwrite(&store, &schedule, attribute::DUE_SHARD, 1.into()).await;
 
-        let stored = get(&repository, "a", 0).await.unwrap();
-        repository.update(&stored, cancelled("a", 1)).await.unwrap();
+        let stored = get(&storage, "a", 0).await.unwrap();
+        storage.update(&stored, cancelled("a", 1)).await.unwrap();
         let item = store.get(&key(&schedule)).await.unwrap().unwrap();
         assert_eq!(item.attributes[attribute::DUE_SHARD], 1.into());
 
         let schedule = test_schedule("b");
-        repository.create(&schedule, seconds(0)).await.unwrap();
+        storage.create(&schedule, seconds(0)).await.unwrap();
         for shard in [3, 4] {
-            let stored = get(&repository, "b", 0).await.unwrap();
+            let stored = get(&storage, "b", 0).await.unwrap();
             let progress = Progress::waiting_until(seconds(5));
-            repository
+            storage
                 .update_and_move(&stored, progress, shard)
                 .await
                 .unwrap();
-            let page = repository.find_due(shard, seconds(5), 10, None).await;
+            let page = storage.find_due(shard, seconds(5), 10, None).await;
             let expected = DueSchedule {
                 shard,
                 ..due(&schedule, 5)
             };
             assert_eq!(page.unwrap().schedules, vec![expected]);
-            assert_eq!(find_due_anywhere(&repository, 5).await.len(), 1);
+            assert_eq!(find_due_anywhere(&storage, 5).await.len(), 1);
         }
     }
 
     #[tokio::test]
     async fn a_large_input_is_written_once() {
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         let schedule = with_large_input("a");
-        repository.create(&schedule, seconds(0)).await.unwrap();
-        let stored = get(&repository, "a", 0).await.unwrap();
+        storage.create(&schedule, seconds(0)).await.unwrap();
+        let stored = get(&storage, "a", 0).await.unwrap();
         assert_eq!(stored.schedule, schedule);
 
-        let updated = repository.update(&stored, cancelled("a", 1)).await.unwrap();
-        let read = get(&repository, "a", 1).await.unwrap();
+        let updated = storage.update(&stored, cancelled("a", 1)).await.unwrap();
+        let read = get(&storage, "a", 1).await.unwrap();
         assert_eq!(read.schedule, updated.schedule);
         assert_eq!(read.schedule.request, schedule.request);
         let item = store.get(&key(&schedule)).await.unwrap().unwrap();
@@ -488,14 +488,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_create_call_for_a_taken_name_leaves_no_input_behind() {
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         let first = with_large_input("a");
-        repository.create(&first, seconds(0)).await.unwrap();
+        storage.create(&first, seconds(0)).await.unwrap();
         let second = Schedule {
             event_id: "other".to_owned().into(),
             ..first.clone()
         };
-        let outcome = repository.create(&second, seconds(0)).await.unwrap();
+        let outcome = storage.create(&second, seconds(0)).await.unwrap();
         assert!(matches!(outcome, CreateOutcome::Exists(existing) if *existing == first));
         let unused = Key::new(key(&first).partition, "input#other");
         assert_eq!(store.get(&unused).await, Ok(None));
@@ -525,7 +525,7 @@ mod tests {
             "last_error": null,
             "state": { "Scheduled": { "due_at": 1000000 } }
         }"#;
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         let schedule = test_schedule("a");
         let attributes = Attributes::from([
             (attribute::SCHEDULE.to_owned(), accepted.into()),
@@ -535,7 +535,7 @@ mod tests {
             .put(&key(&schedule), attributes, Condition::Absent)
             .await
             .unwrap();
-        assert_eq!(get(&repository, "a", 0).await.unwrap().schedule, schedule);
+        assert_eq!(get(&storage, "a", 0).await.unwrap().schedule, schedule);
 
         let states = [
             r#"{"Scheduled":{"due_at":1}}"#,
@@ -574,7 +574,7 @@ mod tests {
     /// See the test above for what to do if this fails.
     #[tokio::test]
     async fn the_stored_form_of_a_recurring_schedule_stays_the_same() {
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         let mut schedule = recurring("a");
         schedule.progress.run.as_mut().unwrap().last = Some(PastRun {
             time: seconds(700),
@@ -582,8 +582,8 @@ mod tests {
             finished_at: seconds(701),
             error: None,
         });
-        repository.create(&schedule, seconds(0)).await.unwrap();
-        assert_eq!(get(&repository, "a", 0).await.unwrap().schedule, schedule);
+        storage.create(&schedule, seconds(0)).await.unwrap();
+        assert_eq!(get(&storage, "a", 0).await.unwrap().schedule, schedule);
         let item = store.get(&key(&schedule)).await.unwrap().unwrap();
         let json = |name| -> serde_json::Value {
             serde_json::from_str(item.attributes[name].as_str().unwrap()).unwrap()
@@ -617,10 +617,10 @@ mod tests {
     /// before it.
     #[tokio::test]
     async fn an_input_is_kept_for_as_long_as_its_schedule_goes_on() {
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         let mut schedule = recurring("a");
         schedule.request.target.input = "x".repeat(LARGE_INPUT + 1);
-        repository.create(&schedule, seconds(0)).await.unwrap();
+        storage.create(&schedule, seconds(0)).await.unwrap();
         let input_key = Key::new(key(&schedule).partition, "input#event-a");
         let expiry = async || {
             let input = store.get(&input_key).await.unwrap().unwrap();
@@ -628,13 +628,13 @@ mod tests {
         };
         let first_expiry = expiry().await.unwrap();
 
-        let mut stored = get(&repository, "a", 0).await.unwrap();
+        let mut stored = get(&storage, "a", 0).await.unwrap();
         let day = 24 * 60 * 60;
         let mut writes = 0;
         for time in (0..100).map(|index| 1000 + index * day) {
             let before = expiry().await.unwrap();
             let progress = Progress::waiting_until(seconds(time));
-            stored = repository.update(&stored, progress).await.unwrap();
+            stored = storage.update(&stored, progress).await.unwrap();
             let after = expiry().await.unwrap();
             writes += u32::from(before != after);
             assert!(after >= time + 15 * day, "{time}");
@@ -644,8 +644,8 @@ mod tests {
         assert!((4..=7).contains(&writes), "{writes}");
 
         let ended = stored.schedule.apply(Event::Cancel, seconds(0)).unwrap();
-        repository.update(&stored, ended).await.unwrap();
-        let schedule = get(&repository, "a", 0).await.unwrap().schedule;
+        storage.update(&stored, ended).await.unwrap();
+        let schedule = get(&storage, "a", 0).await.unwrap().schedule;
         assert_eq!(schedule.request.target.input.len(), LARGE_INPUT + 1);
     }
 
@@ -653,42 +653,42 @@ mod tests {
     /// again has to get past the first.
     #[tokio::test]
     async fn an_update_can_be_repeated_after_the_input_was_given_more_time() {
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         let mut schedule = recurring("a");
         schedule.request.target.input = "x".repeat(LARGE_INPUT + 1);
-        repository.create(&schedule, seconds(0)).await.unwrap();
-        let current = get(&repository, "a", 0).await.unwrap();
+        storage.create(&schedule, seconds(0)).await.unwrap();
+        let current = get(&storage, "a", 0).await.unwrap();
         let due_at = seconds(100 * 24 * 60 * 60);
         let input = current.input.as_ref().unwrap();
-        repository.inputs.keep(input, due_at).await.unwrap();
+        storage.inputs.keep(input, due_at).await.unwrap();
 
         let progress = Progress::waiting_until(due_at);
-        let updated = repository.update(&current, progress.clone()).await;
+        let updated = storage.update(&current, progress.clone()).await;
         assert_eq!(updated.unwrap().schedule.progress, progress);
 
         // Somebody who still has the old version of the schedule is told so.
-        let late = repository.update(&current, progress.clone()).await;
-        assert_eq!(late.unwrap_err(), RepositoryError::Conflict);
+        let late = storage.update(&current, progress.clone()).await;
+        assert_eq!(late.unwrap_err(), StorageError::Conflict);
 
-        let current = get(&repository, "a", 0).await.unwrap();
+        let current = get(&storage, "a", 0).await.unwrap();
         let input = current.input.as_ref().unwrap();
         store.delete(&input.key, &input.version).await.unwrap();
         let later = Progress::waiting_until(seconds(200 * 24 * 60 * 60));
-        let result = repository.update(&current, later).await;
-        assert!(matches!(result, Err(RepositoryError::Unreadable { .. })));
+        let result = storage.update(&current, later).await;
+        assert!(matches!(result, Err(StorageError::Unreadable { .. })));
     }
 
     /// The old input stays, because a server may be about to read it.
     #[tokio::test]
     async fn an_update_gets_an_input_of_its_own() {
-        let (store, repository) = new_repository();
+        let (store, storage) = new_storage();
         let first = with_large_input("a");
-        repository.create(&first, seconds(0)).await.unwrap();
-        let old = get(&repository, "a", 0).await.unwrap();
+        storage.create(&first, seconds(0)).await.unwrap();
+        let old = get(&storage, "a", 0).await.unwrap();
         let mut second = first.clone();
         second.request.target.input = "y".repeat(LARGE_INPUT + 1);
-        repository.replace(&old, &second, seconds(1)).await.unwrap();
-        let new = get(&repository, "a", 0).await.unwrap();
+        storage.replace(&old, &second, seconds(1)).await.unwrap();
+        let new = get(&storage, "a", 0).await.unwrap();
         assert_eq!(new.schedule, second);
         let key_of = |stored: &StoredSchedule| stored.input.as_ref().unwrap().key.clone();
         assert_ne!(key_of(&old), key_of(&new));
@@ -697,46 +697,43 @@ mod tests {
         // Too late, so nothing changes and no input is left behind.
         let mut third = first.clone();
         third.request.target.input = "z".repeat(LARGE_INPUT + 1);
-        let late = repository.replace(&old, &third, seconds(2)).await;
-        assert_eq!(late, Err(RepositoryError::Conflict));
-        assert_eq!(get(&repository, "a", 0).await.unwrap().schedule, second);
+        let late = storage.replace(&old, &third, seconds(2)).await;
+        assert_eq!(late, Err(StorageError::Conflict));
+        assert_eq!(get(&storage, "a", 0).await.unwrap().schedule, second);
         let unused = Key::new(key(&first).partition, "input#event-a#2000");
         assert_eq!(store.get(&unused).await, Ok(None));
 
         // An update that keeps the input does not write it again.
         let mut fourth = second.clone();
         fourth.request.retry.max_retries = 1;
-        repository.replace(&new, &fourth, seconds(3)).await.unwrap();
-        let newest = get(&repository, "a", 0).await.unwrap();
+        storage.replace(&new, &fourth, seconds(3)).await.unwrap();
+        let newest = get(&storage, "a", 0).await.unwrap();
         assert_eq!(newest.schedule, fourth);
         assert_eq!(key_of(&newest), key_of(&new));
 
         // A small one needs no item.
         let small = test_schedule("a");
-        repository
-            .replace(&newest, &small, seconds(4))
-            .await
-            .unwrap();
-        let stored = get(&repository, "a", 0).await.unwrap();
+        storage.replace(&newest, &small, seconds(4)).await.unwrap();
+        let stored = get(&storage, "a", 0).await.unwrap();
         assert_eq!(stored.schedule, small);
         assert!(stored.input.is_none());
     }
 
     #[tokio::test]
     async fn an_update_moves_the_due_time_and_the_host() {
-        let (_, repository) = new_repository();
+        let (_, storage) = new_storage();
         let first = test_schedule("a");
-        repository.create(&first, seconds(0)).await.unwrap();
-        let old = get(&repository, "a", 0).await.unwrap();
+        storage.create(&first, seconds(0)).await.unwrap();
+        let old = get(&storage, "a", 0).await.unwrap();
         let mut second = first.clone();
         second.request.target.url = "https://other.example/".parse().unwrap();
         second.timing_since = seconds(5);
         second.progress = Progress::waiting_until(seconds(77));
-        repository.replace(&old, &second, seconds(5)).await.unwrap();
-        let found = find_due_anywhere(&repository, 1_000_000).await;
+        storage.replace(&old, &second, seconds(5)).await.unwrap();
+        let found = find_due_anywhere(&storage, 1_000_000).await;
         let mut expected = due(&second, 77);
         expected.target.host = "other.example".to_owned();
         assert_eq!(found, [expected]);
-        assert_eq!(get(&repository, "a", 0).await.unwrap().schedule, second);
+        assert_eq!(get(&storage, "a", 0).await.unwrap().schedule, second);
     }
 }

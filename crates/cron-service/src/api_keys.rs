@@ -16,14 +16,14 @@ use tokio_util::sync::CancellationToken;
 use crate::clock::Clock;
 use crate::domain::{ApiKey, KeyHash, Name};
 use crate::random::Random;
-use crate::repository::{AddKeyOutcome, ApiKeyRepository, KEY_PARTS, RepositoryError};
+use crate::storage::{AddKeyOutcome, ApiKeyStorage, KEY_PARTS, StorageError};
 
 /// How long it takes to read all keys once. A key that was added or removed
 /// through another server takes effect here within about this time.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct ApiKeys {
-    repository: ApiKeyRepository,
+    storage: ApiKeyStorage,
     parts: Vec<Part>,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
@@ -42,12 +42,12 @@ impl ApiKeys {
     /// Fails if any part cannot be read. A server that knows only some of the
     /// keys would turn away valid callers.
     pub async fn load(
-        repository: ApiKeyRepository,
+        storage: ApiKeyStorage,
         clock: Arc<dyn Clock>,
         random: Arc<Random>,
-    ) -> Result<Self, RepositoryError> {
+    ) -> Result<Self, StorageError> {
         let keys = Self {
-            repository,
+            storage,
             parts: (0..KEY_PARTS).map(|_| Part::default()).collect(),
             clock,
             random,
@@ -81,12 +81,12 @@ impl ApiKeys {
     }
 
     /// Reads a key from the table.
-    pub async fn get(&self, hash: &KeyHash) -> Result<Option<ApiKey>, RepositoryError> {
-        self.repository.get(hash).await
+    pub async fn get(&self, hash: &KeyHash) -> Result<Option<ApiKey>, StorageError> {
+        self.storage.get(hash).await
     }
 
     /// Adds a key, which works on this server at once.
-    pub async fn add(&self, hash: KeyHash, tenant: Name) -> Result<AddKeyOutcome, RepositoryError> {
+    pub async fn add(&self, hash: KeyHash, tenant: Name) -> Result<AddKeyOutcome, StorageError> {
         let part = self.part_of(&hash);
         let _changing = part.changing.lock().await;
         let key = ApiKey {
@@ -94,7 +94,7 @@ impl ApiKeys {
             tenant,
             created_at: self.clock.now(),
         };
-        let outcome = self.repository.add(&key).await?;
+        let outcome = self.storage.add(&key).await?;
         if let AddKeyOutcome::Stored(key) = &outcome {
             part.change(|tenants| {
                 tenants.insert(hash, key.tenant.clone());
@@ -104,10 +104,10 @@ impl ApiKeys {
     }
 
     /// Removes a key, which stops working on this server at once.
-    pub async fn remove(&self, hash: &KeyHash) -> Result<(), RepositoryError> {
+    pub async fn remove(&self, hash: &KeyHash) -> Result<(), StorageError> {
         let part = self.part_of(hash);
         let _changing = part.changing.lock().await;
-        self.repository.remove(hash).await?;
+        self.storage.remove(hash).await?;
         part.change(|tenants| {
             tenants.remove(hash);
         });
@@ -116,17 +116,17 @@ impl ApiKeys {
 
     /// Replaces a part with what the table has, or leaves it alone if not all
     /// of that can be read.
-    async fn refresh(&self, number: u8) -> Result<(), RepositoryError> {
+    async fn refresh(&self, number: u8) -> Result<(), StorageError> {
         let part = &self.parts[usize::from(number)];
         let _changing = part.changing.lock().await;
-        let keys = self.repository.list(number).await?;
+        let keys = self.storage.list(number).await?;
         let read = keys.into_iter().map(|key| (key.hash, key.tenant)).collect();
         part.change(|tenants| *tenants = read);
         Ok(())
     }
 
     fn part_of(&self, hash: &KeyHash) -> &Part {
-        &self.parts[usize::from(ApiKeyRepository::part_of(hash))]
+        &self.parts[usize::from(ApiKeyStorage::part_of(hash))]
     }
 }
 
@@ -142,14 +142,14 @@ mod tests {
 
     use super::*;
     use crate::clock::TokioClock;
-    use crate::repository::table_schema;
+    use crate::storage::table_schema;
     use crate::test_support::{name, seconds};
 
     async fn load(store: &Arc<MemoryStore>) -> Arc<ApiKeys> {
         let store: Arc<dyn KvStore> = store.clone();
         let clock = Arc::new(TokioClock::starting_at(seconds(0)));
         let random = Arc::new(Random::from_seed(1));
-        let keys = ApiKeys::load(ApiKeyRepository::new(store), clock, random).await;
+        let keys = ApiKeys::load(ApiKeyStorage::new(store), clock, random).await;
         Arc::new(keys.unwrap())
     }
 
@@ -193,9 +193,7 @@ mod tests {
         assert_eq!(keys.get(&hash).await, Ok(None));
         drop(reading);
         adding.await.unwrap();
-        keys.refresh(ApiKeyRepository::part_of(&hash))
-            .await
-            .unwrap();
+        keys.refresh(ApiKeyStorage::part_of(&hash)).await.unwrap();
         assert_eq!(keys.tenant_of(&hash), Some(name("acme")));
     }
 

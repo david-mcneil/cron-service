@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::time::Instant;
 
-use crate::repository::DueSchedule;
+use crate::storage::DueSchedule;
 
 /// Bounds the memory used for entries to be left alone.
 const MAX_REMEMBERED: usize = 50_000;

@@ -10,9 +10,7 @@ use crate::delivery::{Deliver, DeliveryError, HeldSlots};
 use crate::domain::{ClaimId, Event, Progress, Schedule, State, Timestamp, retry_delay};
 use crate::metrics::{AttemptOutcome, Metrics};
 use crate::random::Random;
-use crate::repository::{
-    DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule, pick_shard,
-};
+use crate::storage::{DueSchedule, ScheduleStorage, StorageError, StoredSchedule, pick_shard};
 
 /// How often the outcome of a delivery is written before giving up. Losing it
 /// means that the event is delivered again.
@@ -26,7 +24,7 @@ const UNREADABLE_PAUSE: Duration = Duration::from_secs(10 * 60);
 /// one schedule. Who gets a turn, and how many run at once, is up to the
 /// dispatcher.
 pub struct Worker {
-    pub schedules: Arc<ScheduleRepository>,
+    pub schedules: Arc<ScheduleStorage>,
     pub target: Arc<dyn Deliver>,
     pub clock: Arc<dyn Clock>,
     pub random: Arc<Random>,
@@ -69,14 +67,14 @@ impl Worker {
             Ok(Outcome::Settled) => started.settled(),
             // After a conflict, another server or a caller has changed it. An
             // update by the caller can leave it due at the same time.
-            Ok(Outcome::Unchanged) | Err(RepositoryError::Conflict) => {}
-            Err(error @ RepositoryError::Unreadable { .. }) => {
+            Ok(Outcome::Unchanged) | Err(StorageError::Conflict) => {}
+            Err(error @ StorageError::Unreadable { .. }) => {
                 tracing::error!(%error, "skipped a due schedule");
                 started.leave_alone_for(UNREADABLE_PAUSE);
             }
             // The schedule is still in the due index, or will be once the claim
             // runs out, so a later poll finds it again.
-            Err(error @ (RepositoryError::Unavailable(_) | RepositoryError::Invalid(_))) => {
+            Err(error @ (StorageError::Unavailable(_) | StorageError::Invalid(_))) => {
                 tracing::warn!(%error, "could not handle a due schedule");
                 tokio::time::sleep(self.random.around(self.failure_pause)).await;
             }
@@ -101,7 +99,7 @@ impl Worker {
         &self,
         due: &DueSchedule,
         slots: &HeldSlots,
-    ) -> Result<Outcome, RepositoryError> {
+    ) -> Result<Outcome, StorageError> {
         let Some(found) = self.schedules.load_due(due).await? else {
             return Ok(Outcome::Settled);
         };
@@ -156,7 +154,7 @@ impl Worker {
         &self,
         due: &DueSchedule,
         found: &StoredSchedule,
-    ) -> Result<Option<StoredSchedule>, RepositoryError> {
+    ) -> Result<Option<StoredSchedule>, StorageError> {
         // The schedule was due when it was started. If the clock has been set
         // back a little since then, it still is.
         let now = self.clock.now().max(due.due_at);
@@ -167,14 +165,14 @@ impl Worker {
             return Ok(None);
         };
         let claimed = match self.schedules.update(found, next.clone()).await {
-            Err(RepositoryError::Unavailable(reason)) => {
+            Err(StorageError::Unavailable(reason)) => {
                 // The claim may have been stored. Its ID tells it from those of
                 // other servers. Walking away from it would
                 // use up an attempt without calling the target.
                 let current = self.schedules.load_due(due).await?;
                 current
                     .filter(|current| current.schedule.progress == next)
-                    .ok_or(RepositoryError::Unavailable(reason))?
+                    .ok_or(StorageError::Unavailable(reason))?
             }
             result => result?,
         };
@@ -225,7 +223,7 @@ impl Worker {
         claimed_until: Timestamp,
         result: Result<(), DeliveryError>,
         took: Duration,
-    ) -> Result<(), RepositoryError> {
+    ) -> Result<(), StorageError> {
         let now = self.clock.now();
         let attempts = claimed.schedule.progress.attempts;
         let error = result.as_ref().err().map(ToString::to_string);
@@ -292,7 +290,7 @@ impl Worker {
         claimed: StoredSchedule,
         next: Progress,
         ended: EndedAttempt,
-    ) -> Result<(), RepositoryError> {
+    ) -> Result<(), StorageError> {
         // A retry goes to a random shard, which another server probably polls.
         // Otherwise a server that cannot reach any target, for example because
         // of its network, would make all the attempts of its events and fail.
@@ -311,7 +309,7 @@ impl Worker {
             let Err(mut error) = updated else {
                 return Ok(());
             };
-            if error == RepositoryError::Conflict {
+            if error == StorageError::Conflict {
                 match self.schedules.load_due(due).await {
                     // The caller has changed what later attempts are to do. The
                     // outcome of this one still counts.

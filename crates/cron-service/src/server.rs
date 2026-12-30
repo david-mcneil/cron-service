@@ -23,11 +23,10 @@ use crate::domain::{KeyHash, Name};
 use crate::metered_store::MeteredStore;
 use crate::metrics::Metrics;
 use crate::random::Random;
-use crate::repository::{
-    ApiKeyRepository, LeaseRepository, RepositoryError, ScheduleRepository, check_access,
-    table_schema,
-};
 use crate::service::ScheduleService;
+use crate::storage::{
+    ApiKeyStorage, LeaseStorage, ScheduleStorage, StorageError, check_access, table_schema,
+};
 
 const MEMORY_TABLE: &str = "schedules";
 
@@ -38,9 +37,9 @@ pub enum StartError {
     #[error("the configuration is invalid")]
     Config(#[from] ConfigError),
     #[error("the store is not ready")]
-    Store(#[from] RepositoryError),
+    Store(#[from] StorageError),
     #[error("cannot add the API key for development")]
-    DevelopmentKey(#[source] RepositoryError),
+    DevelopmentKey(#[source] StorageError),
     #[error("this build has no DynamoDB support; build it with --features dynamodb")]
     NoDynamoDb,
     #[error("cannot listen on {address}")]
@@ -92,14 +91,14 @@ impl Server {
         check_access(store.as_ref()).await?;
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let random = Arc::new(Random::from_system());
-        let keys = ApiKeyRepository::new(store.clone());
+        let keys = ApiKeyStorage::new(store.clone());
         let keys = Arc::new(ApiKeys::load(keys, clock.clone(), random.clone()).await?);
         if let Some((hash, tenant)) = extras.api_key {
             let added = keys.add(hash, tenant).await;
             added.map_err(StartError::DevelopmentKey)?;
         }
         let stop = CancellationToken::new();
-        let schedules = Arc::new(ScheduleRepository::new(
+        let schedules = Arc::new(ScheduleStorage::new(
             store.clone(),
             config.delivery.retention,
         ));
@@ -115,7 +114,7 @@ impl Server {
             config.dispatcher,
             Dependencies {
                 schedules: schedules.clone(),
-                leases: LeaseRepository::new(store),
+                leases: LeaseStorage::new(store),
                 target: Arc::new(target),
                 delivery_timeout: config.delivery.timeout,
                 clock: clock.clone(),
@@ -226,7 +225,7 @@ async fn open_store(config: &StoreConfig) -> Result<Arc<dyn KvStore>, StartError
             .await;
             if *create_table {
                 let created = store.create_table_if_missing().await;
-                created.map_err(RepositoryError::from)?;
+                created.map_err(StorageError::from)?;
             } else if store.expires_items().await != Ok(true) {
                 tracing::warn!(
                     table,

@@ -69,13 +69,13 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
   Two paths run through the code.
   The API path handles callers’ requests.
   The delivery path runs in the background on every server.
-  They meet in the <code>repository</code> module, and the only state they share is in the table.
+  They meet in the <code>storage</code> module, and the only state they share is in the table.
 </p>
 <figure>
   <div class="scroll">
     <svg viewBox="0 0 1080 716" style="min-width:820px" role="img" aria-labelledby="mt md">
       <title id="mt">Map of the source code</title>
-      <desc id="md">The API path runs from the caller through api and service to repository. The delivery path runs from dispatcher to repository and, through delivery, to the target URL. Both paths meet only in repository, which calls the kv crate.</desc>
+      <desc id="md">The API path runs from the caller through api and service to storage. The delivery path runs from dispatcher to storage and, through delivery, to the target URL. Both paths meet only in storage, which calls the kv crate.</desc>
       <defs>
         <marker id="ma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
           <path d="M0 0L10 5L0 10z" style="fill:var(--api)"/>
@@ -152,9 +152,9 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         <text class="d" x="824" y="187">One attempt over HTTP.</text>
         <text class="d" x="824" y="205">Which addresses are allowed.</text>
       </a>
-      <a href="#repository">
+      <a href="#storage">
         <rect class="b s" x="230" y="420" width="510" height="96" rx="7"/>
-        <text class="t m" x="244" y="446">repository</text>
+        <text class="t m" x="244" y="446">storage</text>
         <text class="d" x="244" y="467">The item layout: keys, the indexes, expiry, shard leases.</text>
         <text class="d" x="244" y="485">The only module that calls the store.</text>
       </a>
@@ -295,7 +295,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
   <li>Check that the window is still open, or that the rule has a time to come, pick a moment in the window, and build a <code>Schedule</code>.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a></span></li>
   <li>
     Write the item on the condition that the name is free.
-    An item with a <code>dueAt</code> attribute appears in the due index, so this one write also queues the work.<span class="where"><a href="crates/cron-service/src/repository/schedules.rs"><code>repository/schedules.rs · create</code></a> and <a href="crates/cron-service/src/repository/encoding.rs"><code>repository/encoding.rs · encode</code></a></span>
+    An item with a <code>dueAt</code> attribute appears in the due index, so this one write also queues the work.<span class="where"><a href="crates/cron-service/src/storage/schedules.rs"><code>storage/schedules.rs · create</code></a> and <a href="crates/cron-service/src/storage/encoding.rs"><code>storage/encoding.rs · encode</code></a></span>
   </li>
   <li>If the name was taken, compare the client token and details, to tell a repeated request from a conflict.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · match_repeat</code></a></span></li>
 </ol>
@@ -414,18 +414,18 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
           <a href="crates/cron-service/src/delivery/policy.rs"><code>TargetPolicy</code></a>
         </td>
       </tr>
-      <tr id="repository">
-        <td><a href="crates/cron-service/src/repository/"><code>repository</code></a></td>
+      <tr id="storage">
+        <td><a href="crates/cron-service/src/storage/"><code>storage</code></a></td>
         <td>How schedules and shard leases become key-value items: keys, attributes, the indexes and expiry.</td>
         <td>
           Nothing else knows the layout.
           Other modules see <code>Schedule</code> and <code>Lease</code>, and use only the error and version types from <code>kv</code>.
         </td>
         <td>
-          <a href="crates/cron-service/src/repository/mod.rs"><code>table_schema</code></a><br>
-          <a href="crates/cron-service/src/repository/schedules.rs"><code>ScheduleRepository</code></a><br>
-          <a href="crates/cron-service/src/repository/encoding.rs"><code>encode</code></a><br>
-          <a href="crates/cron-service/src/repository/leases.rs"><code>LeaseRepository</code></a>
+          <a href="crates/cron-service/src/storage/mod.rs"><code>table_schema</code></a><br>
+          <a href="crates/cron-service/src/storage/schedules.rs"><code>ScheduleStorage</code></a><br>
+          <a href="crates/cron-service/src/storage/encoding.rs"><code>encode</code></a><br>
+          <a href="crates/cron-service/src/storage/leases.rs"><code>LeaseStorage</code></a>
         </td>
       </tr>
       <tr id="kv">
@@ -531,7 +531,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
       <tr>
         <td>Add another list of schedules</td>
         <td>
-          Add a variant to <code>Listed</code> in <a href="crates/cron-service/src/domain/page.rs"><code>domain/page.rs</code></a>, handle it in <code>list</code> in <a href="crates/cron-service/src/repository/schedules.rs"><code>repository/schedules.rs</code></a>, and add an index in <a href="crates/cron-service/src/repository/mod.rs"><code>table_schema</code></a>.
+          Add a variant to <code>Listed</code> in <a href="crates/cron-service/src/domain/page.rs"><code>domain/page.rs</code></a>, handle it in <code>list</code> in <a href="crates/cron-service/src/storage/schedules.rs"><code>storage/schedules.rs</code></a>, and add an index in <a href="crates/cron-service/src/storage/mod.rs"><code>table_schema</code></a>.
           On DynamoDB, also add the index to existing tables yourself:
           <code>create_table_if_missing</code> does not alter them.
         </td>
@@ -650,7 +650,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         <td>The JSON format for serde.</td>
         <td>
           <a href="crates/cron-service/src/api/json.rs"><code>api/json.rs</code></a><br>
-          <a href="crates/cron-service/src/repository/encoding.rs"><code>repository/encoding.rs</code></a>
+          <a href="crates/cron-service/src/storage/encoding.rs"><code>storage/encoding.rs</code></a>
         </td>
       </tr>
       <tr>
@@ -828,8 +828,8 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
   <li><a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>: the states, the events, and <code>apply</code>, which connects them.</li>
   <li><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs</code></a>: one delivery from claim to outcome.</li>
   <li>
-    <a href="crates/cron-service/src/repository/schedules.rs"><code>repository/schedules.rs</code></a>: how a schedule is stored and found again.
-    Its stored form is in <a href="crates/cron-service/src/repository/encoding.rs"><code>repository/encoding.rs</code></a>.
+    <a href="crates/cron-service/src/storage/schedules.rs"><code>storage/schedules.rs</code></a>: how a schedule is stored and found again.
+    Its stored form is in <a href="crates/cron-service/src/storage/encoding.rs"><code>storage/encoding.rs</code></a>.
   </li>
   <li><a href="crates/kv/src/store.rs"><code>crates/kv/src/store.rs</code></a>: the few operations that everything rests on.</li>
   <li><a href="crates/cron-service/src/server.rs"><code>server.rs</code></a>: how the parts are connected.</li>

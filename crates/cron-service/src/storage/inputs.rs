@@ -4,7 +4,7 @@ use std::time::Duration;
 use kv::{Changes, Condition, Key, KvError, KvStore, Version};
 
 use super::encoding::schedule_key;
-use super::{RepositoryError, attribute, to_attributes};
+use super::{StorageError, attribute, to_attributes};
 use crate::domain::{Schedule, Timestamp};
 
 /// Inputs longer than this many bytes get an item of their own. Stores charge
@@ -45,7 +45,7 @@ impl Inputs {
         &self,
         schedule: &Schedule,
         sort_key: String,
-    ) -> Result<Option<StoredInput>, RepositoryError> {
+    ) -> Result<Option<StoredInput>, StorageError> {
         let input = &schedule.request.target.input;
         if input.len() <= LARGE_INPUT {
             return Ok(None);
@@ -70,7 +70,7 @@ impl Inputs {
 
     /// Makes sure that an input outlasts a schedule that is due at `due_at`.
     ///
-    /// Never fails with [`RepositoryError::Conflict`], which would tell the caller that
+    /// Never fails with [`StorageError::Conflict`], which would tell the caller that
     /// the schedule has changed. If the input has, it was given more time: by an
     /// earlier try of the same change, or by another server. Whether the
     /// schedule has changed is found out when it is written.
@@ -78,7 +78,7 @@ impl Inputs {
         &self,
         input: &StoredInput,
         due_at: Timestamp,
-    ) -> Result<StoredInput, RepositoryError> {
+    ) -> Result<StoredInput, StorageError> {
         let needed_until = due_at.plus(self.retention);
         let is_enough = |input: &StoredInput| {
             input.expires_at >= needed_until.plus(INPUT_MARGIN / 2).as_seconds()
@@ -100,7 +100,7 @@ impl Inputs {
                     Ok(current)
                 } else {
                     let reason = "its input was changed at the same time".to_owned();
-                    Err(RepositoryError::Unavailable(reason))
+                    Err(StorageError::Unavailable(reason))
                 }
             }
             Err(error) => Err(error.into()),
@@ -108,8 +108,8 @@ impl Inputs {
     }
 
     /// The text of an input, and what is needed to change its item.
-    pub async fn load(&self, key: Key) -> Result<(String, StoredInput), RepositoryError> {
-        let missing = || RepositoryError::Unreadable {
+    pub async fn load(&self, key: Key) -> Result<(String, StoredInput), StorageError> {
+        let missing = || StorageError::Unreadable {
             key: key.clone(),
             reason: "the input is missing".to_owned(),
         };

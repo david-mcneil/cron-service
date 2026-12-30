@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::repository::{DueSchedule, DueTarget};
+use crate::storage::{DueSchedule, DueTarget};
 
 /// The waiting schedules of one tenant. Each target has a queue of its own, so
 /// that one with a long queue does not hide the others.

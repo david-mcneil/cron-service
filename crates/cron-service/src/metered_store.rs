@@ -86,7 +86,7 @@ mod tests {
     use kv::MemoryStore;
 
     use super::*;
-    use crate::repository::table_schema;
+    use crate::storage::table_schema;
 
     #[tokio::test]
     async fn behaves_like_the_store_and_counts_its_calls() {
