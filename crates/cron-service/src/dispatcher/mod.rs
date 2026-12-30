@@ -35,6 +35,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join;
+use serde::Deserialize;
 use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -45,16 +46,22 @@ use crate::delivery::Deliver;
 use crate::metrics::Metrics;
 use crate::random::Random;
 use crate::repository::{LeaseRepository, ScheduleRepository};
+use crate::settings::{milliseconds, require, require_at_most, require_positive};
 
 use backlog::Backlog;
 use polls::Polls;
 use shards::{HeldShards, ShardLeases};
 use worker::Worker;
 
+/// Each delivery may need a thread, see [`Settings::blocking_threads`].
+const MOST_IN_FLIGHT: usize = 10_000;
+
 /// Every limit is fixed by configuration. None of them adapts to what the
 /// dispatcher observes, so its worst-case load on the store is known.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    #[serde(rename = "poll_interval_ms", deserialize_with = "milliseconds")]
     pub poll_interval: Duration,
     /// The most schedules one poll of one shard returns.
     pub poll_limit: usize,
@@ -69,13 +76,83 @@ pub struct Settings {
     /// The most deliveries this server makes at once to one host for all tenants
     /// together, so that a popular host that is down leaves room for others.
     pub max_in_flight_per_host: usize,
-    pub delivery_timeout: Duration,
     /// How long a claim lasts. It has to cover the delivery and the store calls
     /// before and after it.
+    #[serde(rename = "claim_ms", deserialize_with = "milliseconds")]
     pub claim_length: Duration,
+    #[serde(rename = "lease_ms", deserialize_with = "milliseconds")]
     pub lease_length: Duration,
     /// How long deliveries may take to finish when the service is stopping.
+    #[serde(rename = "drain_timeout_ms", deserialize_with = "milliseconds")]
     pub drain_timeout: Duration,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            poll_interval: Duration::from_secs(1),
+            poll_limit: 500,
+            max_in_flight: 4000,
+            max_in_flight_per_tenant: 50,
+            max_in_flight_per_target: 10,
+            max_in_flight_per_host: 1000,
+            claim_length: Duration::from_secs(30),
+            lease_length: Duration::from_secs(15),
+            drain_timeout: Duration::from_secs(15),
+        }
+    }
+}
+
+impl Settings {
+    /// Checks the rules between these settings. Those that involve other parts
+    /// of the configuration are checked there.
+    pub fn check(&self) -> Result<(), String> {
+        let (all, tenant) = (self.max_in_flight, self.max_in_flight_per_tenant);
+        let (target, host) = (self.max_in_flight_per_target, self.max_in_flight_per_host);
+        require_positive(&[
+            ("dispatcher.poll_interval_ms", !self.poll_interval.is_zero()),
+            ("dispatcher.lease_ms", !self.lease_length.is_zero()),
+            ("dispatcher.max_in_flight", all > 0),
+            ("dispatcher.max_in_flight_per_tenant", tenant > 0),
+            ("dispatcher.max_in_flight_per_target", target > 0),
+            ("dispatcher.max_in_flight_per_host", host > 0),
+        ])?;
+        require_at_most("dispatcher.max_in_flight", all, MOST_IN_FLIGHT)?;
+        require((1..=1000).contains(&self.poll_limit), || {
+            "dispatcher.poll_limit must be between 1 and 1000".to_owned()
+        })?;
+        // Otherwise one tenant with a slow target could take every slot, and
+        // hold up all the others.
+        require(tenant < all, || {
+            "dispatcher.max_in_flight_per_tenant must be less than \
+             dispatcher.max_in_flight, so that one tenant cannot use all of it"
+                .to_owned()
+        })?;
+        // Equal limits are fine for tenants that have one target each.
+        require(target <= tenant, || {
+            "dispatcher.max_in_flight_per_target must not be greater than \
+             dispatcher.max_in_flight_per_tenant"
+                .to_owned()
+        })?;
+        require(target <= host, || {
+            "dispatcher.max_in_flight_per_target must not be greater than \
+             dispatcher.max_in_flight_per_host"
+                .to_owned()
+        })?;
+        // Many tenants can use the same host.
+        require(host < all, || {
+            "dispatcher.max_in_flight_per_host must be less than \
+             dispatcher.max_in_flight, so that a host that is down cannot use all of it"
+                .to_owned()
+        })
+    }
+
+    /// How many threads the deliveries need for blocking calls, which are
+    /// lookups of host names. Each delivery makes one at most, so with this many
+    /// no delivery ever waits for a lookup of another.
+    pub fn blocking_threads(&self) -> usize {
+        self.max_in_flight
+    }
 }
 
 /// What the dispatcher works with.
@@ -83,6 +160,8 @@ pub struct Dependencies {
     pub schedules: Arc<ScheduleRepository>,
     pub leases: LeaseRepository,
     pub target: Arc<dyn Deliver>,
+    /// How long `target` may take for one delivery.
+    pub delivery_timeout: Duration,
     pub clock: Arc<dyn Clock>,
     pub random: Arc<Random>,
     pub metrics: Metrics,
@@ -105,6 +184,7 @@ impl Dispatcher {
             schedules,
             leases,
             target,
+            delivery_timeout,
             clock,
             random,
             metrics,
@@ -115,7 +195,7 @@ impl Dispatcher {
             clock: clock.clone(),
             random: random.clone(),
             metrics: metrics.clone(),
-            delivery_timeout: settings.delivery_timeout,
+            delivery_timeout,
             claim_length: settings.claim_length,
             failure_pause: settings.poll_interval,
             slots_freed: Arc::new(Notify::new()),

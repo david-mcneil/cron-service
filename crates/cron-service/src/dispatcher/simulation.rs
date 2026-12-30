@@ -38,6 +38,9 @@ const SCHEDULES: usize = 40;
 const SERVERS: usize = 3;
 const SHARDS: u64 = SHARD_COUNT as u64;
 
+/// How long the target may take for one delivery.
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Hosts whose names start with this never answer.
 const HANGING: &str = "hanging";
 
@@ -49,7 +52,6 @@ fn settings() -> Settings {
         max_in_flight_per_tenant: 5,
         max_in_flight_per_target: 3,
         max_in_flight_per_host: 7,
-        delivery_timeout: Duration::from_secs(10),
         claim_length: Duration::from_secs(30),
         lease_length: Duration::from_secs(15),
         drain_timeout: Duration::from_secs(5),
@@ -359,6 +361,7 @@ impl World {
                 schedules: self.repository(),
                 leases: LeaseRepository::new(self.store.clone()),
                 target,
+                delivery_timeout: DELIVERY_TIMEOUT,
                 clock: self.server_clock.clone(),
                 random: self.random.clone(),
                 metrics: self.metrics.clone(),
@@ -528,7 +531,7 @@ fn check(outcome: &Outcome) {
             assert!(attempt.started >= schedule.time(), "early: {context}");
             assert!(attempt.started <= latest, "too late: {context}");
             assert!(
-                attempt.started.plus(settings().delivery_timeout) <= attempt.claimed_until,
+                attempt.started.plus(DELIVERY_TIMEOUT) <= attempt.claimed_until,
                 "could outlast its claim: {context}"
             );
         }
@@ -1534,7 +1537,7 @@ fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Time
         let context = format!("seed {seed}: {attempt:#?}");
         assert!(attempt.started >= attempt.fire_at, "early: {context}");
         // The claim was made in time. The answer to it can take a while.
-        let slack = settings().claim_length - settings().delivery_timeout;
+        let slack = settings().claim_length - DELIVERY_TIMEOUT;
         let latest = attempt.deadline.plus(slack);
         assert!(attempt.started <= latest, "too late: {context}");
         let count = per_run.entry(attempt.run_id.as_str()).or_default();
@@ -1544,7 +1547,7 @@ fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Time
     }
     for pair in attempts.windows(2) {
         // One without an end ran into its time limit, or its server stopped.
-        let time_limit = pair[0].started.plus(settings().delivery_timeout);
+        let time_limit = pair[0].started.plus(DELIVERY_TIMEOUT);
         let ended = pair[0].ended.unwrap_or(time_limit);
         let context = format!("seed {seed}: {pair:#?}");
         assert!(ended <= pair[1].started, "overlapping: {context}");

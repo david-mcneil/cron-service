@@ -99,12 +99,15 @@ impl Server {
             added.map_err(StartError::DevelopmentKey)?;
         }
         let stop = CancellationToken::new();
-        let schedules = Arc::new(ScheduleRepository::new(store.clone(), config.retention));
+        let schedules = Arc::new(ScheduleRepository::new(
+            store.clone(),
+            config.delivery.retention,
+        ));
 
         let drain_timeout = config.dispatcher.drain_timeout;
         let target = HttpTarget::new(
-            config.api.target_policy,
-            config.dispatcher.delivery_timeout,
+            config.delivery.target_policy(),
+            config.delivery.timeout,
             config.dispatcher.max_in_flight_per_target,
             random.clone(),
         )?;
@@ -114,16 +117,21 @@ impl Server {
                 schedules: schedules.clone(),
                 leases: LeaseRepository::new(store),
                 target: Arc::new(target),
+                delivery_timeout: config.delivery.timeout,
                 clock: clock.clone(),
                 random: random.clone(),
                 metrics: metrics.clone(),
             },
         );
         let router = api::router(
-            ScheduleService::new(schedules, clock, random),
-            keys.clone(),
-            metrics,
-            config.api,
+            &config.api,
+            api::Dependencies {
+                service: ScheduleService::new(schedules, clock, random),
+                keys: keys.clone(),
+                admin_keys: config.admin_keys,
+                target_policy: config.delivery.target_policy(),
+                metrics,
+            },
         )
         .merge(extras.routes);
 
@@ -141,7 +149,7 @@ impl Server {
             listener,
             router,
             connections::Limits {
-                max_connections: config.max_connections,
+                max_connections: config.api.max_connections,
                 header_timeout: connections::HEADER_TIMEOUT,
                 write_timeout: connections::WRITE_TIMEOUT,
             },

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use prometheus::core::Collector;
 use prometheus::{
     Encoder, Gauge, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge,
     Opts, Registry, TextEncoder,
@@ -10,6 +11,10 @@ use crate::logs;
 /// Upper bounds in seconds for how long calls take. The last one is the default
 /// time limit of a delivery.
 const CALL_BUCKETS: [f64; 10] = [0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0];
+
+const START_DELAY_BUCKETS: [f64; 12] = [
+    0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 1800.0,
+];
 
 /// The numbers that show whether the service is doing its job. They carry no
 /// tenant names, so the number of series stays fixed.
@@ -88,92 +93,103 @@ pub enum PollResult {
 impl Metrics {
     pub fn new() -> Result<Self, prometheus::Error> {
         let registry = Registry::new();
-        let start_delay = Histogram::with_opts(
-            HistogramOpts::new(
-                "cron_start_delay_seconds",
-                "Time from an event's fire time to its first attempt or its expiry",
-            )
-            .buckets(vec![
-                0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 1800.0,
-            ]),
-        )?;
-        let oldest_due = Gauge::new(
-            "cron_oldest_due_seconds",
-            "How long the longest waiting schedule has been due, at the last poll",
-        )?;
-        let attempts = IntCounterVec::new(
-            Opts::new("cron_attempts_total", "Delivery attempts by outcome"),
-            &["outcome"],
-        )?;
-        let runs_left_out = IntCounter::new(
-            "cron_runs_left_out_total",
-            "Runs of recurring schedules left out because the service was behind",
-        )?;
-        let slots_in_use = IntGauge::new("cron_in_flight", "Delivery slots in use now")?;
-        let shards_held = IntGauge::new("cron_shards_held", "Shards this server polls")?;
-        let polls = IntCounterVec::new(
-            Opts::new("cron_shard_polls_total", "Polls of a shard by result"),
-            &["result"],
-        )?;
-        let requests = IntCounterVec::new(
-            Opts::new("cron_api_requests_total", "API requests by status code"),
-            &["status"],
-        )?;
-        let deliveries = Histogram::with_opts(
-            HistogramOpts::new(
-                "cron_delivery_seconds",
-                "Time that targets took to answer an attempt",
-            )
-            .buckets(CALL_BUCKETS.to_vec()),
-        )?;
-        let waiting = IntGauge::new(
-            "cron_waiting",
-            "Schedules in memory that are due and wait for a slot, or are due soon",
-        )?;
-        let request_times = Histogram::with_opts(
-            HistogramOpts::new("cron_api_request_seconds", "Time taken by API requests")
-                .buckets(CALL_BUCKETS.to_vec()),
-        )?;
-        let store_calls = HistogramVec::new(
-            HistogramOpts::new(
-                "cron_store_call_seconds",
-                "Time taken by calls to the store, by operation and result",
-            )
-            .buckets(CALL_BUCKETS.to_vec()),
-            &["operation", "result"],
-        )?;
-        let log_lines_dropped = IntCounter::new(
-            "cron_log_lines_dropped_total",
-            "Log lines dropped because standard error was not read fast enough",
-        )?;
-        registry.register(Box::new(log_lines_dropped.clone()))?;
-        registry.register(Box::new(deliveries.clone()))?;
-        registry.register(Box::new(waiting.clone()))?;
-        registry.register(Box::new(request_times.clone()))?;
-        registry.register(Box::new(store_calls.clone()))?;
-        registry.register(Box::new(start_delay.clone()))?;
-        registry.register(Box::new(oldest_due.clone()))?;
-        registry.register(Box::new(attempts.clone()))?;
-        registry.register(Box::new(runs_left_out.clone()))?;
-        registry.register(Box::new(slots_in_use.clone()))?;
-        registry.register(Box::new(shards_held.clone()))?;
-        registry.register(Box::new(polls.clone()))?;
-        registry.register(Box::new(requests.clone()))?;
         Ok(Self {
+            start_delay: register(
+                &registry,
+                Histogram::with_opts(
+                    HistogramOpts::new(
+                        "cron_start_delay_seconds",
+                        "Time from an event's fire time to its first attempt or its expiry",
+                    )
+                    .buckets(START_DELAY_BUCKETS.to_vec()),
+                ),
+            )?,
+            oldest_due: register(
+                &registry,
+                Gauge::new(
+                    "cron_oldest_due_seconds",
+                    "How long the longest waiting schedule has been due, at the last poll",
+                ),
+            )?,
+            attempts: register(
+                &registry,
+                IntCounterVec::new(
+                    Opts::new("cron_attempts_total", "Delivery attempts by outcome"),
+                    &["outcome"],
+                ),
+            )?,
+            runs_left_out: register(
+                &registry,
+                IntCounter::new(
+                    "cron_runs_left_out_total",
+                    "Runs of recurring schedules left out because the service was behind",
+                ),
+            )?,
+            deliveries: register(
+                &registry,
+                Histogram::with_opts(
+                    HistogramOpts::new(
+                        "cron_delivery_seconds",
+                        "Time that targets took to answer an attempt",
+                    )
+                    .buckets(CALL_BUCKETS.to_vec()),
+                ),
+            )?,
+            waiting: register(
+                &registry,
+                IntGauge::new(
+                    "cron_waiting",
+                    "Schedules in memory that are due and wait for a slot, or are due soon",
+                ),
+            )?,
+            slots_in_use: register(
+                &registry,
+                IntGauge::new("cron_in_flight", "Delivery slots in use now"),
+            )?,
+            shards_held: register(
+                &registry,
+                IntGauge::new("cron_shards_held", "Shards this server polls"),
+            )?,
+            polls: register(
+                &registry,
+                IntCounterVec::new(
+                    Opts::new("cron_shard_polls_total", "Polls of a shard by result"),
+                    &["result"],
+                ),
+            )?,
+            requests: register(
+                &registry,
+                IntCounterVec::new(
+                    Opts::new("cron_api_requests_total", "API requests by status code"),
+                    &["status"],
+                ),
+            )?,
+            request_times: register(
+                &registry,
+                Histogram::with_opts(
+                    HistogramOpts::new("cron_api_request_seconds", "Time taken by API requests")
+                        .buckets(CALL_BUCKETS.to_vec()),
+                ),
+            )?,
+            store_calls: register(
+                &registry,
+                HistogramVec::new(
+                    HistogramOpts::new(
+                        "cron_store_call_seconds",
+                        "Time taken by calls to the store, by operation and result",
+                    )
+                    .buckets(CALL_BUCKETS.to_vec()),
+                    &["operation", "result"],
+                ),
+            )?,
+            log_lines_dropped: register(
+                &registry,
+                IntCounter::new(
+                    "cron_log_lines_dropped_total",
+                    "Log lines dropped because standard error was not read fast enough",
+                ),
+            )?,
             registry,
-            start_delay,
-            oldest_due,
-            attempts,
-            runs_left_out,
-            slots_in_use,
-            shards_held,
-            polls,
-            requests,
-            deliveries,
-            waiting,
-            request_times,
-            store_calls,
-            log_lines_dropped,
         })
     }
 
@@ -225,6 +241,17 @@ impl Metrics {
         TextEncoder::new().encode(&self.registry.gather(), &mut buffer)?;
         Ok(String::from_utf8_lossy(&buffer).into_owned())
     }
+}
+
+/// Makes a new metric part of what `registry` shows. Every metric is created
+/// through this, so none can be missing there.
+fn register<M: Collector + Clone + 'static>(
+    registry: &Registry,
+    metric: Result<M, prometheus::Error>,
+) -> Result<M, prometheus::Error> {
+    let metric = metric?;
+    registry.register(Box::new(metric.clone()))?;
+    Ok(metric)
 }
 
 #[cfg(test)]

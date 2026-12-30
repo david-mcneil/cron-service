@@ -30,6 +30,7 @@ mod random;
 mod repository;
 mod server;
 mod service;
+mod settings;
 mod slots;
 #[cfg(test)]
 mod test_support;

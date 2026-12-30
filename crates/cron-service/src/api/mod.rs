@@ -23,6 +23,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use serde::Deserialize;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
@@ -31,6 +32,7 @@ use crate::delivery::TargetPolicy;
 use crate::domain::{KeyHash, Name};
 use crate::metrics::Metrics;
 use crate::service::ScheduleService;
+use crate::settings::{milliseconds, require, require_at_most, require_positive};
 use crate::slots::{Slot, Slots};
 
 use error::ApiError;
@@ -54,42 +56,105 @@ const MAX_BODY_BYTES: usize = 6 * MAX_INPUT_BYTES + 16 * 1024;
 /// and whoever sends it needs no key for that.
 const MAX_LOGGED_PATH: usize = 300;
 
-#[derive(Debug, Clone)]
+/// More than a process can have files open.
+const MOST_REQUESTS: usize = 1_000_000;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    #[serde(rename = "request_timeout_ms", deserialize_with = "milliseconds")]
     pub request_timeout: Duration,
+    /// Requests beyond this many at once are turned away.
     pub max_concurrent_requests: usize,
+    /// Of these, how many one tenant can have. Otherwise a few tenants that send
+    /// their requests slowly could keep everybody else out.
     pub max_concurrent_requests_per_tenant: usize,
+    /// Connections beyond this many wait to be accepted.
+    pub max_connections: usize,
+    /// The steady rate each tenant may use on this server.
     pub requests_per_second: f64,
+    /// How many requests a tenant that has been idle can make at once.
     pub burst: u32,
-    pub target_policy: TargetPolicy,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            request_timeout: Duration::from_secs(5),
+            max_concurrent_requests: 500,
+            max_concurrent_requests_per_tenant: 100,
+            max_connections: 2_000,
+            requests_per_second: 50.0,
+            burst: 100,
+        }
+    }
+}
+
+impl Settings {
+    pub fn check(&self) -> Result<(), String> {
+        let (all, tenant) = (
+            self.max_concurrent_requests,
+            self.max_concurrent_requests_per_tenant,
+        );
+        let rate = self.requests_per_second;
+        require_positive(&[
+            ("api.request_timeout_ms", !self.request_timeout.is_zero()),
+            ("api.max_concurrent_requests", all > 0),
+            ("api.max_concurrent_requests_per_tenant", tenant > 0),
+            ("api.max_connections", self.max_connections > 0),
+            ("api.requests_per_second", rate > 0.0 && rate.is_finite()),
+            ("api.burst", self.burst > 0),
+        ])?;
+        require_at_most("api.max_concurrent_requests", all, MOST_REQUESTS)?;
+        require_at_most("api.max_connections", self.max_connections, MOST_REQUESTS)?;
+        require(tenant < all, || {
+            "api.max_concurrent_requests_per_tenant must be less than \
+             api.max_concurrent_requests, so that one tenant cannot use all of it"
+                .to_owned()
+        })
+    }
+}
+
+/// What the API works with.
+pub struct Dependencies {
+    pub service: ScheduleService,
+    pub keys: Arc<ApiKeys>,
     /// The keys for the routes under `/admin`.
     pub admin_keys: HashSet<KeyHash>,
+    pub target_policy: TargetPolicy,
+    pub metrics: Metrics,
 }
 
 struct Api {
     service: ScheduleService,
     keys: Arc<ApiKeys>,
+    admin_keys: HashSet<KeyHash>,
+    target_policy: TargetPolicy,
+    request_timeout: Duration,
     rate_limits: RateLimits,
     slots: Semaphore,
     tenant_slots: Slots<Name>,
     metrics: Metrics,
-    settings: Settings,
 }
 
-pub fn router(
-    service: ScheduleService,
-    keys: Arc<ApiKeys>,
-    metrics: Metrics,
-    settings: Settings,
-) -> Router {
+pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
+    let Dependencies {
+        service,
+        keys,
+        admin_keys,
+        target_policy,
+        metrics,
+    } = dependencies;
     let api = Arc::new(Api {
         rate_limits: RateLimits::new(settings.requests_per_second, settings.burst),
         keys,
+        admin_keys,
+        target_policy,
+        request_timeout: settings.request_timeout,
         service,
         slots: Semaphore::new(settings.max_concurrent_requests),
         tenant_slots: Slots::new(settings.max_concurrent_requests_per_tenant),
         metrics,
-        settings,
     });
     let admit = |access| middleware::from_fn_with_state((api.clone(), access), admit);
     let admin = Router::new()
@@ -167,7 +232,7 @@ async fn admit(
     let mut tenant = None;
     let response = match api.check(access, request, &mut tenant) {
         Ok((request, _slots)) => {
-            match tokio::time::timeout(api.settings.request_timeout, next.run(request)).await {
+            match tokio::time::timeout(api.request_timeout, next.run(request)).await {
                 Ok(response) => response,
                 Err(_) => ApiError::Unavailable.into_response(),
             }
@@ -202,7 +267,7 @@ impl Api {
         let key = auth::key_of(request.headers()).ok_or(ApiError::Unauthorized)?;
         match access {
             Access::Admin => {
-                if !self.settings.admin_keys.contains(&key) {
+                if !self.admin_keys.contains(&key) {
                     return Err(ApiError::Unauthorized);
                 }
             }
@@ -238,7 +303,7 @@ async fn create_schedule(
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
     let (request, client_token) =
-        ScheduleRequestBody::parse(&read_body(body)?)?.into_request(api.settings.target_policy)?;
+        ScheduleRequestBody::parse(&read_body(body)?)?.into_request(api.target_policy)?;
     let schedule = api
         .service
         .create(tenant, name, request, client_token)
@@ -254,7 +319,7 @@ async fn update_schedule(
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
     let body = ScheduleRequestBody::parse(&read_body(body)?)?;
-    let request = body.into_update(api.settings.target_policy)?;
+    let request = body.into_update(api.target_policy)?;
     let schedule = api.service.update(&tenant, &name, request).await?;
     Ok(Json(schedule.into()))
 }
