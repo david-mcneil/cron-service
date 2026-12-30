@@ -45,8 +45,10 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 | `GET /schedules` | [Lists all schedules](#listing-schedules), oldest first |
 | `GET /schedules?State=FAILED` | Lists the schedules that have failed, latest first |
 | `DELETE /schedules/{Name}` | Cancels it; status 409 while a one-time event is being delivered |
+| `GET /signing-secrets?Url={Url}` | Returns the secrets with which a target can [check signatures](#checking-that-an-event-is-genuine) |
 | `PUT`, `GET`, `DELETE /admin/keys/{Hash}` | Manages the [keys of tenants](#keys); needs an admin key |
 | `GET`, `DELETE /admin/tenants/{Tenant}/schedules` | Lists or [stops the schedules of a tenant](#stopping-a-tenant); needs an admin key |
+| `GET /admin/hosts`, `PUT`, `DELETE /admin/hosts/{Host}` | [Allows and blocks hosts](#allowing-and-blocking-hosts); needs an admin key |
 | `GET /health`, `GET /metrics` | For operators, without a key; do not expose them publicly |
 
 ```json
@@ -128,10 +130,28 @@ A POST with `Input` as its body and these headers:
 | `X-Schedule-Name` | The name of the schedule |
 | `X-Schedule-Time` | The time in the expression, or the time that the rule gives for this run, without the delay within the window |
 | `X-Schedule-Attempt` | 1 for the first attempt |
+| `webhook-id` | The same as `Idempotency-Key` |
+| `webhook-timestamp` | When this attempt was sent, in seconds since 1970 |
+| `webhook-signature` | One or more signatures, separated by spaces |
 
 A 2xx answer accepts the event. Status 408, 409, 425, 429 and 5xx, and connection errors, lead to a retry. Any other answer is final. **An event can arrive more than once**, so a target should ignore an `Idempotency-Key` that it has already handled.
 
 **A target has 10 seconds to answer.** The time covers the whole attempt, including the connection, which has to be made within 3 seconds. After that the service closes the connection, and the attempt counts as failed and is made again like any other. The target may still be working on the event at that moment, so one that needs longer should store the event, answer with status 202 at once, and do the work afterwards. The operator can change the limit for all targets with `delivery.timeout_ms`.
+
+### Checking that an event is genuine
+
+Anybody who knows the URL of a target can send requests to it. The signature shows that a request comes from this service and was made for this tenant. It follows [Standard Webhooks](https://www.standardwebhooks.com), which has libraries for many languages. They need a secret:
+
+```sh
+curl "$server/signing-secrets?Url=https://example.com/hook" -H "Authorization: Bearer $key"
+# {"Secrets":["whsec_..."]}
+```
+
+- A secret is for one tenant and one origin, which is the scheme, host and port of a URL. Whoever runs one target of a tenant cannot forge events for its others.
+- A signature is `v1,` and then the HMAC-SHA256, in Base64, of `{webhook-id}.{webhook-timestamp}.{body}`. The key is what follows `whsec_`, decoded from Base64. Use the body exactly as it arrived.
+- A target should also refuse a `webhook-timestamp` that is more than a few minutes old, so that nobody can record a request and send it again later.
+- While the operator replaces the key of the service, there are two secrets, and every request has a signature for each. One match is enough.
+- The secrets are calculated from `signing_keys` in the configuration and are not stored. A single tenant cannot get a new secret. If one leaks, the target can move to another host or port, or the operator replaces the key for everybody.
 
 ### Keys
 
@@ -206,6 +226,7 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 | `.../api` | HTTP, JSON, access and limits |
 | `.../dispatcher` | Finds due schedules, claims them and retries |
 | `.../delivery` | Makes one delivery attempt; decides which addresses are allowed |
+| `.../signing.rs` | Signs what is sent to targets |
 
 [`architecture.html`](architecture.html) describes the running system: data, sharding, failure modes, and how the design follows the Reliable Services principles. [`code-guide.html`](code-guide.html) walks through the source code, with a diagram. Open them in a browser.
 
@@ -283,7 +304,7 @@ A server never waits for whoever reads its logs. If they are not read fast enoug
 
 An error that ends the program is logged too, and so is a panic. Of a path, only the first 300 characters are logged.
 
-Warnings are problems that the service handles itself, such as a store call that failed. Errors need somebody to look at them. API keys and the inputs of events are not logged. The hash of a key is, when an operator manages it.
+Warnings are problems that the service handles itself, such as a store call that failed. Errors need somebody to look at them. API keys, signing keys and the inputs of events are not logged. The hash of a key is, when an operator manages it.
 
 ### Upgrades that change the stored form
 
@@ -296,7 +317,7 @@ Earlier commits in this repository stored schedules or API keys in another form,
 
 ## Not included yet
 
-Listing the keys of a tenant, a limit on the runs of a tenant per day, a notification when an event fails, targets other than HTTP, signed deliveries, and a limit on how many schedules a tenant can have pending.
+Listing the keys of a tenant, a limit on the runs of a tenant per day, a notification when an event fails, targets other than HTTP, a new signing secret for a single tenant, and a limit on how many schedules a tenant can have pending.
 
 ## License
 

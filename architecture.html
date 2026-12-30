@@ -1164,6 +1164,21 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   The address checks apply to allowed hosts as well.
 </p>
 
+<h3>How a target knows that an event is genuine</h3>
+<p>
+  Anybody who knows a URL can send a request to it.
+  Every request of the service therefore has a signature.
+  It is made from the ID of the event, the time of the attempt and the text, with a secret that only the service and the owner of the target know.
+  The format is that of <a href="https://www.standardwebhooks.com">Standard Webhooks</a>.
+</p>
+<p>
+  Each tenant has its own secret for every origin, which is the scheme, host and port of a URL.
+  Whoever runs one target of a tenant can therefore not forge events for its others.
+  The service calculates the secrets from one key in its configuration, so there is nothing to store and nothing to look up during a delivery.
+  To replace the key, an operator adds a second one, and requests have two signatures until the first one is removed.
+  The price is that a single tenant cannot get a new secret.
+</p>
+
 <h3>What these checks cannot do</h3>
 <ul>
   <li>
@@ -1175,11 +1190,6 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     <strong>Somebody else’s website.</strong>
     Nobody has to prove that a target belongs to them, so a caller can send events to a stranger.
     The slots of a tenant limit how many at once.
-  </li>
-  <li>
-    <strong>Proof for the target.</strong>
-    Requests are not signed, so a target cannot tell them from forged ones.
-    A caller can put a secret in the URL or the text.
   </li>
 </ul>
 <p>
@@ -1566,7 +1576,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         </td>
       </tr>
       <tr>
-        <td>Admin keys (hashed) and limits</td>
+        <td>Admin keys (hashed), the key for signatures and limits</td>
         <td>Configuration file on every server</td>
         <td>
           Read at startup.

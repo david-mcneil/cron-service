@@ -34,12 +34,13 @@ use crate::host_rules::HostRules;
 use crate::metrics::Metrics;
 use crate::service::ScheduleService;
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
+use crate::signing::Signer;
 use crate::slots::{Slot, Slots};
 
 use error::ApiError;
 use json::{
     ListRequest, ListSchedulesBody, ListSchedulesQuery, MAX_INPUT_BYTES, ScheduleBody,
-    ScheduleRequestBody,
+    ScheduleRequestBody, SigningSecretsBody, SigningSecretsQuery,
 };
 use rate_limit::RateLimits;
 
@@ -124,6 +125,7 @@ pub struct Dependencies {
     /// The keys for the routes under `/admin`.
     pub admin_keys: HashSet<KeyHash>,
     pub target_policy: Arc<TargetPolicy>,
+    pub signer: Arc<Signer>,
     pub metrics: Metrics,
 }
 
@@ -133,6 +135,7 @@ struct Api {
     host_rules: Arc<HostRules>,
     admin_keys: HashSet<KeyHash>,
     target_policy: Arc<TargetPolicy>,
+    signer: Arc<Signer>,
     request_timeout: Duration,
     rate_limits: RateLimits,
     slots: Semaphore,
@@ -147,6 +150,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         host_rules,
         admin_keys,
         target_policy,
+        signer,
         metrics,
     } = dependencies;
     let api = Arc::new(Api {
@@ -155,6 +159,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         host_rules,
         admin_keys,
         target_policy,
+        signer,
         request_timeout: settings.request_timeout,
         service,
         slots: Semaphore::new(settings.max_concurrent_requests),
@@ -182,6 +187,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         .layer(admit(Access::Admin));
     Router::new()
         .route("/schedules", get(list_schedules))
+        .route("/signing-secrets", get(list_signing_secrets))
         .route(
             "/schedules/{name}",
             post(create_schedule)
@@ -362,6 +368,17 @@ async fn cancel_schedule(
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let schedule = api.service.cancel(&tenant, &parse_name(name)?).await?;
     Ok(Json(schedule.into()))
+}
+
+/// Tells a tenant how its targets can check that an event is genuine.
+async fn list_signing_secrets(
+    State(api): State<Arc<Api>>,
+    Extension(tenant): Extension<Name>,
+    query: Result<Query<SigningSecretsQuery>, QueryRejection>,
+) -> Result<Json<SigningSecretsBody>, ApiError> {
+    let url = read_query(query)?.parse(&api.target_policy)?;
+    let secrets = api.signer.secrets(&tenant, &url);
+    Ok(Json(SigningSecretsBody::from(secrets)))
 }
 
 /// Says that this server is running. It does not test the store: a problem

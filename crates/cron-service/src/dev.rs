@@ -33,6 +33,9 @@ pub const API_KEY: &str = "dev";
 /// The key for the routes under `/admin`.
 pub const ADMIN_KEY: &str = "admin";
 
+/// Is the same everywhere, so that a test can expect a fixed signature.
+const SIGNING_KEY: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
 const TENANT: &str = "dev";
 
 /// The inbox drops its oldest events beyond this number.
@@ -59,6 +62,7 @@ pub fn config(port: u16) -> Result<Config, ConfigError> {
         listen = "127.0.0.1:{port}"
         store = {{ kind = "memory" }}
         admin_keys = ["{admin_key}"]
+        signing_keys = ["{SIGNING_KEY}"]
         delivery = {{ allow_any_address = true }}
         dispatcher = {{ poll_interval_ms = 50 }}
         [api]

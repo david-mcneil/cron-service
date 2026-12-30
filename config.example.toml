@@ -11,6 +11,13 @@ listen = "0.0.0.0:8080"
 #   key=$(openssl rand -hex 32); echo "$key"; printf %s "$key" | sha256sum
 admin_keys = ["REPLACE-WITH-A-HASH"] # The server does not start with this value.
 
+# Requests to targets are signed with secrets that are calculated from this key, so
+# it has to be secret and the same on every server. To make one:
+#   openssl rand -hex 32
+# To replace it, add the new one beside it on every server, let the tenants fetch
+# their new secrets, and then remove the old one.
+signing_keys = ["REPLACE-WITH-A-KEY"] # The server does not start with this value.
+
 # Required. `kind = "memory"` needs nothing else, and loses everything on exit.
 # With DynamoDB, a server checks at startup that it can read and write the table.
 [store]

@@ -32,6 +32,7 @@ These were made while building, and explained in the documents. An engineer shou
 | D-AGT-6 | Only HTTPS and public addresses | Leaving this to the network | Internal targets are not possible |
 | D-AGT-8 | Rules for hosts are in the table and take effect within about a minute | Rules in the configuration, or read for each attempt | Blocking a host needs no restart, and no attempt waits for the table |
 | D-AGT-9 | Every host can be used unless a rule blocks it | Only allowed hosts, which `only_allowed_hosts` turns on | Tenants need no operator to add a target |
+| D-AGT-10 | Signatures use a secret for each tenant and origin, calculated from one key | Stored secrets, or a public key | No reads during a delivery. The key in the configuration is a secret of the whole service. |
 | D-AGT-7 | A schedule with an unknown field is refused | Ignoring the field | P-OPS-1 |
 
 ## Accepted gaps
@@ -39,7 +40,7 @@ These were made while building, and explained in the documents. An engineer shou
 | ID | Gap | Risk |
 |---|---|---|
 | D-GAP-1 | A caller does not have to prove that a target belongs to them. | A tenant can send events to a stranger. |
-| D-GAP-3 | Deliveries are not signed. | A target cannot tell them from forged ones. |
+| D-GAP-3 | A single tenant cannot get a new signing secret. | A leaked secret is good until the key of the service is replaced for everybody. |
 | D-GAP-4 | Nobody is told when an event fails. | Tenants have to ask for failed schedules. |
 | D-GAP-5 | All tenants share all servers, shards and one table. | A fault can reach everybody. There are no cells and no shuffle sharding. |
 | D-GAP-6 | The service runs in one region. | It stops if the region is lost. |

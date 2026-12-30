@@ -14,6 +14,7 @@ async fn start(api_settings: &str) -> (Server, String) {
         r#"
         listen = "127.0.0.1:0"
         admin_keys = ["{HASH}"]
+        signing_keys = ["{HASH}"]
         api = {{ {api_settings} }}
         store = {{ kind = "memory" }}
         "#

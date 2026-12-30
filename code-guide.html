@@ -799,6 +799,10 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td>The operator’s rules for hosts, in memory. They are read again once a minute.</td>
       </tr>
       <tr>
+        <td><a href="crates/cron-service/src/signing.rs"><code>signing.rs</code></a></td>
+        <td>Calculates the secret of each tenant and target, and signs requests with it.</td>
+      </tr>
+      <tr>
         <td><a href="crates/cron-service/src/slots.rs"><code>slots.rs</code></a></td>
         <td>Counts what each tenant, target or host has in progress.</td>
       </tr>
@@ -1119,6 +1123,11 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td><code>ipnet</code></td>
         <td>Ranges of IP addresses, for the ones that an operator blocks.</td>
         <td><a href="crates/cron-service/src/delivery/policy.rs"><code>delivery/policy.rs</code></a></td>
+      </tr>
+      <tr>
+        <td><code>hmac</code>, <code>base64</code></td>
+        <td>The signatures of requests to targets, and their written form.</td>
+        <td><a href="crates/cron-service/src/signing.rs"><code>signing.rs</code></a></td>
       </tr>
       <tr>
         <td><code>sha2</code></td>

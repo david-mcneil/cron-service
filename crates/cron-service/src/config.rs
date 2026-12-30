@@ -13,6 +13,7 @@ use crate::dispatcher;
 use crate::domain::{END_MARGIN, KeyHash};
 use crate::host_rules::KnownHosts;
 use crate::settings::{days, milliseconds, require, require_positive};
+use crate::signing::SigningKey;
 
 /// For the lookups that the store's client makes, and for reading files.
 const OTHER_BLOCKING_THREADS: usize = 50;
@@ -24,6 +25,8 @@ pub struct Config {
     pub(crate) store: StoreConfig,
     /// The keys that can manage the tenants' API keys.
     pub(crate) admin_keys: HashSet<KeyHash>,
+    /// Every request to a target is signed with a secret from each of these.
+    pub(crate) signing_keys: Vec<SigningKey>,
     pub(crate) api: api::Settings,
     pub(crate) delivery: DeliverySettings,
     pub(crate) dispatcher: dispatcher::Settings,
@@ -40,6 +43,8 @@ struct ConfigFile {
     store: StoreConfig,
     /// The SHA-256 hashes of the keys that can manage the tenants' API keys.
     admin_keys: Vec<String>,
+    /// The only secrets in the file, each of 64 hexadecimal digits.
+    signing_keys: Vec<String>,
     #[serde(default)]
     api: api::Settings,
     #[serde(default)]
@@ -154,10 +159,12 @@ impl TryFrom<ConfigFile> for Config {
     fn try_from(file: ConfigFile) -> Result<Self, ConfigError> {
         file.check().map_err(ConfigError::Invalid)?;
         let admin_keys = parse_admin_keys(&file.admin_keys).map_err(ConfigError::Invalid)?;
+        let signing_keys = parse_signing_keys(&file.signing_keys).map_err(ConfigError::Invalid)?;
         Ok(Self {
             listen: file.listen,
             store: file.store,
             admin_keys,
+            signing_keys,
             api: file.api,
             delivery: file.delivery,
             dispatcher: file.dispatcher,
@@ -237,14 +244,31 @@ fn parse_admin_keys(hashes: &[String]) -> Result<HashSet<KeyHash>, String> {
     hashes.iter().map(parse).collect()
 }
 
+/// There has to be one, so that targets can rely on the signatures. The error
+/// does not repeat what was written, because it goes to the log.
+fn parse_signing_keys(keys: &[String]) -> Result<Vec<SigningKey>, String> {
+    require(!keys.is_empty(), || {
+        "at least one entry in signing_keys is needed".to_owned()
+    })?;
+    let parse = |key: &String| {
+        SigningKey::try_from(key.as_str())
+            .map_err(|error| format!("each entry in signing_keys {error}"))
+    };
+    keys.iter().map(parse).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const EXAMPLE: &str = include_str!("../../../config.example.toml");
 
-    /// The example with a hash in the place that it leaves open.
+    /// The example with something in the places that it leaves open.
     fn example_text() -> String {
+        with_admin_key().replace("REPLACE-WITH-A-KEY", &"cd".repeat(32))
+    }
+
+    fn with_admin_key() -> String {
         EXAMPLE.replace("REPLACE-WITH-A-HASH", &"ab".repeat(32))
     }
 
@@ -257,6 +281,9 @@ mod tests {
     fn the_example_has_no_key_that_works() {
         let error = Config::parse(EXAMPLE).unwrap_err().to_string();
         assert!(error.contains("admin_keys"), "{error}");
+        let error = Config::parse(&with_admin_key()).unwrap_err().to_string();
+        assert!(error.contains("signing_keys"), "{error}");
+        assert!(!error.contains("REPLACE"), "{error}");
     }
 
     #[test]
@@ -395,5 +422,6 @@ mod tests {
         assert!(error_after(|config| config.admin_keys.clear()).contains("admin_keys"));
         let message = error_after(|config| config.admin_keys[0] = "xyz".to_owned());
         assert!(message.contains("hexadecimal"), "{message}");
+        assert!(error_after(|config| config.signing_keys.clear()).contains("signing_keys"));
     }
 }

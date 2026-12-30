@@ -18,6 +18,7 @@ use crate::domain::{
     SchedulePage, State, Target, Timestamp, Timing, Window, Zone,
 };
 use crate::service::Stopped;
+use crate::signing::SigningSecret;
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_TOKEN_LENGTH: usize = 64;
@@ -231,17 +232,46 @@ impl TargetBody {
                 "Target.Input is longer than {MAX_INPUT_BYTES} bytes"
             )));
         }
-        let url: Url = self
-            .url
-            .parse()
-            .map_err(|_| invalid("Target.Url is not a valid URL"))?;
-        policy
-            .check_url(&url)
-            .map_err(|error| invalid(error.to_string()))?;
         Ok(Target {
-            url,
+            url: parse_url(&self.url, policy)?,
             input: self.input,
         })
+    }
+}
+
+fn parse_url(text: &str, policy: &TargetPolicy) -> Result<Url, ApiError> {
+    let url = text
+        .parse()
+        .map_err(|_| invalid("Url is not a valid URL"))?;
+    policy
+        .check_url(&url)
+        .map_err(|error| invalid(error.to_string()))?;
+    Ok(url)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct SigningSecretsQuery {
+    url: String,
+}
+
+impl SigningSecretsQuery {
+    pub fn parse(&self, policy: &TargetPolicy) -> Result<Url, ApiError> {
+        parse_url(&self.url, policy)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct SigningSecretsBody {
+    secrets: Vec<String>,
+}
+
+impl From<Vec<SigningSecret>> for SigningSecretsBody {
+    fn from(secrets: Vec<SigningSecret>) -> Self {
+        Self {
+            secrets: secrets.iter().map(ToString::to_string).collect(),
+        }
     }
 }
 

@@ -17,7 +17,7 @@ use crate::api_keys::ApiKeys;
 use crate::clock::{Clock, SystemClock};
 use crate::config::{Config, ConfigError, StoreConfig};
 use crate::connections;
-use crate::delivery::HttpDelivery;
+use crate::delivery::{self, HttpDelivery};
 use crate::dispatcher::{Dependencies, Dispatcher};
 use crate::domain::{KeyHash, Name};
 use crate::host_rules::HostRules;
@@ -25,6 +25,7 @@ use crate::metered_store::MeteredStore;
 use crate::metrics::Metrics;
 use crate::random::Random;
 use crate::service::ScheduleService;
+use crate::signing::Signer;
 use crate::storage::{
     ApiKeyStorage, HostRuleStorage, LeaseStorage, ScheduleStorage, StorageError, check_access,
     table_schema,
@@ -112,11 +113,18 @@ impl Server {
         ));
 
         let drain_timeout = config.dispatcher.drain_timeout;
+        let signer = Arc::new(Signer::new(config.signing_keys));
         let target = HttpDelivery::new(
-            target_policy.clone(),
-            config.delivery.timeout,
-            config.dispatcher.delivery_slots_per_target,
-            random.clone(),
+            &delivery::Settings {
+                timeout: config.delivery.timeout,
+                max_idle: config.dispatcher.delivery_slots_per_target,
+            },
+            delivery::Dependencies {
+                policy: target_policy.clone(),
+                signer: signer.clone(),
+                clock: clock.clone(),
+                random: random.clone(),
+            },
         )?;
         let dispatcher = Dispatcher::new(
             config.dispatcher,
@@ -138,6 +146,7 @@ impl Server {
                 host_rules: host_rules.clone(),
                 admin_keys: config.admin_keys,
                 target_policy,
+                signer,
                 metrics,
             },
         )

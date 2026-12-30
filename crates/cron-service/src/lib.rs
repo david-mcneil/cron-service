@@ -31,6 +31,7 @@ mod random;
 mod server;
 mod service;
 mod settings;
+mod signing;
 mod slots;
 mod storage;
 #[cfg(test)]

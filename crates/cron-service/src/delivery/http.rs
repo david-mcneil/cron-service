@@ -5,16 +5,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::{CONNECTION, CONTENT_TYPE, HeaderName};
+use reqwest::dns::{Addrs, Resolve, Resolving};
+use reqwest::header::{CONNECTION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Response, StatusCode, redirect, retry};
 use serde::de::IgnoredAny;
 use tokio::time::Instant;
 
 use super::lookup::{Failed, LookUp, Lookups, look_up};
 use super::{Deliver, DeliveryError, HeldSlots, TargetPolicy};
-use crate::domain::Schedule;
+use crate::clock::Clock;
+use crate::domain::{Name, Schedule, Target};
 use crate::random::Random;
+use crate::signing::{Message, Signer};
 
 pub const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
 pub const SCHEDULE_NAME: HeaderName = HeaderName::from_static("x-schedule-name");
@@ -22,6 +24,13 @@ pub const SCHEDULE_NAME: HeaderName = HeaderName::from_static("x-schedule-name")
 /// gives for this run.
 pub const SCHEDULE_TIME: HeaderName = HeaderName::from_static("x-schedule-time");
 pub const SCHEDULE_ATTEMPT: HeaderName = HeaderName::from_static("x-schedule-attempt");
+/// The names of the next three come from the Standard Webhooks specification.
+/// This one has the same value as [`IDEMPOTENCY_KEY`].
+const WEBHOOK_ID: HeaderName = HeaderName::from_static("webhook-id");
+/// When the attempt was made, in seconds. A target can use it to refuse old
+/// requests that somebody has recorded and sends again.
+const WEBHOOK_TIMESTAMP: HeaderName = HeaderName::from_static("webhook-timestamp");
+const WEBHOOK_SIGNATURE: HeaderName = HeaderName::from_static("webhook-signature");
 
 /// A connection can be used again only once the answer's body has been read.
 /// A target that sends more than this, or takes longer, costs a new connection.
@@ -52,29 +61,43 @@ tokio::task_local! {
 pub struct HttpDelivery {
     client: Client,
     policy: Arc<TargetPolicy>,
+    signer: Arc<Signer>,
+    clock: Arc<dyn Clock>,
     kept_hosts: KeptHosts,
     lookups: Arc<Lookups>,
 }
 
+pub struct Settings {
+    /// How long a target may take for one delivery.
+    pub timeout: Duration,
+    /// How many connections to each host are kept for the next events. If that
+    /// is less than the deliveries it gets at once, most are not reused.
+    pub max_idle: usize,
+}
+
+pub struct Dependencies {
+    pub policy: Arc<TargetPolicy>,
+    pub signer: Arc<Signer>,
+    pub clock: Arc<dyn Clock>,
+    pub random: Arc<Random>,
+}
+
 impl HttpDelivery {
-    /// Keeps up to `max_idle` connections to each host for the next events. If
-    /// that is less than the deliveries it gets at once, most are not reused.
-    pub fn new(
-        policy: Arc<TargetPolicy>,
-        timeout: Duration,
-        max_idle: usize,
-        random: Arc<Random>,
-    ) -> Result<Self, reqwest::Error> {
-        Self::with_look_up(policy, timeout, max_idle, random, look_up)
+    pub fn new(settings: &Settings, dependencies: Dependencies) -> Result<Self, reqwest::Error> {
+        Self::with_look_up(settings, dependencies, look_up)
     }
 
     fn with_look_up(
-        policy: Arc<TargetPolicy>,
-        timeout: Duration,
-        max_idle: usize,
-        random: Arc<Random>,
+        settings: &Settings,
+        dependencies: Dependencies,
         look_up: LookUp,
     ) -> Result<Self, reqwest::Error> {
+        let Dependencies {
+            policy,
+            signer,
+            clock,
+            random,
+        } = dependencies;
         let lookups = Arc::new(Lookups::new(look_up));
         let resolver = PolicyResolver {
             policy: policy.clone(),
@@ -83,7 +106,7 @@ impl HttpDelivery {
         };
         let client = Client::builder()
             .user_agent(concat!("cron-service/", env!("CARGO_PKG_VERSION")))
-            .timeout(timeout)
+            .timeout(settings.timeout)
             .connect_timeout(CONNECT_TIMEOUT)
             // The dispatcher retries. A second layer would multiply attempts.
             .retry(retry::never())
@@ -92,37 +115,50 @@ impl HttpDelivery {
             // A proxy would look up names itself, which bypasses the policy.
             .no_proxy()
             .dns_resolver(Arc::new(resolver))
-            .pool_max_idle_per_host(max_idle)
+            .pool_max_idle_per_host(settings.max_idle)
             .pool_idle_timeout(MAX_IDLE_TIME)
             .build()?;
         Ok(Self {
             client,
             policy,
+            signer,
+            clock,
             kept_hosts: KeptHosts::default(),
             lookups,
         })
     }
-}
 
-#[async_trait]
-impl Deliver for HttpDelivery {
-    async fn deliver(&self, schedule: &Schedule, slots: HeldSlots) -> Result<(), DeliveryError> {
-        let target = &schedule.request.target;
-        // The URL was checked when the schedule was created, but the policy
-        // may have become stricter since then. The resolver does not see URLs
+    /// Sends a signed request once.
+    async fn send(
+        &self,
+        tenant: &Name,
+        target: &Target,
+        id: &str,
+        headers: HeaderMap,
+        slots: HeldSlots,
+    ) -> Result<(), DeliveryError> {
+        // The URL was checked when the schedule was created, but the operator
+        // may have blocked its host since then. The resolver does not see URLs
         // that contain an address instead of a name.
         self.policy
             .check_url(&target.url)
             .map_err(|error| DeliveryError::Permanent(error.to_string()))?;
 
+        let message = Message {
+            tenant,
+            url: &target.url,
+            id,
+            sent_at: self.clock.now(),
+            body: &target.input,
+        };
         let mut request = self
             .client
             .post(target.url.clone())
+            .headers(headers)
             .header(CONTENT_TYPE, content_type(&target.input))
-            .header(IDEMPOTENCY_KEY, schedule.event_id().as_str())
-            .header(SCHEDULE_NAME, schedule.name.as_str())
-            .header(SCHEDULE_TIME, schedule.time().to_string())
-            .header(SCHEDULE_ATTEMPT, schedule.progress.attempts)
+            .header(WEBHOOK_ID, id)
+            .header(WEBHOOK_TIMESTAMP, message.sent_at.as_seconds())
+            .header(WEBHOOK_SIGNATURE, self.signer.sign(&message))
             .body(target.input.clone());
         if !self.kept_hosts.admit(target.host(), Instant::now()) {
             request = request.header(CONNECTION, "close");
@@ -147,6 +183,27 @@ impl Deliver for HttpDelivery {
             drop(slots);
         });
         classify(status)
+    }
+}
+
+#[async_trait]
+impl Deliver for HttpDelivery {
+    async fn deliver(&self, schedule: &Schedule, slots: HeldSlots) -> Result<(), DeliveryError> {
+        let id = schedule.event_id();
+        let text = |text: String| {
+            let value = HeaderValue::try_from(text);
+            // Names, IDs and times have no characters that a header cannot have.
+            value.map_err(|error| DeliveryError::Permanent(error.to_string()))
+        };
+        let headers = HeaderMap::from_iter([
+            (IDEMPOTENCY_KEY, text(id.to_string())?),
+            (SCHEDULE_NAME, text(schedule.name.to_string())?),
+            (SCHEDULE_TIME, text(schedule.time().to_string())?),
+            (SCHEDULE_ATTEMPT, schedule.progress.attempts.into()),
+        ]);
+        let target = &schedule.request.target;
+        self.send(&schedule.tenant, target, id.as_str(), headers, slots)
+            .await
     }
 }
 
@@ -270,7 +327,7 @@ struct PolicyResolver {
 struct NoUsableAddress;
 
 impl Resolve for PolicyResolver {
-    fn resolve(&self, name: Name) -> Resolving {
+    fn resolve(&self, name: reqwest::dns::Name) -> Resolving {
         let (policy, lookups) = (self.policy.clone(), self.lookups.clone());
         let slots = SLOTS.try_with(HeldSlots::clone);
         let random = self.random.clone();
@@ -298,7 +355,6 @@ mod tests {
     use std::net::SocketAddr;
 
     use axum::Router;
-    use axum::http::HeaderMap;
     use axum::response::Redirect;
     use axum::routing::post;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -306,8 +362,10 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
+    use crate::clock::TokioClock;
     use crate::delivery::AllowedAddresses;
-    use crate::test_support::test_schedule;
+    use crate::signing::SigningKey;
+    use crate::test_support::{name, seconds, test_schedule};
 
     /// Starts a server and returns its address.
     async fn serve(router: Router) -> String {
@@ -340,8 +398,35 @@ mod tests {
         TargetPolicy::with(AllowedAddresses::Public)
     }
 
+    const TEN_SECONDS: Duration = Duration::from_secs(10);
+
+    fn new_delivery(policy: Arc<TargetPolicy>, timeout: Duration, look_up: LookUp) -> HttpDelivery {
+        let max_idle = 10;
+        with_settings(policy, &Settings { timeout, max_idle }, look_up)
+    }
+
+    fn with_settings(
+        policy: Arc<TargetPolicy>,
+        settings: &Settings,
+        look_up: LookUp,
+    ) -> HttpDelivery {
+        let dependencies = Dependencies {
+            policy,
+            signer: Arc::new(signer()),
+            clock: Arc::new(TokioClock::starting_at(seconds(5000))),
+            random: random(),
+        };
+        HttpDelivery::with_look_up(settings, dependencies, look_up).unwrap()
+    }
+
+    fn signer() -> Signer {
+        Signer::new(vec![
+            SigningKey::try_from("01".repeat(32).as_str()).unwrap(),
+        ])
+    }
+
     fn local_target() -> HttpDelivery {
-        HttpDelivery::new(any(), Duration::from_secs(10), 10, random()).unwrap()
+        new_delivery(any(), TEN_SECONDS, look_up)
     }
 
     #[tokio::test]
@@ -366,6 +451,18 @@ mod tests {
         assert_eq!(headers["x-schedule-name"], "a");
         assert_eq!(headers["x-schedule-time"], "1970-01-01T00:16:40.000Z");
         assert_eq!(headers["x-schedule-attempt"], "2");
+
+        assert_eq!(headers["webhook-id"], headers["idempotency-key"]);
+        // When it was sent, and not when it was due.
+        assert_eq!(headers["webhook-timestamp"], "5000");
+        let signed = signer().sign(&Message {
+            tenant: &name("acme"),
+            url: &url.parse().unwrap(),
+            id: "ida",
+            sent_at: seconds(5000),
+            body: "{}",
+        });
+        assert_eq!(headers["webhook-signature"], signed);
     }
 
     #[tokio::test]
@@ -421,7 +518,7 @@ mod tests {
             "/",
             post(async || tokio::time::sleep(Duration::from_secs(60)).await),
         );
-        let impatient = HttpDelivery::new(any(), Duration::from_millis(100), 10, random()).unwrap();
+        let impatient = new_delivery(any(), Duration::from_millis(100), look_up);
         let slow = impatient
             .deliver(&schedule_to(&serve(router).await), no_slots())
             .await;
@@ -567,8 +664,8 @@ mod tests {
             }
             Err(io::ErrorKind::TimedOut.into())
         }
-        let target = HttpDelivery::with_look_up(any(), Duration::from_secs(10), 10, random(), hang);
-        let (target, slots) = (target.unwrap(), no_slots());
+        let target = new_delivery(any(), TEN_SECONDS, hang);
+        let slots = no_slots();
         let schedule = schedule_to("http://hanging.example/");
         let delivery = target.deliver(&schedule, slots.clone());
         let waited = tokio::time::timeout(Duration::from_millis(200), delivery).await;
@@ -585,7 +682,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_policy_is_checked_again_at_delivery() {
-        let target = HttpDelivery::new(public(), Duration::from_secs(1), 10, random()).unwrap();
+        let target = new_delivery(public(), Duration::from_secs(1), look_up);
         let result = target
             .deliver(&schedule_to("https://10.0.0.1/"), no_slots())
             .await;
@@ -601,9 +698,8 @@ mod tests {
             }
         }
         let error_from = async |policy, url: &str| {
-            let timeout = Duration::from_secs(5);
-            let target = HttpDelivery::with_look_up(policy, timeout, 0, random(), local);
-            let (target, schedule) = (target.unwrap(), schedule_to(url));
+            let target = new_delivery(policy, Duration::from_secs(5), local);
+            let schedule = schedule_to(url);
             let result = target.deliver(&schedule, no_slots()).await;
             result.unwrap_err().to_string()
         };
@@ -674,8 +770,12 @@ mod tests {
             LOOKUPS.fetch_add(1, SeqCst);
             Ok(vec![SocketAddr::from(([127, 0, 0, 1], 0))])
         }
-        let target = HttpDelivery::with_look_up(any(), Duration::from_secs(5), 0, random(), local);
-        let target = target.unwrap();
+        // Without idle connections, every delivery needs an address.
+        let settings = Settings {
+            timeout: Duration::from_secs(5),
+            max_idle: 0,
+        };
+        let target = with_settings(any(), &settings, local);
         let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let unreachable = closed.local_addr().unwrap().port();
         drop(closed);

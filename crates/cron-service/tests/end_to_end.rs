@@ -535,3 +535,49 @@ async fn blocking_a_host_ends_the_attempts() {
     let error = failed["LastError"].as_str().unwrap();
     assert!(error.contains("operator"), "{error}");
 }
+
+/// A target checks a signature the way the specification describes it, with the
+/// secret that its owner has fetched.
+#[tokio::test]
+async fn a_target_can_check_who_sent_an_event() {
+    use axum::http::HeaderMap;
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let (sender, mut received) = tokio::sync::mpsc::channel::<(HeaderMap, String)>(1);
+    let hook = axum::routing::post(async move |headers: HeaderMap, body: String| {
+        sender.send((headers, body)).await.unwrap();
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let router = axum::Router::new().route("/hook", hook);
+    tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let server = TestServer::start().await;
+    let mut body = server.body(0, "");
+    body["Target"]["Url"] = url.as_str().into();
+    server.create("signed", &body).await;
+    let (headers, body) = received.recv().await.unwrap();
+
+    let path = format!("/signing-secrets?Url={url}");
+    let response = server.request(Method::GET, &path).send().await.unwrap();
+    let secrets: Value = response.json().await.unwrap();
+    let secret = secrets["Secrets"][0].as_str().unwrap();
+    let secret = STANDARD.decode(secret.strip_prefix("whsec_").unwrap());
+    let header = |name: &str| headers[name].to_str().unwrap();
+    let signature = header("webhook-signature").strip_prefix("v1,").unwrap();
+    let signature = STANDARD.decode(signature).unwrap();
+    let signed = format!(
+        "{}.{}.{body}",
+        header("webhook-id"),
+        header("webhook-timestamp")
+    );
+    let check = |text: &str| {
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_ref().unwrap()).unwrap();
+        mac.update(text.as_bytes());
+        mac.verify_slice(&signature)
+    };
+    assert!(check(&signed).is_ok());
+    assert!(check(&signed.replace("42", "43")).is_err());
+}

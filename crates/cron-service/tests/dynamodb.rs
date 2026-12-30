@@ -39,6 +39,7 @@ fn config(table: &str, create_table: bool) -> Config {
         r#"
         listen = "127.0.0.1:0"
         admin_keys = ["{HASH}"]
+        signing_keys = ["{HASH}"]
         [store]
         kind = "dynamodb"
         table = "{table}"

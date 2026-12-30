@@ -42,6 +42,7 @@ impl TestServer {
             r#"
             listen = "127.0.0.1:0"
             admin_keys = ["{ADMIN_HASH}"]
+            signing_keys = ["{ADMIN_HASH}"]
             store = {{ kind = "memory" }}
             delivery = {{ {delivery_settings} }}
             "#
