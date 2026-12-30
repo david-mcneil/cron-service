@@ -90,10 +90,24 @@ impl Server {
         Self::start_with(config, Extras::default()).await
     }
 
+    /// Uses `store` instead of the one in the configuration. Several servers can
+    /// share it, which is how a load test runs them in one process.
+    pub async fn start_on(config: Config, store: Arc<dyn KvStore>) -> Result<Self, StartError> {
+        Self::assemble(config, store, Extras::default()).await
+    }
+
     /// Also provides what development mode adds.
     pub(crate) async fn start_with(config: Config, extras: Extras) -> Result<Self, StartError> {
-        let metrics = Metrics::new()?;
         let store = open_store(&config.store).await?;
+        Self::assemble(config, store, extras).await
+    }
+
+    async fn assemble(
+        config: Config,
+        store: Arc<dyn KvStore>,
+        extras: Extras,
+    ) -> Result<Self, StartError> {
+        let metrics = Metrics::new()?;
         let store: Arc<dyn KvStore> = Arc::new(MeteredStore::new(store, metrics.clone()));
         // Without this, a server that cannot use the store would look healthy,
         // and a deployment could replace every working server with one.

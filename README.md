@@ -266,6 +266,15 @@ DYNAMODB_LOCAL_DIR=<directory> scripts/test-dynamodb.sh   # the DynamoDB tests; 
 SIMULATION_SEED=17 cargo test simulation             # replay one simulated run
 ```
 
+To measure how late events start under a load, in real time and over real HTTP:
+
+```sh
+ulimit -n 100000
+cargo run --release --example load -- run --tenants 80000 --seconds 12
+```
+
+This starts servers in a process of their own and gives each tenant a schedule and a target host of its own. The store is in memory and takes as long as DynamoDB for each call, and `--shard-writes 1000` gives it the limit of DynamoDB's index as well. The result is one JSON object. `--help` lists the options.
+
 On GitHub, [`checks.yml`](.github/workflows/checks.yml) runs all tests, `clippy` and `governance/check.py` for every push to `main` and every pull request. It also looks for known security problems in the libraries, and does all of this once a week as well.
 
 The simulation runs several servers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation, and that the runs of a recurring schedule never overlap, also while it is being updated. Other tests in the same file check that one tenant's backlog does not hold up another tenant.

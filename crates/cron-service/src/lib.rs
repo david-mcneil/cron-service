@@ -50,3 +50,4 @@ mod test_support;
 
 pub use config::{Config, ConfigError};
 pub use server::{Server, StartError};
+pub use storage::table_schema;
