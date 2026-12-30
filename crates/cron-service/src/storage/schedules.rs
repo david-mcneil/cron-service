@@ -279,7 +279,7 @@ mod tests {
     use super::super::inputs::LARGE_INPUT;
     use super::super::test_support::*;
     use super::*;
-    use crate::domain::{PastRun, Recurrence, Run, State, Timing, Transition};
+    use crate::domain::{PastRun, Recurrence, ReplacedRun, Run, State, Timing, Transition};
     use crate::storage::{DueTarget, SHARD_COUNT};
     use crate::test_support::{seconds, test_schedule, zone};
 
@@ -583,6 +583,12 @@ mod tests {
             finished_at: seconds(701),
             error: None,
         });
+        schedule.progress.replaced = Some(ReplacedRun {
+            time: seconds(900),
+            attempts: 2,
+            claimed_until: seconds(930),
+            claim_id: "c".to_owned().into(),
+        });
         storage.create(&schedule, seconds(0)).await.unwrap();
         assert_eq!(get(&storage, "a", 0).await.unwrap().schedule, schedule);
         let item = store.get(&key(&schedule)).await.unwrap().unwrap();
@@ -610,6 +616,15 @@ mod tests {
                     "finished_at": 701_000,
                     "error": null
                 }
+            })
+        );
+        assert_eq!(
+            json(attribute::PROGRESS)["replaced"],
+            serde_json::json!({
+                "time": 900_000,
+                "attempts": 2,
+                "claimed_until": 930_000,
+                "claim_id": "c"
             })
         );
     }

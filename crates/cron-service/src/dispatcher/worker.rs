@@ -55,9 +55,18 @@ enum Outcome {
 
 /// An attempt whose end has to be stored.
 struct EndedAttempt {
-    transition: Transition,
-    at: Timestamp,
+    claim_id: ClaimId,
     claimed_until: Timestamp,
+    outcome: Transition,
+    at: Timestamp,
+}
+
+impl EndedAttempt {
+    /// The progress of `schedule` once this is stored, or `None` if it no longer
+    /// matters.
+    fn change(&self, schedule: &Schedule) -> Option<Progress> {
+        schedule.end_attempt(&self.claim_id, self.outcome.clone(), self.at)
+    }
 }
 
 impl Worker {
@@ -114,7 +123,11 @@ impl Worker {
             return Ok(Outcome::Settled);
         };
         let now = self.clock.now();
-        let State::Delivering { claimed_until, .. } = claimed.schedule.progress.state else {
+        let State::Delivering {
+            claimed_until,
+            claim_id,
+        } = claimed.schedule.progress.state.clone()
+        else {
             self.report_end_without_attempt(&found.schedule, &claimed.schedule.progress, now);
             return Ok(Outcome::Settled);
         };
@@ -149,8 +162,16 @@ impl Worker {
         });
         let took = started.elapsed();
         self.metrics.delivery(took);
-        self.record(due, claimed, claimed_until, result, took)
-            .await?;
+        let now = self.clock.now();
+        let attempts = claimed.schedule.progress.attempts;
+        let error = result.as_ref().err().map(ToString::to_string);
+        let ended = EndedAttempt {
+            claim_id,
+            claimed_until,
+            outcome: self.transition_of(result, attempts, now),
+            at: now,
+        };
+        self.record(due, claimed, ended, error, took).await?;
         Ok(Outcome::Settled)
     }
 
@@ -227,24 +248,15 @@ impl Worker {
         &self,
         due: &DueSchedule,
         claimed: StoredSchedule,
-        claimed_until: Timestamp,
-        result: Result<(), DeliveryError>,
+        ended: EndedAttempt,
+        error: Option<String>,
         took: Duration,
     ) -> Result<(), StorageError> {
-        let now = self.clock.now();
-        let attempts = claimed.schedule.progress.attempts;
-        let error = result.as_ref().err().map(ToString::to_string);
-        let transition = self.transition_of(result, attempts, now);
-        let Ok(next) = claimed.schedule.apply(transition.clone(), now) else {
+        let Some(next) = ended.change(&claimed.schedule) else {
             return Ok(());
         };
-        self.report_attempt(&claimed.schedule, &transition, &next, error, took);
-        self.report_left_out(&claimed.schedule, &next, now);
-        let ended = EndedAttempt {
-            transition,
-            at: now,
-            claimed_until,
-        };
+        self.report_attempt(&claimed.schedule, &ended.outcome, &next, error, took);
+        self.report_left_out(&claimed.schedule, &next, ended.at);
         self.store_end(due, claimed, next, ended).await
     }
 
@@ -306,35 +318,33 @@ impl Worker {
         // A retry goes to a random shard, which another server probably polls.
         // Otherwise a server that cannot reach any target, for example because
         // of its network, would make all the attempts of its events and fail.
-        let retry_shard = next.is_retry().then(|| pick_shard(self.random.fraction()));
+        let retry_shard = pick_shard(self.random.fraction());
         let (mut current, mut next) = (claimed, next);
         let mut attempt = 1;
         loop {
-            let updated = match retry_shard {
-                Some(shard) => {
-                    self.schedules
-                        .update_and_move(&current, next.clone(), shard)
-                        .await
-                }
-                None => self.schedules.update(&current, next.clone()).await,
+            let updated = if next.is_retry() {
+                self.schedules
+                    .update_and_move(&current, next.clone(), retry_shard)
+                    .await
+            } else {
+                self.schedules.update(&current, next.clone()).await
             };
             let Err(mut error) = updated else {
                 return Ok(());
             };
             if error == StorageError::Conflict {
                 match self.schedules.load_due(due).await {
-                    // The caller has changed what later attempts are to do. The
-                    // outcome of this one still counts.
-                    Ok(Some(found)) if has_claim(&found.schedule, &current.schedule) => {
-                        let after = found.schedule.apply(ended.transition.clone(), ended.at);
-                        let Ok(after) = after else {
+                    Ok(None) => return Ok(()),
+                    Ok(Some(found)) => {
+                        // If the caller has changed what later attempts are to do,
+                        // the outcome of this one still counts. Otherwise an earlier
+                        // try of this loop did succeed, or somebody else has ended
+                        // the run.
+                        let Some(after) = ended.change(&found.schedule) else {
                             return Ok(());
                         };
                         (current, next) = (found, after);
                     }
-                    // Either an earlier try of this loop did succeed, or somebody
-                    // else has ended the run.
-                    Ok(_) => return Ok(()),
                     Err(reading) => error = reading,
                 }
             }
@@ -345,12 +355,6 @@ impl Worker {
             attempt += 1;
         }
     }
-}
-
-/// Whether both have the same claim, which only one server can have made.
-fn has_claim(found: &Schedule, claimed: &Schedule) -> bool {
-    matches!(found.progress.state, State::Delivering { .. })
-        && found.progress.state == claimed.progress.state
 }
 
 struct OnDrop<F: Fn()>(F);

@@ -143,6 +143,7 @@ mod tests {
                 last_error: Some("no".to_owned()),
                 state,
                 run: None,
+                replaced: None,
             },
             ..schedule
         }

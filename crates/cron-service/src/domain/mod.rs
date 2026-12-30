@@ -26,11 +26,11 @@ pub use page::{ListPosition, Listed, SchedulePage};
 pub use recurrence::{FirstRun, Recurrence, Rule};
 pub use registered_target::{RegisteredTarget, Registration};
 pub use retry::{RetryPolicy, retry_delay};
-#[cfg(test)]
-pub use schedule::Run;
 pub use schedule::{
     PastRun, Progress, Refusal, Request, Schedule, State, Target, Timing, Transition,
 };
+#[cfg(test)]
+pub use schedule::{ReplacedRun, Run};
 pub use time::Timestamp;
 pub use window::{END_MARGIN, Window, WindowError};
 pub use zone::Zone;

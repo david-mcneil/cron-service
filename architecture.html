@@ -993,6 +993,8 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     <strong>A schedule can be updated at any time.</strong>
     An update is one write to the item, on the condition that nothing else has changed it.
     If it comes during an attempt, the server that made the attempt finds its claim still in place and stores the outcome in the updated schedule.
+    An update that changes the times ends the run of that attempt.
+    The schedule then keeps the claim as <code>replaced</code>, so that the first new run waits for the attempt and its outcome is still stored, however many updates follow.
     If the times change, the first new run waits until the claim has run out, so runs do not overlap then either.
     A run whose time has come and that has not started is left out, and counted in the same metric.
     A new end alone does not count as a change of the times, so the present run goes on.
@@ -1911,6 +1913,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>
           State, attempts and last error, as JSON.
           For a recurring schedule, also the time of the current run and how the one before it ended.
+          After an update of the times during an attempt, also the claim of that attempt.
         </td>
       </tr>
       <tr>

@@ -1499,6 +1499,16 @@ async fn simulate_recurring(seed: u64) {
             }
             let updated = until_answered(|| service.update(&tenant, schedule, request.clone()));
             assert_eq!(updated.await.unwrap().request, request, "seed {seed}");
+            if index % 4 == 0 {
+                // The caller changes the times again at once, while an attempt
+                // from before the first update may still be in progress.
+                world.sleep_up_to(Duration::from_secs(5)).await;
+                let (rule, window_minutes) = RULES[(index + 2) % RULES.len()];
+                request.timing = every(rule, window_minutes);
+                until_answered(|| service.update(&tenant, schedule, request.clone()))
+                    .await
+                    .unwrap();
+            }
         }
         sleep_until(&world, seconds(20 * 60)).await;
         world.store.has_recovered.store(true, Relaxed);
@@ -1681,6 +1691,46 @@ async fn a_new_timing_does_not_overlap_with_the_attempt_in_progress() {
     let metrics = world.metrics.render().unwrap();
     let on_time = r#"cron_lateness_seconds_bucket{le="5"} 2"#;
     assert!(metrics.contains(on_time), "{metrics}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_new_timing_does_not_overlap_with_the_attempt_in_progress() {
+    let (world, created) = in_the_middle_of_a_run().await;
+    let mut request = created.request.clone();
+    let service = world.service();
+    // The first run of each is now.
+    for rule in ["rate(1 hour)", "rate(2 hours)"] {
+        request.timing = every(rule, 0);
+        let updated = service.update(&created.tenant, &created.name, request.clone());
+        updated.await.unwrap();
+    }
+    sleep_until(&world, seconds(30 * 60)).await;
+    let attempts = world.target.attempts.lock().unwrap().clone();
+    assert_eq!(attempts.len(), 2, "{attempts:#?}");
+    assert!(attempts[1].started >= attempts[0].claimed_until);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_timing_does_not_lose_the_outcome_of_the_attempt_in_progress() {
+    let (world, created) = in_the_middle_of_a_run().await;
+    let mut request = created.request.clone();
+    let service = world.service();
+    // The first run of each comes long after the attempt has ended.
+    for rule in ["cron(0 * * * ? *)", "cron(30 * * * ? *)"] {
+        request.timing = every(rule, 0);
+        let updated = service.update(&created.tenant, &created.name, request.clone());
+        let run = updated.await.unwrap().progress.run.unwrap();
+        assert_eq!(run.last, None);
+    }
+    sleep_until(&world, seconds(20)).await;
+    let schedule = service.get(&created.tenant, &created.name).await.unwrap();
+    let run = schedule.progress.run.unwrap();
+    assert_eq!(run.time, seconds(30 * 60));
+    let last = run.last.unwrap();
+    assert_eq!(
+        (last.time, last.attempts, last.error),
+        (seconds(0), 1, None)
+    );
 }
 
 /// A receiver that ignores repeats would otherwise lose the first run.

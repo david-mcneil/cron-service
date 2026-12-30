@@ -23,6 +23,9 @@ use super::{
 /// runs, one per minute.
 const MOST_LEFT_OUT: usize = 7 * 24 * 60;
 
+/// Shown to the caller when a server went away during an attempt.
+const UNKNOWN_OUTCOME: &str = "the last attempt ended without a known outcome";
+
 /// What a caller asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "StoredRequest", into = "StoredRequest")]
@@ -144,6 +147,10 @@ pub struct Progress {
     /// Only recurring schedules have this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<Run>,
+    /// Only a schedule that waits for the first run after an update can have
+    /// this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<ReplacedRun>,
 }
 
 /// Which run of a recurring schedule the rest of its progress is about.
@@ -165,6 +172,19 @@ pub struct PastRun {
     pub finished_at: Timestamp,
     /// `None` if the target accepted the event.
     pub error: Option<String>,
+}
+
+/// A run that an update of the times ended while an attempt was in progress.
+/// The first run of the new times waits for that attempt, and its outcome is
+/// still wanted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplacedRun {
+    pub time: Timestamp,
+    pub attempts: u32,
+    /// The attempt has ended by then.
+    pub claimed_until: Timestamp,
+    pub claim_id: ClaimId,
 }
 
 /// `Scheduled` and `Delivering` are the states with work left to do, and both
@@ -314,6 +334,34 @@ impl Schedule {
         }
     }
 
+    /// Returns the progress after the attempt with the claim `claim_id` has ended
+    /// with `outcome`. `None` if that no longer matters, because the claim has run
+    /// out and somebody else has gone on, or the schedule was cancelled.
+    ///
+    /// An update can have changed the times during the attempt. Its run is over
+    /// then, however the attempt went.
+    pub fn end_attempt(
+        &self,
+        claim_id: &ClaimId,
+        outcome: Transition,
+        now: Timestamp,
+    ) -> Option<Progress> {
+        let progress = &self.progress;
+        match (&progress.state, &progress.replaced) {
+            (State::Delivering { claim_id: own, .. }, _) if own == claim_id => {
+                self.apply(outcome, now).ok()
+            }
+            (_, Some(replaced)) if replaced.claim_id == *claim_id => {
+                let error = match outcome {
+                    Transition::Fail { error, .. } | Transition::Reject { error } => Some(error),
+                    _ => None,
+                };
+                Some(progress.with_end_of_replaced(replaced, error, now))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether an update can change this schedule now.
     pub fn check_update(&self) -> Result<(), Refusal> {
         match self.progress.state {
@@ -359,17 +407,22 @@ impl Schedule {
     /// This schedule with another request and timing. Its present run gets no
     /// further attempt.
     pub fn with_timing(&self, request: Request, first: &FirstRun, now: Timestamp) -> Self {
-        // An attempt in progress ends before this. Runs must not overlap.
-        let not_before = match self.progress.state {
-            State::Delivering { claimed_until, .. } => claimed_until.max(now),
-            _ => now,
+        // Runs must not overlap. The attempt in progress can be one from before
+        // an earlier update.
+        let replaced = self.progress.replaced_by_update();
+        let not_before = match &replaced {
+            Some(replaced) => replaced.claimed_until.max(now),
+            None => now,
         };
         let last = self.progress.run.as_ref().and_then(|run| run.last.clone());
         Self {
             timing_since: now,
             first_fire_at: first.fire_at,
             run_delay: first.delay,
-            progress: Progress::before(first, last, not_before),
+            progress: Progress {
+                replaced,
+                ..Progress::before(first, last, not_before)
+            },
             request,
             client_token: None,
             ..self.clone()
@@ -546,12 +599,12 @@ impl Schedule {
     }
 
     fn start_attempt(&self, until: Timestamp, claim_id: ClaimId, now: Timestamp) -> Progress {
-        let progress = &self.progress;
+        let progress = &self.progress.without_replaced();
         // Attempts are counted when they start. A delivery that crashes its
         // server every time therefore still runs out of attempts.
         let error = if progress.attempts >= self.request.retry.max_attempts() {
             match progress.state {
-                State::Delivering { .. } => "the last attempt ended without a known outcome",
+                State::Delivering { .. } => UNKNOWN_OUTCOME,
                 _ => "an update left no attempts",
             }
         } else if now > self.deadline() {
@@ -601,6 +654,62 @@ impl Progress {
             last_error: None,
             state: State::Scheduled { due_at },
             run: None,
+            replaced: None,
+        }
+    }
+
+    /// The run whose attempt may be in progress, for an update that ends it.
+    fn replaced_by_update(&self) -> Option<ReplacedRun> {
+        match (&self.state, &self.run) {
+            (
+                State::Delivering {
+                    claimed_until,
+                    claim_id,
+                },
+                Some(run),
+            ) => Some(ReplacedRun {
+                time: run.time,
+                attempts: self.attempts,
+                claimed_until: *claimed_until,
+                claim_id: claim_id.clone(),
+            }),
+            _ => self.replaced.clone(),
+        }
+    }
+
+    /// Makes `replaced` the last run. A schedule that now runs once has no last
+    /// run, so only the logs say how that attempt went.
+    fn with_end_of_replaced(
+        &self,
+        replaced: &ReplacedRun,
+        error: Option<String>,
+        finished_at: Timestamp,
+    ) -> Self {
+        let last = PastRun {
+            time: replaced.time,
+            attempts: replaced.attempts,
+            finished_at,
+            error,
+        };
+        Self {
+            run: self.run.as_ref().map(|run| Run {
+                time: run.time,
+                last: Some(last),
+            }),
+            replaced: None,
+            ..self.clone()
+        }
+    }
+
+    /// For the time after the claim of the replaced run. Nobody has stored its
+    /// outcome, so its server has probably crashed.
+    fn without_replaced(&self) -> Self {
+        match &self.replaced {
+            Some(replaced) => {
+                let error = Some(UNKNOWN_OUTCOME.to_owned());
+                self.with_end_of_replaced(replaced, error, replaced.claimed_until)
+            }
+            None => self.clone(),
         }
     }
 
@@ -634,6 +743,7 @@ impl Progress {
     fn with_state(&self, state: State) -> Self {
         Self {
             state,
+            replaced: None,
             ..self.clone()
         }
     }
@@ -661,6 +771,7 @@ mod tests {
                 last_error: None,
                 state,
                 run: None,
+                replaced: None,
             },
             ..test_schedule("s")
         }
@@ -1218,5 +1329,83 @@ mod tests {
         assert_eq!(updated.timing_since, seconds(NOW + 8));
         assert_eq!(updated.created_at, schedule.created_at);
         assert_eq!(updated.id, schedule.id);
+    }
+
+    fn first_run(time: i64) -> FirstRun {
+        FirstRun {
+            fire_at: seconds(time),
+            delay: Duration::ZERO,
+            time: Some(seconds(time)),
+        }
+    }
+
+    /// Changes the times twice during an attempt whose claim runs out at 1030.
+    /// The run at `time` is the first of the new times.
+    fn updated_twice_during_an_attempt(time: i64) -> Schedule {
+        let running = after(&recurring(), claim(), NOW + 5);
+        let request = running.request.clone();
+        let once = running.with_timing(request.clone(), &first_run(NOW + 6), seconds(NOW + 6));
+        once.with_timing(request, &first_run(time), seconds(NOW + 7))
+    }
+
+    #[test]
+    fn a_second_new_timing_waits_for_the_attempt_in_progress() {
+        for (time, due_at) in [(NOW + 7, NOW + 30), (NOW + 60, NOW + 60)] {
+            let updated = updated_twice_during_an_attempt(time);
+            assert_eq!(updated.progress.due_at(), Some(seconds(due_at)));
+            assert_eq!(updated.progress.attempts, 0);
+        }
+    }
+
+    #[test]
+    fn a_replaced_run_becomes_the_last_one_when_its_attempt_ends() {
+        let updated = updated_twice_during_an_attempt(NOW + 60);
+        let new = ClaimId::from("new".to_owned());
+        for (outcome, error) in [
+            (Transition::Accept, None),
+            (fail(), Some("status 503".to_owned())),
+            (reject(), Some("status 400".to_owned())),
+        ] {
+            let progress = updated.end_attempt(&new, outcome, seconds(NOW + 9));
+            let progress = progress.unwrap();
+            assert_eq!(progress.state, updated.progress.state);
+            assert_eq!((progress.attempts, &progress.replaced), (0, &None));
+            let last = PastRun {
+                time: seconds(NOW),
+                attempts: 1,
+                finished_at: seconds(NOW + 9),
+                error,
+            };
+            let run = progress.run.clone().unwrap();
+            assert_eq!((run.time, run.last), (seconds(NOW + 60), Some(last)));
+
+            // Nothing is in progress any more, so the next update need not wait.
+            let ended = Schedule {
+                progress,
+                ..updated.clone()
+            };
+            let request = ended.request.clone();
+            let again = ended.with_timing(request, &first_run(NOW + 10), seconds(NOW + 10));
+            assert_eq!(again.progress.due_at(), Some(seconds(NOW + 10)));
+        }
+
+        let other = ClaimId::from("old".to_owned());
+        let at = seconds(NOW + 9);
+        assert_eq!(updated.end_attempt(&other, Transition::Accept, at), None);
+        let cancelled = after(&updated, Transition::Cancel, NOW + 8);
+        assert_eq!(cancelled.progress.replaced, None);
+        assert_eq!(cancelled.end_attempt(&new, Transition::Accept, at), None);
+    }
+
+    #[test]
+    fn a_replaced_run_without_a_known_outcome_says_so() {
+        let updated = updated_twice_during_an_attempt(NOW + 60);
+        let claimed = after(&updated, claim(), NOW + 60);
+        assert_eq!(claimed.progress.replaced, None);
+        assert_eq!(claimed.progress.attempts, 1);
+        let last = run_of(&claimed).1.unwrap();
+        assert_eq!((last.time, last.attempts), (seconds(NOW), 1));
+        assert_eq!(last.finished_at, seconds(NOW + 30));
+        assert_eq!(last.error.as_deref(), Some(UNKNOWN_OUTCOME));
     }
 }
