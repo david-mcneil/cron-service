@@ -175,7 +175,11 @@ impl Targets {
             },
         };
         // Stored first, so that a code which arrives always works.
-        self.storage.put(tenant, &target).await?;
+        let confirmed = self.storage.put_unless_confirmed(tenant, &target).await?;
+        if let Some(confirmed) = confirmed {
+            // The tenant has returned an earlier code since the list was read.
+            return Ok(confirmed);
+        }
         let message = Target {
             input: message(&url, &code),
             url,
@@ -342,7 +346,8 @@ mod tests {
                     expires_at: seconds(2000),
                 },
             };
-            targets.storage.put(&tenant, &target).await.unwrap();
+            let put = targets.storage.put_unless_confirmed(&tenant, &target);
+            put.await.unwrap();
         }
         let another = targets.register(&tenant, url.join("100").unwrap()).await;
         assert!(matches!(another, Err(TargetError::TooMany)));

@@ -55,7 +55,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 
 ```json
 {
-  "ScheduleExpression": "at(2027-01-05T13:00:00)",
+  "ScheduleExpression": "cron(0 9 ? * MON-FRI *)",
   "ScheduleExpressionTimezone": "Europe/Berlin",
   "FlexibleTimeWindow": { "Mode": "FLEXIBLE", "MaximumWindowInMinutes": 15 },
   "Target": {
@@ -67,6 +67,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 }
 ```
 
+- This one is a [recurring schedule](#recurring-schedules). For a single event, `ScheduleExpression` has the form `at(yyyy-mm-ddThh:mm:00)`, with a time that is at most 366 days ahead.
 - `ScheduleExpressionTimezone` is a name from the [IANA database](https://www.iana.org/time-zones), and `UTC` if it is left out. All other times, in requests and in answers, are in UTC.
 - Times in requests are whole minutes: their seconds have to be `00`.
 - An event is still accepted up to two minutes after its time or the end of its window, and is then delivered at once.
@@ -86,7 +87,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 - `rate(5 minutes)`: a number of minutes, hours or days. The first run is at `StartDate`, or at once if there is none.
 - `cron(0 9 ? * MON-FRI *)`: the fields are minutes, hours, day of month, month, day of week and year. Days of the week are `SUN` to `SAT` or 1 to 7, where 1 is Sunday. One of the two fields for days has to be `?`. Lists, ranges and steps such as `0/15` work; `L`, `W` and `#` do not.
 
-`StartDate` and `EndDate`, such as `2027-01-05T13:00:00`, are optional and limit the times of the runs. Both are included, and both are in UTC whatever the time zone.
+`StartDate` and `EndDate`, such as `2027-01-05T13:00:00`, are optional and limit the times of the runs. `StartDate` can be at most 366 days ahead. Both are included, and both are in UTC whatever the time zone.
 
 Where clocks change, a `cron` rule follows the clocks of its time zone:
 
@@ -108,7 +109,7 @@ Where clocks change, a `cron` rule follows the clocks of its time zone:
 
 - **If the times stay the same** (the expression, its time zone, the window and the dates), the present run goes on. An event that is waiting for a retry is sent with the new target, input and retry policy, and its attempts so far count.
 - **If the times change,** the present run gets no further attempts, and the schedule starts again with the new times. A `rate` without a `StartDate` runs at once. If an attempt is in progress, the first new run waits until that attempt must have ended, which can take 30 seconds.
-- **The `EventId` stays.** A target that has handled an event ignores it if it comes again after an update.
+- **The `EventId` of a one-time event stays,** also if its time changes. A target that has handled the event ignores it if it comes again after an update. A recurring schedule has another `EventId` for each run. It keeps the present one if its times stay the same.
 - **Status 409** means that the schedule has finished or was cancelled, or that a one-time event is being delivered at this moment.
 
 ### Listing schedules

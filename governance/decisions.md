@@ -17,10 +17,12 @@ What was chosen and what was left out. An agent does not reopen these on its own
 | D-ENG-9 | Waiting events are not written to. | P-REL-11, and a backlog in memory. |
 | D-ENG-10 | The public interface of the Rust library may change at any time. | Only the HTTP API and the stored form have to stay compatible. |
 | D-ENG-11 | The licence is MIT. | |
+| D-AGT-8 | Rules for hosts are in the table and take effect within about a minute. They are not in the configuration, and not read for each attempt. | Blocking a host needs no restart, and no attempt waits for the table. |
+| D-AGT-12 | Hosts that the operator allows need no registration. | Services that show nobody what they receive can be used. Every tenant can use every URL there. |
 
 ## Chosen by an agent, to be confirmed
 
-These were made while building, and explained in the documents. An engineer should confirm or change each of them once.
+These were made while building, and explained in the documents. An engineer should confirm or change each of them once. Those that were confirmed are in the table above, with the ID they had here.
 
 | ID | Choice | Instead of | Consequence |
 |---|---|---|---|
@@ -30,11 +32,9 @@ These were made while building, and explained in the documents. An engineer shou
 | D-AGT-4 | Limits hold for each server | Limits for the whole fleet | No coordination, and totals that depend on the number of servers |
 | D-AGT-5 | Every server keeps all API keys in memory | Reading a key for each request | A removed key works for up to about a minute |
 | D-AGT-6 | Only HTTPS and public addresses | Leaving this to the network | Internal targets are not possible |
-| D-AGT-8 | Rules for hosts are in the table and take effect within about a minute | Rules in the configuration, or read for each attempt | Blocking a host needs no restart, and no attempt waits for the table |
 | D-AGT-9 | Every host can be used unless a rule blocks it | Only allowed hosts, which `only_allowed_hosts` turns on | Tenants need no operator to add a target |
 | D-AGT-10 | Signatures use a secret for each tenant and origin, calculated from one key | Stored secrets, or a public key | No reads during a delivery. The key in the configuration is a secret of the whole service. |
 | D-AGT-11 | A tenant returns a code that was sent to its target | The target answers the code itself | Every target works without a change. Somebody has to look at what it received. |
-| D-AGT-12 | Hosts that the operator allows need no registration | Registering everything | Services that show nobody what they receive can be used. Every tenant can use every URL there. |
 | D-AGT-7 | A schedule with an unknown field is refused | Ignoring the field | P-OPS-1 |
 
 ## Accepted gaps
@@ -46,5 +46,6 @@ These were made while building, and explained in the documents. An engineer shou
 | D-GAP-4 | Nobody is told when an event fails. | Tenants have to ask for failed schedules. |
 | D-GAP-5 | All tenants share all servers, shards and one table. | A fault can reach everybody. There are no cells and no shuffle sharding. |
 | D-GAP-6 | The service runs in one region. | It stops if the region is lost. |
+| D-GAP-7 | There is no limit on how many schedules a tenant can have pending. | Only the request rate holds back a tenant that fills the table. |
 
 "Accepted" means that the gap is known and documented. No engineer has formally accepted these yet.

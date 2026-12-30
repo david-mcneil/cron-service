@@ -5,8 +5,10 @@ use thiserror::Error;
 
 use super::Timestamp;
 
-/// How far ahead an event can be scheduled. Pending schedules take up storage
-/// until they finish, so there has to be some bound.
+/// How far ahead a caller can place an event or the start of a recurring
+/// schedule. Pending schedules take up storage until they finish, and a time
+/// beyond this is probably a mistake. A `cron` rule can have its first run
+/// later, such as one for 29 February.
 const MAX_AHEAD: Duration = Duration::from_secs(366 * 24 * 60 * 60);
 
 const MAX_LENGTH: Duration = Duration::from_secs(24 * 60 * 60);

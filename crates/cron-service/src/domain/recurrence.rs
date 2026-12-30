@@ -238,6 +238,18 @@ mod tests {
     }
 
     #[test]
+    fn only_the_start_has_to_be_within_a_year() {
+        let utc = |text| Timestamp::parse_utc(text).unwrap();
+        let now = utc("2028-03-01T00:00:00");
+        let mut leap_days = recurrence("cron(0 0 29 2 ? *)");
+        let first = leap_days.first_run(now, &Zone::UTC, 0.0).unwrap();
+        assert_eq!(first.fire_at, utc("2032-02-29T00:00:00"));
+        leap_days.start = Some(utc("2030-01-01T00:00:00"));
+        let refused = leap_days.first_run(now, &Zone::UTC, 0.0);
+        assert_eq!(refused, Err(WindowError::TooFarAhead));
+    }
+
+    #[test]
     fn the_first_run_is_picked_from_the_window() {
         let mut hourly = recurrence("cron(0 * * * ? *)");
         let first = |recurrence: &Recurrence| recurrence.first_run(seconds(5), &Zone::UTC, 1.0);

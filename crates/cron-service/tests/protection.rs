@@ -97,6 +97,12 @@ fn body(url: &str, input: &str) -> Value {
     })
 }
 
+/// For schedules that must not run during a test.
+fn in_days(days: u64) -> String {
+    let time = jiff::Timestamp::now() + Duration::from_secs(24 * 60 * 60 * days);
+    time.strftime("%Y-%m-%dT00:00:00").to_string()
+}
+
 /// Whether somebody has connected since the last call.
 fn was_reached(listener: &TcpListener) -> bool {
     match listener.accept() {
@@ -204,7 +210,7 @@ async fn a_tenant_cannot_reach_the_schedules_of_another() {
     let later = |input: &str| {
         let mut body = body("https://example.com/", input);
         body["ScheduleExpression"] = "rate(1 day)".into();
-        body["StartDate"] = "2027-12-01T00:00:00".into();
+        body["StartDate"] = in_days(300).into();
         body
     };
     let path = "/schedules/invoice";
@@ -270,7 +276,7 @@ async fn an_operator_decides_which_hosts_can_be_used() {
     let create = async |server: &TestServer, name: &str, host: &str| {
         let mut body = body(&format!("https://{host}/"), "{}");
         body["ScheduleExpression"] = "rate(1 day)".into();
-        body["StartDate"] = "2027-12-01T00:00:00".into();
+        body["StartDate"] = in_days(300).into();
         let path = format!("/schedules/{name}");
         let (status, _) = server.call(ACME.0, Method::POST, &path, Some(&body)).await;
         status
@@ -342,7 +348,7 @@ async fn events_go_only_to_targets_that_the_tenant_has_confirmed() {
         let path = format!("/schedules/{name}");
         let mut body = body(url, "{}");
         body["ScheduleExpression"] = "rate(1 day)".into();
-        body["StartDate"] = "2027-12-01T00:00:00".into();
+        body["StartDate"] = in_days(300).into();
         post(key, &path, body).await
     };
     let (ok, refused) = (StatusCode::OK, StatusCode::BAD_REQUEST);
@@ -426,7 +432,7 @@ async fn a_call_can_be_repeated_after_its_target_was_removed() {
 
     let mut update = body(&hooks, "{}");
     update["ScheduleExpression"] = "rate(1 day)".into();
-    update["StartDate"] = "2027-12-01T00:00:00".into();
+    update["StartDate"] = in_days(300).into();
     let mut create = update.clone();
     create["ClientToken"] = "t".into();
     let (ok, refused) = (StatusCode::OK, StatusCode::BAD_REQUEST);
@@ -434,7 +440,7 @@ async fn a_call_can_be_repeated_after_its_target_was_removed() {
         let path = format!("/schedules/{name}");
         assert_eq!(call(Method::POST, &path, &create).await.0, ok);
     }
-    update["EndDate"] = "2027-12-05T00:00:00".into();
+    update["EndDate"] = in_days(305).into();
     let updated = call(Method::PUT, "/schedules/updated", &update).await;
     assert_eq!(updated.0, ok);
     let path = format!("/targets?Url={hooks}");

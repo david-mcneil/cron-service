@@ -69,15 +69,30 @@ impl TargetStorage {
         Ok(stored.filter(|stored| is_valid(&stored.target, now)))
     }
 
-    /// Stores a target in place of the one with the same URL. Fails with
-    /// [`StorageError::Conflict`] if that has changed at the same time.
-    pub async fn put(&self, tenant: &Name, target: &RegisteredTarget) -> Result<(), StorageError> {
+    /// Stores a target in place of the one with the same URL. If that is
+    /// confirmed, it stays and is returned. Fails with
+    /// [`StorageError::Conflict`] if it has changed at the same time.
+    pub async fn put_unless_confirmed(
+        &self,
+        tenant: &Name,
+        target: &RegisteredTarget,
+    ) -> Result<Option<RegisteredTarget>, StorageError> {
         let key = key_of(tenant, &target.url);
         let condition = match self.store.get(&key).await? {
-            Some(item) => Condition::Unchanged(item.version),
+            Some(item) => {
+                let condition = Condition::Unchanged(item.version.clone());
+                // One that cannot be read is replaced.
+                if let Ok(stored) = decode(item)
+                    && stored.target.is_confirmed()
+                {
+                    return Ok(Some(stored.target));
+                }
+                condition
+            }
             None => Condition::Absent,
         };
-        self.write(&key, target, condition).await
+        self.write(&key, target, condition).await?;
+        Ok(None)
     }
 
     /// Stores what has become of `current`, unless it has changed since it was
@@ -200,7 +215,8 @@ mod tests {
                 expires_at: seconds(10),
             },
         };
-        storage.put(&tenant, &pending).await.unwrap();
+        let put = async || storage.put_unless_confirmed(&tenant, &pending).await;
+        assert_eq!(put().await, Ok(None));
         let stored = storage.get(&tenant, &url, seconds(9)).await.unwrap();
         let stored = stored.unwrap();
         assert_eq!(stored.target, pending);
@@ -209,11 +225,13 @@ mod tests {
 
         let confirmed = RegisteredTarget {
             state: Registration::Confirmed,
-            ..pending
+            ..pending.clone()
         };
         let replace = async || storage.replace(&tenant, &stored, &confirmed).await;
         assert_eq!(replace().await, Ok(()));
         assert_eq!(replace().await, Err(StorageError::Conflict));
+        // A new code that was asked for before the old one was returned.
+        assert_eq!(put().await, Ok(Some(confirmed.clone())));
         let later = seconds(1_000_000);
         assert_eq!(storage.list(&tenant, later).await, Ok(vec![confirmed]));
         assert_eq!(storage.list(&name("globex"), later).await, Ok(vec![]));

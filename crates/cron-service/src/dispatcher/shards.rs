@@ -67,6 +67,7 @@ impl HeldShards {
     }
 }
 
+#[derive(Clone)]
 struct HeldLease {
     until: Timestamp,
     version: Version,
@@ -123,12 +124,22 @@ impl ShardLeases {
             return;
         }
         self.next_refresh = started + self.random.around(self.lease_length / 3);
-        if let Err(error) = self.refresh(self.clock.now()).await {
-            tracing::warn!(%error, "could not read the shard leases");
+        match self.refresh(self.clock.now()).await {
+            Ok(false) => {}
+            Ok(true) => {
+                let shards: Vec<_> = self.held.keys().collect();
+                tracing::info!(
+                    ?shards,
+                    count = shards.len(),
+                    "the shards of this server changed"
+                );
+            }
+            Err(error) => tracing::warn!(%error, "could not read the shard leases"),
         }
     }
 
-    async fn refresh(&mut self, now: Timestamp) -> Result<(), StorageError> {
+    /// Returns whether this server holds other shards than before.
+    async fn refresh(&mut self, now: Timestamp) -> Result<bool, StorageError> {
         let stored = self.storage.list().await?;
         let wanted = self.choose(&stored, now);
         let entry = stored.servers.get(&self.id).map(|entry| &entry.version);
@@ -171,22 +182,15 @@ impl ShardLeases {
                 Err(error) => {
                     tracing::warn!(shard, %error, "could not write a shard lease");
                     // An earlier lease on the shard still counts until it ends.
-                    if let Some(previous) = self.held.remove(&shard) {
-                        held.insert(shard, previous);
+                    if let Some(previous) = self.held.get(&shard) {
+                        held.insert(shard, previous.clone());
                     }
                 }
             }
         }
-        if !held.keys().eq(self.held.keys()) {
-            let shards: Vec<_> = held.keys().collect();
-            tracing::info!(
-                ?shards,
-                count = shards.len(),
-                "the shards of this server changed"
-            );
-        }
+        let has_changed = !held.keys().eq(self.held.keys());
         self.held = held;
-        Ok(())
+        Ok(has_changed)
     }
 
     /// The shards to lease or keep, going by what is in the table.
@@ -318,7 +322,13 @@ fn quotas<'a>(
 
 #[cfg(test)]
 mod tests {
-    use kv::MemoryStore;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    use async_trait::async_trait;
+    use kv::{
+        Attributes, Changes, Condition, IndexPage, IndexQuery, Key, KvError, KvStore, MemoryStore,
+        Page, PartitionQuery, StoredItem,
+    };
 
     use super::*;
     use crate::clock::TokioClock;
@@ -494,6 +504,71 @@ mod tests {
             run(&mut servers, Duration::from_secs(1)).await;
             assert_eq!(held(&servers), before);
         }
+    }
+
+    /// Lets every write fail once `is_full` is set, as if the table was throttled.
+    struct Throttled {
+        store: Arc<MemoryStore>,
+        is_full: AtomicBool,
+    }
+
+    #[async_trait]
+    impl KvStore for Throttled {
+        async fn get(&self, key: &Key) -> Result<Option<StoredItem>, KvError> {
+            self.store.get(key).await
+        }
+
+        async fn query(&self, query: &PartitionQuery) -> Result<Page, KvError> {
+            self.store.query(query).await
+        }
+
+        async fn query_index(&self, query: &IndexQuery) -> Result<IndexPage, KvError> {
+            self.store.query_index(query).await
+        }
+
+        async fn put(
+            &self,
+            key: &Key,
+            attributes: Attributes,
+            condition: Condition,
+        ) -> Result<Version, KvError> {
+            if self.is_full.load(Relaxed) {
+                return Err(KvError::Unavailable("throttled".to_owned()));
+            }
+            self.store.put(key, attributes, condition).await
+        }
+
+        async fn update(
+            &self,
+            key: &Key,
+            changes: Changes,
+            version: &Version,
+        ) -> Result<Version, KvError> {
+            self.store.update(key, changes, version).await
+        }
+
+        async fn delete(&self, key: &Key, version: &Version) -> Result<(), KvError> {
+            self.store.delete(key, version).await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_renewal_does_not_count_as_a_change() {
+        let fixture = Fixture::new();
+        let store = Arc::new(Throttled {
+            store: fixture.store.clone(),
+            is_full: AtomicBool::new(false),
+        });
+        let mut server = ShardLeases {
+            storage: LeaseStorage::new(store.clone()),
+            ..fixture.server()
+        };
+        let now = fixture.clock.now();
+        assert_eq!(server.refresh(now).await, Ok(true));
+        assert_eq!(server.refresh(now).await, Ok(false));
+        store.is_full.store(true, Relaxed);
+        assert_eq!(server.refresh(now).await, Ok(false));
+        assert_eq!(held_now(&server).len(), 16);
     }
 
     #[tokio::test(start_paused = true)]
