@@ -9,13 +9,15 @@ use std::time::Duration;
 
 use thiserror::Error;
 use tokio::sync::Semaphore;
+use tokio::time::Instant;
 use url::Url;
 
 use crate::clock::Clock;
 use crate::delivery::{DeliveryError, HttpDelivery, TargetPolicy};
-use crate::domain::{HostAccess, KeyHash, Name, RegisteredTarget, Registration, Target};
+use crate::domain::{Host, HostAccess, KeyHash, Name, RegisteredTarget, Registration, Target};
 use crate::random::Random;
-use crate::slots::Slots;
+use crate::rate_limit::RateLimits;
+use crate::slots::{Slot, Slots};
 use crate::storage::{StorageError, TargetStorage};
 
 /// How long a code can be returned.
@@ -32,6 +34,16 @@ const CODE_TIMEOUT: Duration = Duration::from_secs(4);
 /// a thread to look up the host.
 pub const CODES_AT_ONCE: usize = 50;
 const CODES_AT_ONCE_PER_TENANT: usize = 5;
+/// So that a few hosts that are slow leave room for others.
+const CODES_AT_ONCE_PER_HOST: usize = 10;
+
+/// How often a server sends codes to one host. Whoever runs it may not want them.
+/// The second pair is for each tenant. It is lower, so that one tenant alone
+/// cannot keep the others from registering targets there.
+const CODES_PER_HOST_BURST: u32 = 20;
+const CODES_PER_HOST_AND_MINUTE: f64 = 12.0;
+const CODES_PER_HOST_OF_TENANT_BURST: u32 = 5;
+const CODES_PER_HOST_OF_TENANT_AND_MINUTE: f64 = 1.0;
 
 pub struct Targets {
     storage: TargetStorage,
@@ -41,6 +53,9 @@ pub struct Targets {
     is_required: bool,
     slots: Arc<Semaphore>,
     tenant_slots: Slots<Name>,
+    host_slots: Slots<Host>,
+    host_rates: RateLimits<Host>,
+    tenant_host_rates: RateLimits<(Name, Host)>,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
 }
@@ -52,14 +67,23 @@ pub enum TargetError {
          and confirm it with the code that is sent there"
     )]
     NotRegistered,
-    #[error("the code could not be sent: {0}")]
-    NotSent(DeliveryError),
+    /// Many targets refuse what they do not know. The code may be in their logs
+    /// all the same.
+    #[error(
+        "the target did not accept the code: {0}; if the code arrived all the same, it can still \
+         be returned"
+    )]
+    NotAccepted(DeliveryError),
     #[error("the code is wrong or has run out; POST /targets sends a new one")]
     WrongCode,
     #[error("a tenant can have at most {MAX_TARGETS} targets")]
     TooMany,
+    #[error("too many codes are being sent for the tenant at the moment")]
+    TenantBusy,
     #[error("too many codes are being sent at the moment")]
-    Busy,
+    ServerBusy,
+    #[error("too many codes have been sent to this host; try again in a minute")]
+    HostBusy,
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
@@ -80,6 +104,12 @@ impl Targets {
             is_required,
             slots: Arc::new(Semaphore::new(CODES_AT_ONCE)),
             tenant_slots: Slots::new(CODES_AT_ONCE_PER_TENANT),
+            host_slots: Slots::new(CODES_AT_ONCE_PER_HOST),
+            host_rates: RateLimits::new(CODES_PER_HOST_AND_MINUTE / 60.0, CODES_PER_HOST_BURST),
+            tenant_host_rates: RateLimits::new(
+                CODES_PER_HOST_OF_TENANT_AND_MINUTE / 60.0,
+                CODES_PER_HOST_OF_TENANT_BURST,
+            ),
             clock,
             random,
         }
@@ -110,9 +140,9 @@ impl Targets {
         // It is never sent, so it would only make the same URL look different.
         url.set_fragment(None);
         let tenant_slot = self.tenant_slots.try_take(tenant);
-        let tenant_slot = tenant_slot.ok_or(TargetError::Busy)?;
+        let tenant_slot = tenant_slot.ok_or(TargetError::TenantBusy)?;
         let slot = self.slots.clone().try_acquire_owned();
-        let slot = slot.map_err(|_| TargetError::Busy)?;
+        let slot = slot.map_err(|_| TargetError::ServerBusy)?;
 
         let targets = self.list(tenant).await?;
         let existing = targets.iter().find(|target| target.url == url);
@@ -123,6 +153,7 @@ impl Targets {
         if existing.is_none() && targets.len() >= MAX_TARGETS {
             return Err(TargetError::TooMany);
         }
+        let host_slot = self.admit_code(tenant, &url)?;
         let now = self.clock.now();
         let code: String = self.random.id();
         let target = RegisteredTarget {
@@ -140,7 +171,7 @@ impl Targets {
             url,
         };
         let id: String = self.random.id();
-        let slots = Arc::new((slot, tenant_slot));
+        let slots = Arc::new((slot, tenant_slot, host_slot));
         let sending = self
             .delivery
             .send(tenant, &message, &id, Default::default(), slots);
@@ -153,8 +184,23 @@ impl Targets {
             error = sent.as_ref().err().map(ToString::to_string),
             "sent a code to a target"
         );
-        sent.map_err(TargetError::NotSent)?;
+        sent.map_err(TargetError::NotAccepted)?;
         Ok(target)
+    }
+
+    /// Counts a code that is about to be sent to the host of `url`, unless that has
+    /// had too many.
+    fn admit_code(&self, tenant: &Name, url: &Url) -> Result<Slot<Host>, TargetError> {
+        // Every URL that the policy lets through has a host.
+        let host = Host::of(url).ok_or(TargetError::HostBusy)?;
+        let slot = self.host_slots.try_take(&host);
+        let slot = slot.ok_or(TargetError::HostBusy)?;
+        let now = Instant::now();
+        let tenant_and_host = (tenant.clone(), host.clone());
+        // What the tenant may not send must not count for the host.
+        let is_admitted = self.tenant_host_rates.try_take(&tenant_and_host, now)
+            && self.host_rates.try_take(&host, now);
+        is_admitted.then_some(slot).ok_or(TargetError::HostBusy)
     }
 
     /// Confirms a target with the code that arrived there. Repeating the call
@@ -210,4 +256,118 @@ fn message(url: &Url, code: &str) -> String {
         "Message": message,
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use kv::MemoryStore;
+
+    use super::*;
+    use crate::clock::TokioClock;
+    use crate::delivery::{AllowedAddresses, Dependencies, Settings};
+    use crate::signing::Signer;
+    use crate::storage::table_schema;
+    use crate::test_support::{name, seconds};
+
+    fn new_targets() -> Targets {
+        let policy = TargetPolicy::with(AllowedAddresses::Any);
+        let clock = Arc::new(TokioClock::starting_at(seconds(1000)));
+        let random = Arc::new(Random::from_seed(1));
+        let settings = Settings {
+            timeout: Duration::from_secs(5),
+            max_idle: 0,
+        };
+        let dependencies = Dependencies {
+            policy: policy.clone(),
+            signer: Arc::new(Signer::new(Vec::new())),
+            clock: clock.clone(),
+            random: random.clone(),
+        };
+        let delivery = HttpDelivery::new(&settings, dependencies).unwrap();
+        // The store deletes what has expired by its own clock.
+        let store = MemoryStore::new(table_schema("test"));
+        let store = store.with_clock(|| std::time::UNIX_EPOCH);
+        let storage = TargetStorage::new(Arc::new(store));
+        Targets::new(storage, Arc::new(delivery), policy, true, clock, random)
+    }
+
+    /// A URL that refuses every connection.
+    fn closed(path: &str) -> Url {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        format!("http://{address}/{path}").parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_tenant_has_a_limited_number_of_targets() {
+        let (targets, tenant) = (new_targets(), name("a"));
+        let url = closed("0");
+        for number in 0..MAX_TARGETS {
+            let target = RegisteredTarget {
+                url: url.join(&number.to_string()).unwrap(),
+                created_at: seconds(0),
+                state: Registration::Pending {
+                    code_hash: String::new(),
+                    expires_at: seconds(2000),
+                },
+            };
+            targets.storage.put(&tenant, &target).await.unwrap();
+        }
+        let another = targets.register(&tenant, url.join("100").unwrap()).await;
+        assert!(matches!(another, Err(TargetError::TooMany)));
+        // A new code for one that exists.
+        let again = targets.register(&tenant, url).await;
+        assert!(matches!(again, Err(TargetError::NotAccepted(_))));
+    }
+
+    /// Other paths and ports of the host make no difference, and neither do other
+    /// tenants.
+    #[tokio::test]
+    async fn a_host_gets_few_codes_however_many_are_asked_for() {
+        let targets = new_targets();
+        let started = Instant::now();
+        let mut sent = Vec::new();
+        for tenant in ["a", "b", "c", "d", "e", "f"] {
+            let mut sent_for_tenant = 0;
+            for number in 0..7 {
+                let url = closed(&number.to_string());
+                match targets.register(&name(tenant), url).await {
+                    Err(TargetError::NotAccepted(_)) => sent_for_tenant += 1,
+                    Err(TargetError::HostBusy) => {}
+                    other => panic!("{other:?}"),
+                }
+            }
+            sent.push(sent_for_tenant);
+        }
+        // Normally this takes no time, and nothing is added while it runs.
+        let minutes = started.elapsed().as_secs_f64() / 60.0;
+        let most = |burst, rate: f64| burst + (rate * minutes) as u32;
+        let most_of_tenant = most(5, CODES_PER_HOST_OF_TENANT_AND_MINUTE);
+        assert!(sent.iter().all(|sent| *sent <= most_of_tenant), "{sent:?}");
+        assert_eq!(sent[..4], [5; 4]);
+        let total = sent.iter().sum::<u32>();
+        assert!(total <= most(20, CODES_PER_HOST_AND_MINUTE), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn an_error_says_who_has_too_many_codes_in_progress() {
+        let (targets, tenant) = (new_targets(), name("a"));
+        let url = closed("");
+        let register = async || targets.register(&tenant, url.clone()).await;
+
+        let all = targets.slots.clone();
+        let taken = all.try_acquire_many_owned(CODES_AT_ONCE as u32).unwrap();
+        assert!(matches!(register().await, Err(TargetError::ServerBusy)));
+        drop(taken);
+
+        let host = Host::of(&url).unwrap();
+        let taken = [(); CODES_AT_ONCE_PER_HOST].map(|()| targets.host_slots.try_take(&host));
+        assert!(matches!(register().await, Err(TargetError::HostBusy)));
+        drop(taken);
+
+        let taken = [(); CODES_AT_ONCE_PER_TENANT].map(|()| targets.tenant_slots.try_take(&tenant));
+        assert!(matches!(register().await, Err(TargetError::TenantBusy)));
+        drop(taken);
+        assert!(matches!(register().await, Err(TargetError::NotAccepted(_))));
+    }
 }

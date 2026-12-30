@@ -28,6 +28,7 @@ pub mod logs;
 mod metered_store;
 mod metrics;
 mod random;
+mod rate_limit;
 mod server;
 mod service;
 mod settings;

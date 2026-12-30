@@ -133,10 +133,11 @@ curl "$server/targets/confirm" -H "Authorization: Bearer $key" -d '{"Url":"https
 ```
 
 - A confirmed URL covers all paths below it, with any query: `https://example.com/hooks` covers `https://example.com/hooks/a?b=1`. One with a query covers only itself. The scheme, host and port have to be the same.
-- The code can be returned for an hour. Another `POST /targets` sends a new one. It has to be accepted with a 2xx answer within 4 seconds.
+- The code can be returned for an hour. Another `POST /targets` sends a new one. The target should accept it with a 2xx answer within 4 seconds. If it does not, the call gets status 400, and the code still works if it arrived.
 - Creating or updating a schedule for any other URL is refused with status 400.
-- Removing a target does not stop the schedules that use it.
+- Removing a target does not stop the schedules that use it. A create or update call that was accepted before can still be repeated.
 - A tenant can have 100 targets. Registering one counts as 10 requests for the rate limit.
+- A host gets few codes, because whoever runs it may not want them. A tenant can have 5 sent to one host and then one a minute, on each server. All tenants together can have 20 and then 12 a minute. Beyond that, the call gets status 429.
 - Some services show nobody what they receive, so no code can be read there. An operator can [allow such a host](#allowing-and-blocking-hosts), and then no tenant has to register it.
 - `delivery.require_registered_targets = false` turns this off, as in development mode. Registering works there too, for trying it out.
 

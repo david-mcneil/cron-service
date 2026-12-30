@@ -510,8 +510,8 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td>Which status code and message each error gets.</td>
       </tr>
       <tr>
-        <td><a href="crates/cron-service/src/api/auth.rs"><code>auth.rs</code></a>, <a href="crates/cron-service/src/api/rate_limit.rs"><code>rate_limit.rs</code></a></td>
-        <td>The API key in a request, and the limit of requests per second for each tenant.</td>
+        <td><a href="crates/cron-service/src/api/auth.rs"><code>auth.rs</code></a></td>
+        <td>The API key in a request.</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/api/request_body.rs"><code>request_body.rs</code></a></td>
@@ -805,6 +805,10 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <tr>
         <td><a href="crates/cron-service/src/targets.rs"><code>targets.rs</code></a></td>
         <td>Sends a code to a URL and confirms the target when the tenant returns it. Which URLs a target covers is in <a href="crates/cron-service/src/domain/registered_target.rs"><code>domain/registered_target.rs</code></a>.</td>
+      </tr>
+      <tr>
+        <td><a href="crates/cron-service/src/rate_limit.rs"><code>rate_limit.rs</code></a></td>
+        <td>Limits how often something happens: the requests of a tenant, and the codes that go to a host.</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/signing.rs"><code>signing.rs</code></a></td>

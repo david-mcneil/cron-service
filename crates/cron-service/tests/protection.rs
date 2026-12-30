@@ -408,3 +408,59 @@ async fn events_go_only_to_targets_that_the_tenant_has_confirmed() {
     server.call(ADMIN, Method::PUT, rule, Some(&allow)).await;
     assert_eq!(create(GLOBEX.0, "a", &hooks).await.0, ok);
 }
+
+/// A call whose answer was lost has to be repeatable, whatever has happened to
+/// the target since.
+#[tokio::test]
+async fn a_call_can_be_repeated_after_its_target_was_removed() {
+    let server = TestServer::start_with("allow_any_address = true").await;
+    let (origin, mut received) = serve_target().await;
+    let hooks = format!("{origin}/hooks");
+    let call = async |method: Method, path: &str, body: &Value| {
+        server.call(ACME.0, method, path, Some(body)).await
+    };
+    call(Method::POST, "/targets", &json!({ "Url": hooks })).await;
+    let code = received.recv().await.unwrap()["Code"].clone();
+    let confirmation = json!({ "Url": hooks, "Code": code });
+    call(Method::POST, "/targets/confirm", &confirmation).await;
+
+    let mut update = body(&hooks, "{}");
+    update["ScheduleExpression"] = "rate(1 day)".into();
+    update["StartDate"] = "2027-12-01T00:00:00".into();
+    let mut create = update.clone();
+    create["ClientToken"] = "t".into();
+    let (ok, refused) = (StatusCode::OK, StatusCode::BAD_REQUEST);
+    for name in ["created", "updated"] {
+        let path = format!("/schedules/{name}");
+        assert_eq!(call(Method::POST, &path, &create).await.0, ok);
+    }
+    update["EndDate"] = "2027-12-05T00:00:00".into();
+    let updated = call(Method::PUT, "/schedules/updated", &update).await;
+    assert_eq!(updated.0, ok);
+    let path = format!("/targets?Url={hooks}");
+    server.call(ACME.0, Method::DELETE, &path, None).await;
+
+    let (status, repeated) = call(Method::POST, "/schedules/created", &create).await;
+    assert_eq!((status, &repeated["Name"]), (ok, &json!("created")));
+    assert_eq!(
+        call(Method::PUT, "/schedules/updated", &update).await,
+        updated
+    );
+
+    // Anything else is new, and needs a target.
+    assert_eq!(
+        call(Method::POST, "/schedules/new", &create).await.0,
+        refused
+    );
+    for body in [&mut create, &mut update] {
+        body["Target"]["Input"] = "other".into();
+    }
+    assert_eq!(
+        call(Method::POST, "/schedules/created", &create).await.0,
+        refused
+    );
+    assert_eq!(
+        call(Method::PUT, "/schedules/updated", &update).await.0,
+        refused
+    );
+}

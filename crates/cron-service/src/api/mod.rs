@@ -8,7 +8,6 @@ mod admin;
 mod auth;
 mod error;
 mod json;
-mod rate_limit;
 mod request_body;
 mod targets;
 
@@ -33,18 +32,18 @@ use crate::delivery::TargetPolicy;
 use crate::domain::{KeyHash, Name};
 use crate::host_rules::HostRules;
 use crate::metrics::Metrics;
+use crate::rate_limit::RateLimits;
 use crate::service::ScheduleService;
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
 use crate::signing::Signer;
 use crate::slots::{Slot, Slots};
-use crate::targets::Targets;
+use crate::targets::{TargetError, Targets};
 
 use error::ApiError;
 use json::{
     ListRequest, ListSchedulesBody, ListSchedulesQuery, MAX_INPUT_BYTES, ScheduleBody,
     ScheduleRequestBody, SigningSecretsBody, SigningSecretsQuery,
 };
-use rate_limit::RateLimits;
 
 /// How many schedules a list call may read for each request that it counts as.
 /// Without this, a tenant within its rate limit could cause a hundred times as
@@ -141,7 +140,7 @@ struct Api {
     signer: Arc<Signer>,
     targets: Targets,
     request_timeout: Duration,
-    rate_limits: RateLimits,
+    rate_limits: RateLimits<Name>,
     slots: Semaphore,
     tenant_slots: Slots<Name>,
     metrics: Metrics,
@@ -333,7 +332,16 @@ async fn create_schedule(
     let name = parse_name(name)?;
     let (request, client_token) =
         ScheduleRequestBody::parse(&read_body(body)?)?.into_request(&api.target_policy)?;
-    api.targets.check(&tenant, &request.target.url).await?;
+    match api.targets.check(&tenant, &request.target.url).await {
+        // The target may have been removed since the call that this one repeats.
+        Err(TargetError::NotRegistered) => {
+            let token = client_token.as_deref();
+            let earlier = api.service.find_created(&tenant, &name, &request, token);
+            let schedule = earlier.await?.ok_or(TargetError::NotRegistered)?;
+            return Ok(Json(schedule.into()));
+        }
+        checked => checked?,
+    }
     let schedule = api
         .service
         .create(tenant, name, request, client_token)
@@ -350,7 +358,15 @@ async fn update_schedule(
     let name = parse_name(name)?;
     let body = ScheduleRequestBody::parse(&read_body(body)?)?;
     let request = body.into_update(&api.target_policy)?;
-    api.targets.check(&tenant, &request.target.url).await?;
+    match api.targets.check(&tenant, &request.target.url).await {
+        // As for a create call.
+        Err(TargetError::NotRegistered) => {
+            let earlier = api.service.find_updated(&tenant, &name, &request);
+            let schedule = earlier.await?.ok_or(TargetError::NotRegistered)?;
+            return Ok(Json(schedule.into()));
+        }
+        checked => checked?,
+    }
     let schedule = api.service.update(&tenant, &name, request).await?;
     Ok(Json(schedule.into()))
 }

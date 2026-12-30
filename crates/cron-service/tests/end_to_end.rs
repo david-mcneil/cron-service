@@ -582,21 +582,34 @@ async fn a_target_can_check_who_sent_an_event() {
     assert!(check(&signed.replace("42", "43")).is_err());
 }
 
+/// Many targets refuse a message that they do not know, and log it.
 #[tokio::test]
-async fn a_tenant_has_a_limited_number_of_targets() {
+async fn a_code_can_be_returned_even_if_the_target_refused_it() {
     let server = TestServer::start().await;
-    let register = async |number: u32| {
-        let url = format!("{}/dev/inbox/{number}", server.url);
-        let request = server.request(Method::POST, "/targets");
-        let response = request.json(&json!({ "Url": url })).send().await.unwrap();
-        response.status()
+    let url = format!("{}/dev/inbox/strict?status=404", server.url);
+    let post = async |path: &str, body: Value| {
+        let request = server.request(Method::POST, path).json(&body);
+        request.send().await.unwrap()
     };
-    for number in 0..100 {
-        assert_eq!(register(number).await, StatusCode::OK);
+    let refused = post("/targets", json!({ "Url": url })).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let message = refused.text().await.unwrap();
+    assert!(message.contains("404"), "{message}");
+    assert!(message.contains("can still be returned"), "{message}");
+
+    let inbox = server.inbox().await;
+    let sent: Value = serde_json::from_str(inbox[0]["Body"].as_str().unwrap()).unwrap();
+    let body = json!({ "Url": url, "Code": sent["Code"] });
+    let confirmed = post("/targets/confirm", body).await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+
+    // Codes to one host are limited, and the answer says when to come back.
+    for _ in 0..4 {
+        post("/targets", json!({ "Url": format!("{url}&a") })).await;
     }
-    assert_eq!(register(100).await, StatusCode::BAD_REQUEST);
-    // A new code for one that exists.
-    assert_eq!(register(0).await, StatusCode::OK);
+    let limited = post("/targets", json!({ "Url": format!("{url}&a") })).await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.headers()["retry-after"], "60");
 }
 
 /// The target accepts connections and never answers.

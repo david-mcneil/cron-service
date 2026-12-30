@@ -22,6 +22,8 @@ pub enum ApiError {
     RateLimited,
     /// The tenant has as many requests in progress as it may.
     TooManyAtOnce,
+    /// It takes about a minute until this host can get another code.
+    TooManyCodes(String),
     Overloaded,
     /// The request may or may not have taken effect.
     Unavailable,
@@ -58,10 +60,12 @@ impl From<TargetError> for ApiError {
     fn from(error: TargetError) -> Self {
         match error {
             TargetError::NotRegistered
-            | TargetError::NotSent(_)
+            | TargetError::NotAccepted(_)
             | TargetError::WrongCode
             | TargetError::TooMany => Self::Validation(error.to_string()),
-            TargetError::Busy => Self::TooManyAtOnce,
+            TargetError::TenantBusy => Self::TooManyAtOnce,
+            TargetError::ServerBusy => Self::Overloaded,
+            TargetError::HostBusy => Self::TooManyCodes(error.to_string()),
             TargetError::Storage(error) => error.into(),
         }
     }
@@ -75,6 +79,10 @@ impl From<StorageError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let retry_after = match &self {
+            Self::TooManyCodes(_) => "60",
+            _ => "1",
+        };
         let (status, code, message) = match self {
             Self::Validation(message) => (StatusCode::BAD_REQUEST, "ValidationException", message),
             Self::TooLarge => (
@@ -111,6 +119,11 @@ impl IntoResponse for ApiError {
                 "ThrottlingException",
                 "the tenant has too many requests in progress".to_owned(),
             ),
+            Self::TooManyCodes(message) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "ThrottlingException",
+                message,
+            ),
             Self::Overloaded => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "ServiceUnavailableException",
@@ -139,7 +152,7 @@ impl IntoResponse for ApiError {
         ) {
             response
                 .headers_mut()
-                .insert(RETRY_AFTER, HeaderValue::from_static("1"));
+                .insert(RETRY_AFTER, HeaderValue::from_static(retry_after));
         }
         response
     }

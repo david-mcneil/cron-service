@@ -123,6 +123,31 @@ impl ScheduleService {
         }
     }
 
+    /// The schedule that an earlier create call with the same details made, if
+    /// there was one.
+    pub async fn find_created(
+        &self,
+        tenant: &Name,
+        name: &Name,
+        request: &Request,
+        client_token: Option<&str>,
+    ) -> Result<Option<Schedule>, ServiceError> {
+        let stored = self.schedules.get(tenant, name, self.clock.now()).await?;
+        Ok(stored.and_then(|stored| match_repeat(stored.schedule, request, client_token).ok()))
+    }
+
+    /// The schedule, if an update with this request would change nothing.
+    pub async fn find_updated(
+        &self,
+        tenant: &Name,
+        name: &Name,
+        request: &Request,
+    ) -> Result<Option<Schedule>, ServiceError> {
+        let stored = self.schedules.get(tenant, name, self.clock.now()).await?;
+        let schedule = stored.map(|stored| stored.schedule);
+        Ok(schedule.filter(|schedule| is_repeated_update(schedule, request)))
+    }
+
     fn first_run(&self, request: &Request, now: Timestamp) -> Result<FirstRun, WindowError> {
         let fraction = self.random.fraction();
         match &request.timing {
@@ -158,10 +183,7 @@ impl ScheduleService {
         request: Request,
     ) -> Result<Schedule, ServiceError> {
         self.change(tenant, name, |current, now| {
-            // This may be a repeat of a call that did succeed, and the event may
-            // have been delivered since. A cancelled one will never be.
-            let is_cancelled = matches!(current.progress.state, State::Cancelled { .. });
-            if current.request == request && !is_cancelled {
+            if is_repeated_update(current, &request) {
                 return Ok(Change::Nothing);
             }
             current.check_update().map_err(ServiceError::CannotUpdate)?;
@@ -290,6 +312,13 @@ impl ScheduleService {
         }
         Err(StorageError::Conflict.into())
     }
+}
+
+/// Whether an update may be a repeat of one that did succeed. The event may have
+/// been delivered since. A cancelled one will never be.
+fn is_repeated_update(current: &Schedule, request: &Request) -> bool {
+    let is_cancelled = matches!(current.progress.state, State::Cancelled { .. });
+    current.request == *request && !is_cancelled
 }
 
 /// Decides whether a create call for an existing schedule is a repeat of the

@@ -62,7 +62,9 @@ All of these hold for each server. The total of a fleet is the limit times the n
 | L-FIX-15 | Targets of a tenant | `MAX_TARGETS: usize = 100` | Every new schedule and every update reads all of them |
 | L-FIX-16 | How long the code for a target can be returned | `CODE_LIFETIME: Duration = Duration::from_secs(60 * 60)` | |
 | L-FIX-17 | Time for a target to accept a code | `CODE_TIMEOUT: Duration = Duration::from_secs(4)` | Less than L-API-6, because the caller is waiting |
-| L-FIX-18 | Codes being sent at once, for all tenants and for one | `CODES_AT_ONCE: usize = 50`, `CODES_AT_ONCE_PER_TENANT: usize = 5` | Each can need a thread |
+| L-FIX-18 | Codes being sent at once, for all tenants, for one, and to one host | `CODES_AT_ONCE: usize = 50`, `CODES_AT_ONCE_PER_TENANT: usize = 5`, `CODES_AT_ONCE_PER_HOST: usize = 10` | Each can need a thread |
+| L-FIX-19 | Codes that a server sends to one host, at once and then per minute | `CODES_PER_HOST_BURST: u32 = 20`, `CODES_PER_HOST_AND_MINUTE: f64 = 12.0` | Whoever runs the host may not want them |
+| L-FIX-20 | The same for each tenant | `CODES_PER_HOST_OF_TENANT_BURST: u32 = 5`, `CODES_PER_HOST_OF_TENANT_AND_MINUTE: f64 = 1.0` | One tenant alone cannot use up L-FIX-19 |
 
 Limits that depend on each other are checked together when a server starts. `a_claim_has_to_outlast_a_delivery`, `a_lease_has_to_outlast_its_renewal`, `a_takeover_has_to_fit_in_the_margin_of_a_window` and `one_tenant_cannot_have_every_slot` test those checks.
 
