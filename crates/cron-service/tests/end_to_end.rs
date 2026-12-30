@@ -2,9 +2,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use cron_service::{Server, dev};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde_json::{Value, json};
@@ -86,8 +85,8 @@ impl TestServer {
 
 /// With 0, the event is due since the start of this minute, so at once.
 fn in_minutes(minutes: u64) -> String {
-    let time: DateTime<Utc> = (SystemTime::now() + Duration::from_secs(60 * minutes)).into();
-    time.format("at(%Y-%m-%dT%H:%M:00)").to_string()
+    let time = jiff::Timestamp::now() + Duration::from_secs(60 * minutes);
+    time.strftime("at(%Y-%m-%dT%H:%M:00)").to_string()
 }
 
 #[tokio::test]
@@ -180,7 +179,7 @@ async fn failed_events_can_be_listed() {
     assert_eq!(none["Schedules"], json!([]));
 
     for bad in [
-        "",
+        "Since=2100-01-01T00:00:00",
         "State=DELIVERED",
         "State=FAILED&MaxResults=x",
         "State=FAILED&Other=1",
@@ -403,10 +402,13 @@ async fn a_recurring_schedule_goes_on_until_it_is_cancelled() {
     assert_eq!(after_run["LastRun"]["State"], "DELIVERED");
     assert_eq!(after_run["LastRun"]["Attempts"], 2);
     assert_eq!(after_run["LastRun"]["ScheduleTime"], created["FireTime"]);
-    let time = |schedule: &Value| -> DateTime<Utc> {
+    let time = |schedule: &Value| -> jiff::Timestamp {
         schedule["FireTime"].as_str().unwrap().parse().unwrap()
     };
-    assert_eq!((time(&after_run) - time(&created)).num_seconds(), 60);
+    assert_eq!(
+        time(&after_run).duration_since(time(&created)).as_secs(),
+        60
+    );
 
     // Both attempts are for the same run, which is not the next one.
     let inbox = server.inbox().await;
@@ -420,4 +422,93 @@ async fn a_recurring_schedule_goes_on_until_it_is_cancelled() {
     let request = server.request(Method::DELETE, "/schedules/a");
     let cancelled: Value = request.send().await.unwrap().json().await.unwrap();
     assert_eq!(cancelled["State"], "CANCELLED");
+}
+
+#[tokio::test]
+async fn a_schedule_can_be_updated() {
+    let server = TestServer::start().await;
+    let put = async |body: &Value| {
+        let request = server.request(Method::PUT, "/schedules/a").json(body);
+        let response = request.send().await.unwrap();
+        (response.status(), response.json::<Value>().await.unwrap())
+    };
+    let mut body = server.body(60, "old");
+    assert_eq!(put(&body).await.0, StatusCode::BAD_REQUEST);
+    body.as_object_mut().unwrap().remove("ClientToken");
+    assert_eq!(put(&body).await.0, StatusCode::NOT_FOUND);
+    let created: Value = server.create("a", &body).await.json().await.unwrap();
+
+    body["Target"]["Url"] = json!(format!("{}/dev/inbox/new", server.url));
+    let (status, updated) = put(&body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["Target"]["Url"], body["Target"]["Url"]);
+    assert_eq!(updated["FireTime"], created["FireTime"]);
+    assert_eq!(updated["EventId"], created["EventId"]);
+    assert_eq!(server.get("a").await, updated);
+
+    body["ScheduleExpression"] = json!(in_minutes(0));
+    assert_eq!(put(&body).await.0, StatusCode::OK);
+    server.wait_for_state("a", "DELIVERED").await;
+    let inbox = server.inbox().await;
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0]["Path"], "new");
+
+    body["ScheduleExpression"] = json!(in_minutes(5));
+    let (status, error) = put(&body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+}
+
+#[tokio::test]
+async fn an_operator_can_list_and_stop_the_schedules_of_a_tenant() {
+    let server = TestServer::start().await;
+    for name in ["a", "b", "c"] {
+        let created = server.create(name, &server.body(60, "never")).await;
+        assert_eq!(created.status(), StatusCode::OK);
+    }
+    let send = async |method: Method, path: &str, key: &str| {
+        let request = server
+            .client
+            .request(method, format!("{}{path}", server.url));
+        let response = request.bearer_auth(key).send().await.unwrap();
+        (response.status(), response.json::<Value>().await.unwrap())
+    };
+    let names = |list: &Value| -> Vec<String> {
+        let schedules = list["Schedules"].as_array().unwrap().iter();
+        schedules
+            .map(|schedule| schedule["Name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (_, first) = send(Method::GET, "/schedules?MaxResults=2", dev::API_KEY).await;
+    let token = first["NextToken"].as_str().unwrap();
+    let path = format!("/schedules?MaxResults=2&NextToken={token}");
+    let (_, second) = send(Method::GET, &path, dev::API_KEY).await;
+    let mut listed = [names(&first), names(&second)].concat();
+    listed.sort();
+    assert_eq!(listed, ["a", "b", "c"]);
+    assert!(second["NextToken"].is_null());
+
+    let path = "/admin/tenants/dev/schedules";
+    let (status, all) = send(Method::GET, path, dev::ADMIN_KEY).await;
+    assert_eq!((status, names(&all).len()), (StatusCode::OK, 3));
+    let (status, _) = send(Method::DELETE, path, dev::API_KEY).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, stopped) = send(Method::DELETE, path, dev::ADMIN_KEY).await;
+    assert_eq!((status, stopped), (StatusCode::OK, json!({ "Stopped": 3 })));
+    for name in ["a", "b", "c"] {
+        assert_eq!(server.get(name).await["State"], "CANCELLED");
+    }
+    for (method, path) in [
+        (Method::GET, "/admin/tenants/a%20b/schedules"),
+        (Method::GET, "/admin/tenants/%FF/schedules"),
+        (Method::DELETE, "/admin/tenants/dev/schedules?NextToken=x"),
+        (Method::DELETE, "/admin/tenants/dev/schedules?State=FAILED"),
+        (Method::GET, "/schedules?Since=2027-01-05T13:00:00"),
+    ] {
+        let key = match path.starts_with("/admin") {
+            true => dev::ADMIN_KEY,
+            false => dev::API_KEY,
+        };
+        let (status, _) = send(method, path, key).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+    }
 }

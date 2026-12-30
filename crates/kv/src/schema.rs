@@ -9,7 +9,7 @@ const MAX_KEY_BYTES: usize = 1023;
 /// DynamoDB's limit on an index sort key.
 const MAX_INDEXED_STRING_BYTES: usize = 1024;
 /// Cosmos DB may hold numbers as 64-bit floats, which are exact up to 2^53.
-const MAX_INTEGER: i64 = 1 << 53;
+pub const MAX_INTEGER: i64 = 1 << 53;
 
 /// Describes a table, and checks requests against rules that hold on every
 /// supported store. Stores call the checks before doing anything else, so a

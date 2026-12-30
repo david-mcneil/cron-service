@@ -1,7 +1,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDateTime, SecondsFormat, Timelike};
+use jiff::civil::DateTime;
 use serde::{Deserialize, Serialize};
 
 use super::Zone;
@@ -42,11 +42,10 @@ impl Timestamp {
 
     /// Reads a time such as `2027-01-05T13:00:00`, which is a moment only
     /// together with a time zone.
-    pub fn parse_local(text: &str) -> Option<NaiveDateTime> {
-        let time = NaiveDateTime::parse_from_str(text, LOCAL_FORMAT).ok()?;
-        // The parser also accepts spaces and missing zeros, and a 60th second,
-        // which it returns as more than a second's worth of nanoseconds.
-        let is_exact = time.nanosecond() == 0 && time.format(LOCAL_FORMAT).to_string() == text;
+    pub fn parse_local(text: &str) -> Option<DateTime> {
+        let time = DateTime::strptime(LOCAL_FORMAT, text).ok()?;
+        // The parser also accepts spaces, missing zeros and a 60th second.
+        let is_exact = time.strftime(LOCAL_FORMAT).to_string() == text;
         is_exact.then_some(time)
     }
 
@@ -57,14 +56,14 @@ impl Timestamp {
 
     /// What clocks in `zone` show, in the form that [`Timestamp::parse_local`]
     /// reads. Drops the milliseconds.
-    pub fn format_local(self, zone: Zone) -> String {
+    pub fn format_local(self, zone: &Zone) -> String {
         zone.local(self)
-            .map(|time| time.format(LOCAL_FORMAT).to_string())
+            .map(|time| time.strftime(LOCAL_FORMAT).to_string())
             .unwrap_or_default()
     }
 
     pub fn format_utc(self) -> String {
-        self.format_local(Zone::UTC)
+        self.format_local(&Zone::UTC)
     }
 }
 
@@ -74,9 +73,9 @@ fn to_millis(duration: Duration) -> i64 {
 
 impl fmt::Display for Timestamp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match DateTime::from_timestamp_millis(self.0) {
-            Some(time) => f.write_str(&time.to_rfc3339_opts(SecondsFormat::Millis, true)),
-            None => write!(f, "{} ms", self.0),
+        match jiff::Timestamp::from_millisecond(self.0) {
+            Ok(time) => write!(f, "{time:.3}"),
+            Err(_) => write!(f, "{} ms", self.0),
         }
     }
 }

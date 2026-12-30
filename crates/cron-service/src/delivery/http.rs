@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-use std::io;
-use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -11,6 +9,7 @@ use reqwest::{Client, Response, StatusCode, redirect, retry};
 use serde::de::IgnoredAny;
 use tokio::time::Instant;
 
+use super::lookup::{LookUp, Lookups, look_up};
 use super::{Deliver, DeliveryError, HeldSlots, TargetPolicy};
 use crate::domain::Schedule;
 
@@ -51,6 +50,7 @@ pub struct HttpTarget {
     client: Client,
     policy: TargetPolicy,
     kept_hosts: KeptHosts,
+    lookups: Arc<Lookups>,
 }
 
 impl HttpTarget {
@@ -70,6 +70,11 @@ impl HttpTarget {
         max_idle: usize,
         look_up: LookUp,
     ) -> Result<Self, reqwest::Error> {
+        let lookups = Arc::new(Lookups::new(look_up));
+        let resolver = PolicyResolver {
+            policy,
+            lookups: lookups.clone(),
+        };
         let client = Client::builder()
             .user_agent(concat!("cron-service/", env!("CARGO_PKG_VERSION")))
             .timeout(timeout)
@@ -80,7 +85,7 @@ impl HttpTarget {
             .redirect(redirect::Policy::none())
             // A proxy would look up names itself, which bypasses the policy.
             .no_proxy()
-            .dns_resolver(Arc::new(PolicyResolver { policy, look_up }))
+            .dns_resolver(Arc::new(resolver))
             .pool_max_idle_per_host(max_idle)
             .pool_idle_timeout(MAX_IDLE_TIME)
             .build()?;
@@ -88,6 +93,7 @@ impl HttpTarget {
             client,
             policy,
             kept_hosts: KeptHosts::default(),
+            lookups,
         })
     }
 }
@@ -118,7 +124,14 @@ impl Deliver for HttpTarget {
         let response = SLOTS
             .scope(slots.clone(), request.send())
             .await
-            .map_err(|error| describe(&error))?;
+            .map_err(|error| {
+                if error.is_connect()
+                    && let Some(name) = target.url.host_str()
+                {
+                    self.lookups.forget(name);
+                }
+                describe(&error)
+            })?;
         let status = response.status();
         // Only the status matters, so the outcome does not wait for the body.
         // The slots do. Otherwise targets that never send all of it could use
@@ -207,53 +220,37 @@ fn classify(status: StatusCode) -> Result<(), DeliveryError> {
     })
 }
 
-/// Looks up host names and drops the addresses that the policy refuses.
+/// Drops the addresses of a host that the policy refuses.
 ///
 /// The check is made on the addresses that the connection will use. Checking
 /// the name beforehand would leave a gap in which its owner could point it at
 /// a different address.
-///
-/// The system's lookup occupies a thread until it returns, which can take much
-/// longer than anybody waits for it, and nothing can stop it. It keeps the slots
-/// of its delivery until then. Otherwise names that never resolve could use up
-/// the threads that all tenants share.
 struct PolicyResolver {
     policy: TargetPolicy,
-    look_up: LookUp,
-}
-
-type LookUp = fn(&str) -> io::Result<Vec<SocketAddr>>;
-
-fn look_up(name: &str) -> io::Result<Vec<SocketAddr>> {
-    Ok((name, 0).to_socket_addrs()?.collect())
+    lookups: Arc<Lookups>,
 }
 
 impl Resolve for PolicyResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let (policy, look_up) = (self.policy, self.look_up);
+        let (policy, lookups) = (self.policy, self.lookups.clone());
         let slots = SLOTS.try_with(HeldSlots::clone);
         Box::pin(async move {
-            let slots = slots?;
-            let lookup = tokio::task::spawn_blocking(move || {
-                let addresses = look_up(name.as_str());
-                drop(slots);
-                addresses
-            });
-            let addresses: Vec<_> = lookup
-                .await??
-                .into_iter()
-                .filter(|address| policy.allows(address.ip()))
-                .collect();
-            if addresses.is_empty() {
+            let addresses = lookups.addresses(name.as_str(), slots?).await?;
+            let allowed = addresses.iter().copied();
+            let allowed: Vec<_> = allowed.filter(|a| policy.allows(a.ip())).collect();
+            if allowed.is_empty() {
                 return Err("the host name has no address that is allowed".into());
             }
-            Ok(Box::new(addresses.into_iter()) as Addrs)
+            Ok(Box::new(allowed.into_iter()) as Addrs)
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::net::SocketAddr;
+
     use axum::Router;
     use axum::http::HeaderMap;
     use axum::response::Redirect;
@@ -401,7 +398,8 @@ mod tests {
     #[tokio::test]
     async fn a_name_that_resolves_to_a_private_address_is_refused() {
         let resolve = |policy| {
-            let resolver = PolicyResolver { policy, look_up };
+            let lookups = Arc::new(Lookups::new(look_up));
+            let resolver = PolicyResolver { policy, lookups };
             SLOTS.sync_scope(no_slots(), || {
                 resolver.resolve("localhost".parse().unwrap())
             })
@@ -550,5 +548,30 @@ mod tests {
     fn the_content_type_depends_on_the_input() {
         assert_eq!(content_type(r#"{"a":1}"#), "application/json");
         assert_eq!(content_type("hello"), "text/plain; charset=utf-8");
+    }
+
+    /// Its addresses may have changed, so the next attempt asks again.
+    #[tokio::test]
+    async fn a_host_is_looked_up_again_after_it_could_not_be_reached() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+        static LOOKUPS: AtomicU32 = AtomicU32::new(0);
+        fn local(_: &str) -> io::Result<Vec<SocketAddr>> {
+            LOOKUPS.fetch_add(1, SeqCst);
+            Ok(vec![SocketAddr::from(([127, 0, 0, 1], 0))])
+        }
+        let target = HttpTarget::with_look_up(TargetPolicy::Any, Duration::from_secs(5), 0, local);
+        let target = target.unwrap();
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unreachable = closed.local_addr().unwrap().port();
+        drop(closed);
+        let url = serve(Router::new().route("/", post(async || "ok"))).await;
+        let works = url.parse::<reqwest::Url>().unwrap().port().unwrap();
+        for (port, lookups) in [(works, 1), (works, 1), (unreachable, 1), (works, 2)] {
+            let schedule = schedule_to(&format!("http://some.example:{port}/"));
+            let result = target.deliver(&schedule, no_slots()).await;
+            assert_eq!(result.is_ok(), port == works, "{result:?}");
+            assert_eq!(LOOKUPS.load(SeqCst), lookups);
+        }
     }
 }

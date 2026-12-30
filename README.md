@@ -35,15 +35,18 @@ The inbox is a target built into development mode. Add `?status=503&times=2` to 
 
 ## API
 
-Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and tenants cannot see each other's schedules. The JSON follows EventBridge Scheduler's `CreateSchedule` and `ListSchedules`.
+Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and tenants cannot see each other's schedules. The JSON follows EventBridge Scheduler's `CreateSchedule`, `UpdateSchedule` and `ListSchedules`.
 
 | Request | Effect |
 |---|---|
 | `POST /schedules/{Name}` | Creates a schedule |
+| `PUT /schedules/{Name}` | [Updates it](#updating-a-schedule) |
 | `GET /schedules/{Name}` | Returns it, with its state, attempts and last error |
+| `GET /schedules` | [Lists all schedules](#listing-schedules), oldest first |
 | `GET /schedules?State=FAILED` | Lists the schedules that have failed, latest first |
 | `DELETE /schedules/{Name}` | Cancels it; status 409 while a one-time event is being delivered |
 | `PUT`, `GET`, `DELETE /admin/keys/{Hash}` | Manages the [keys of tenants](#keys); needs an admin key |
+| `GET`, `DELETE /admin/tenants/{Tenant}/schedules` | Lists or [stops the schedules of a tenant](#stopping-a-tenant); needs an admin key |
 | `GET /health`, `GET /metrics` | For operators, without a key; do not expose them publicly |
 
 ```json
@@ -89,20 +92,30 @@ Where clocks change, a `cron` rule follows the clocks of its time zone:
 
 - **The window applies to each run.** The service picks a delay within the window once, when the schedule is created, and every run fires that long after its time.
 - **Runs of one schedule never overlap.** When the next run fires, retries of the one before it stop. If an attempt is still in progress at that moment, the next run waits for it.
-- **Missed runs are not all made up.** After an outage, the service makes up the latest one, unless it is older than `MaximumEventAgeInSeconds`, and leaves out the others.
+- **Missed runs are not all made up.** After an outage, the service makes up the latest one, unless it is older than `MaximumEventAgeInSeconds`, and leaves out the others. The logs and `cron_runs_left_out_total` say how many.
 - **A failed run does not end the schedule.** `LastRun` in `GET /schedules/{Name}` shows how the previous run ended. `GET /schedules?State=FAILED` lists only schedules that have ended, so a recurring one is listed only if its very last run failed.
 - **A schedule can be cancelled at any time.** An attempt that is in progress can still reach its target.
 - **It ends after its last run,** if the rule or `EndDate` has one. It can then be read for 7 days.
 
-### Finding failed events
+### Updating a schedule
 
-`GET /schedules?State=FAILED` returns `Schedules`, each as in `GET /schedules/{Name}` but without its `Input`, and a `NextToken` if there may be more. A failed schedule is listed for 7 days. These parameters are optional:
+`PUT /schedules/{Name}` takes the same body as creating a schedule, without `ClientToken`. It replaces everything: a field that is left out gets its default, and not the value it had. Repeating the call changes nothing further, so repeat it after a timeout or status 503.
 
-- `Since=2027-01-05T13:00:00`: only those that failed at this time or later.
+- **If the times stay the same** (the expression, its time zone, the window and the dates), the present run goes on. An event that is waiting for a retry is sent with the new target, input and retry policy, and its attempts so far count.
+- **If the times change,** the present run gets no further attempts, and the schedule starts again with the new times. A `rate` without a `StartDate` runs at once. If an attempt is in progress, the first new run waits until that attempt must have ended, which can take 30 seconds.
+- **The `EventId` stays.** A target that has handled an event ignores it if it comes again after an update.
+- **Status 409** means that the schedule has finished or was cancelled, or that a one-time event is being delivered at this moment.
+
+### Listing schedules
+
+`GET /schedules` returns `Schedules`, each as in `GET /schedules/{Name}` but without its `Input`, and a `NextToken` if there may be more. Finished schedules are listed for 7 days. A change can take about a second to appear. These parameters are optional:
+
+- `State=FAILED`: only those that have failed, latest failure first.
+- `Since=2027-01-05T13:00:00`: with `State=FAILED`, only those that failed at this time or later.
 - `MaxResults`: 1 to 100, and 20 if it is left out. A page can have fewer schedules, or none, and still come with a `NextToken`.
 - `NextToken`: continues after the page that returned it.
 
-A new failure can take about a second to appear. To send a failed event again, create a schedule with another name.
+To send a failed event again, create a schedule with another name.
 
 ### What a target receives
 
@@ -129,9 +142,26 @@ curl -X PUT "$server/admin/keys/$hash" -H "Authorization: Bearer $admin_key" -d 
 
 - A tenant exists as soon as it has a key, and can have several. To replace a key, add the new one first, then remove the old one with `DELETE`.
 - The server that handles the call applies it at once. The others follow within about a minute, **also when a key is removed**.
-- Removing the keys of a tenant does not stop its schedules.
+- Removing the keys of a tenant does not stop its schedules, see [below](#stopping-a-tenant).
 - A development server has the key `dev` for the tenant `dev`, and the admin key `admin`.
 - Every server keeps all keys in memory, so checking one needs no call to the store.
+
+### Stopping a tenant
+
+`DELETE /admin/tenants/{Tenant}/schedules` cancels up to 100 schedules of a tenant, whatever they are doing. An attempt in progress can still reach its target. The answer has the number that were `Stopped`, and a `NextToken` if there may be more:
+
+```sh
+token=
+while :; do
+  answer=$(curl -sS --fail --retry 5 -X DELETE -H "Authorization: Bearer $admin_key" \
+    "$server/admin/tenants/acme/schedules${token:+?NextToken=$token}") || break
+  echo "$answer"
+  token=$(printf %s "$answer" | sed -n 's/.*"NextToken":"\([^"]*\)".*/\1/p')
+  [ -n "$token" ] || break
+done
+```
+
+Remove the keys of the tenant first and wait a minute, until every server refuses them. Otherwise the tenant can create new schedules in the meantime. A stopped schedule cannot be started again.
 
 ## How it works
 
@@ -153,7 +183,7 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 | `crates/kv-dynamodb` | The same interface on DynamoDB |
 | `crates/cron-service/src/domain` | The rules: windows, recurrence, retries and the state machine, without any I/O |
 | `.../repository` | How schedules, API keys and shard leases are stored |
-| `.../service.rs` | Create, get and cancel |
+| `.../service.rs` | Create, update, get, list and cancel |
 | `.../api_keys.rs` | The keys of tenants, kept in memory |
 | `.../api` | HTTP, JSON, access and limits |
 | `.../dispatcher` | Finds due schedules, claims them and retries |
@@ -171,7 +201,7 @@ DYNAMODB_LOCAL_DIR=<directory> scripts/test-dynamodb.sh   # the DynamoDB tests; 
 SIMULATION_SEED=17 cargo test simulation             # replay one simulated run
 ```
 
-The simulation runs several servers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation, and that the runs of a recurring schedule never overlap. Other tests in the same file check that one tenant's backlog does not hold up another tenant.
+The simulation runs several servers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation, and that the runs of a recurring schedule never overlap, also while it is being updated. Other tests in the same file check that one tenant's backlog does not hold up another tenant.
 
 ## Running it in production
 
@@ -187,12 +217,13 @@ target/release/cron-service serve --config config.toml
 - **Give a server access to the whole table:** `GetItem`, `Query` (also on the indexes), `PutItem`, `UpdateItem`, `DeleteItem` and `DescribeTimeToLive`, and with `create_table` also `CreateTable`, `DescribeTable` and `UpdateTimeToLive`. It tests its access when it starts, and exits if something is missing.
 - **Set the limit on open files** well above `api.max_connections`, `dispatcher.max_in_flight` and the connections to DynamoDB together. Idle connections to targets come on top: up to `max_in_flight_per_target` for each of about 100 hosts, so about 1,000 with the default settings.
 - **To stop a server,** take it out of the load balancer, then send SIGTERM. Allow it 25 seconds before you kill it. A server that is killed loses nothing, but callers with a request in flight have to repeat it.
-- **Update the time zone rules** when a country changes them. They are part of the program, through the library `chrono-tz`, so this takes a build with a newer version of it and a deployment. The next run of a schedule is worked out when the one before it ends, so a run that was already planned keeps its old time.
+- **Update the time zone rules** when a country changes them. They are part of the program, through the library `jiff-tzdb`, so this takes a build with a newer version of it (`cargo update jiff-tzdb`) and a deployment. A test checks three zones that changed in 2026. The next run of a schedule is worked out when the one before it ends, so a run that was already planned keeps its old time.
 - **To replace all servers,** for example with a new version, start and stop them one at a time, about 20 seconds apart. A new server needs that long to get its share of the shards. If you go faster, few servers do all the deliveries for a while.
 - **Alert on `cron_start_delay_seconds`,** which grows when events start late, on `cron_oldest_due_seconds`, which is how long the longest waiting event in the shards of a server has been due, on `cron_shards_held`, added up over all servers, staying below 64 for a minute, which means that nobody polls some shards, and on `cron_shard_polls_total{result="error"}`, which counts polls that failed. No single one of them covers every failure.
 - **Capacity:** a server makes at most `max_in_flight` deliveries at once, `max_in_flight_per_tenant` for one tenant, and `max_in_flight_per_target` for one host that a tenant's events go to. The second has to be smaller than the first, so that no tenant can use everything. The third keeps a slow or hanging target from holding up the tenant's other targets. With the default of 10, a tenant with a single target gets at most 100 deliveries per second from each server if the target answers in 100 ms, so raise it if your targets can take more. A server starts the next delivery as soon as one finishes. A poll reads at most `poll_limit` index entries per shard, and the next one continues where it ended. While there is more to find, the server polls ten times as often. With the default settings, a backlog of a million events in one shard therefore delays a new event there by a few minutes.
 - **Limit of the due index:** about 16,000 events per second for the whole service, however many servers there are. This is calculated and not measured. DynamoDB allows 1,000 writes per second to one partition of an index, there are 64 shards, and an event takes four index writes: for a run of a recurring schedule, two when it is claimed and two when the next run is stored. A retry adds four. Beyond that, DynamoDB also refuses writes to the table, so create calls fail with status 503. More shards raise the limit, and each adds a query per poll interval.
 - **Prepare the table for a high load.** A new on-demand table takes about 4,000 writes per second, and grows to twice its previous peak within 30 minutes. A run takes two writes to the table and four to the due index. If you expect thousands of runs per second from the start, raise the warm throughput of the table and of its `due` index beforehand.
+- **Limit of name lookups:** a server remembers the addresses of a host for up to 30 seconds, and events that are due at the same moment share one lookup. Every other host costs a question to the name server, or two if it asks for IPv4 and IPv6 addresses separately. On AWS, a network interface can send [1,024 packets per second](https://docs.aws.amazon.com/AmazonVPC/latest/UserGuide/AmazonDNS-concepts.html) to the name server, and this cannot be raised. That is about 500 different hosts per second for each server. If your events go to more, run a caching name server on each machine, or more servers. This is calculated and not measured.
 - **Limit of failures:** about 1,000 per second for one tenant, by the same calculation, because the index of failed schedules has one partition for each tenant. Beyond that, some outcomes of this tenant are not stored, and those events may be sent again.
 
 ### Metrics
@@ -206,6 +237,7 @@ target/release/cron-service serve --config config.toml
 | `cron_waiting` | gauge | Events in memory that wait for a slot or come due within about two poll intervals. A backlog in the store can be larger |
 | `cron_in_flight` | gauge | Delivery slots in use, out of `max_in_flight` |
 | `cron_attempts_total` | counter by `outcome` | Attempts to deliver, by how they ended |
+| `cron_runs_left_out_total` | counter | Runs of recurring schedules that were never attempted, because later ones had come due as well by the time the service got to them |
 | `cron_delivery_seconds` | histogram | How long targets took to answer an attempt, or until it was given up |
 | `cron_shards_held` | gauge | Shards that this server polls |
 | `cron_shard_polls_total` | counter by `result` | Polls that worked or failed |
@@ -228,16 +260,16 @@ Warnings are problems that the service handles itself, such as a store call that
 
 ### Upgrades that change the stored form
 
-The item of a schedule has two JSON attributes: `schedule`, which holds what was accepted and never changes, and `progress`, which holds how far the delivery has got. A server changes `progress` and the attributes that follow from it, and leaves the rest of the item as it is.
+The item of a schedule has two JSON attributes: `schedule`, which holds what was accepted and changes only when the caller updates it, and `progress`, which holds how far the delivery has got. A server changes `progress` and the attributes that follow from it, and leaves the rest of the item as it is.
 
 - **A new attribute** is ignored and kept by servers that do not know it. This suits data that an older server can safely ignore.
 - **A new field in `schedule` or `progress`** makes an older server refuse the schedule, because it would otherwise deliver something other than what was asked for, or erase the field. Such a change takes two deployments: first a version that can read the new form, and once all servers run it, a version that writes it.
 
-Earlier commits in this repository stored schedules in another form or had no `failed` index, so do not use a table that they created. A server does not start if an index is missing. `SHARD_COUNT` in `repository/mod.rs` describes how to add shards.
+Earlier commits in this repository stored schedules or API keys in another form, or had no `failed` or `created` index, so do not use a table that they created. A server does not start if an index is missing. `SHARD_COUNT` in `repository/mod.rs` describes how to add shards.
 
 ## Not included yet
 
-Listing the keys of a tenant, a limit on the runs of a tenant per day, listing schedules in other states, updating schedules, a notification when an event fails, targets other than HTTP, signed deliveries, and a limit on how many schedules a tenant can have pending.
+Listing the keys of a tenant, a limit on the runs of a tenant per day, a notification when an event fails, targets other than HTTP, signed deliveries, and a limit on how many schedules a tenant can have pending.
 
 ## License
 

@@ -1,19 +1,22 @@
-//! The routes with which an operator manages the API keys of tenants.
+//! The routes with which an operator manages tenants: their API keys and their
+//! schedules.
 //!
-//! They take the hash of a key and never see the key itself. The caller chooses
-//! the key, so a call whose answer was lost can simply be repeated.
+//! Those for keys take the hash of a key and never see the key itself. The
+//! caller chooses the key, so a call whose answer was lost can simply be
+//! repeated.
 
 use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::rejection::{BytesRejection, PathRejection};
-use axum::extract::{Path, State};
+use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use super::error::ApiError;
-use super::{Api, read_body};
+use super::json::{ListSchedulesBody, StopSchedulesBody, StopSchedulesQuery};
+use super::{Api, ListQuery, read_body, read_query};
 use crate::domain::{ApiKey, KeyHash, Name};
 use crate::repository::AddKeyOutcome;
 
@@ -70,6 +73,35 @@ pub async fn get_key(State(api): State<Arc<Api>>, hash: Hash) -> Result<Json<Key
 pub async fn remove_key(State(api): State<Arc<Api>>, hash: Hash) -> Result<StatusCode, ApiError> {
     api.keys.remove(&parse_hash(hash)?).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+type Tenant = Result<Path<String>, PathRejection>;
+
+pub async fn list_schedules(
+    State(api): State<Arc<Api>>,
+    tenant: Tenant,
+    query: ListQuery,
+) -> Result<Json<ListSchedulesBody>, ApiError> {
+    api.list(&parse_tenant(tenant)?, query).await
+}
+
+/// Stops a limited number of schedules. The caller goes on with the token in the
+/// answer until there is none.
+pub async fn stop_schedules(
+    State(api): State<Arc<Api>>,
+    tenant: Tenant,
+    query: Result<Query<StopSchedulesQuery>, QueryRejection>,
+) -> Result<Json<StopSchedulesBody>, ApiError> {
+    let tenant = parse_tenant(tenant)?;
+    let after = read_query(query)?.parse()?;
+    let stopped = api.service.stop_some(&tenant, after.as_ref()).await?;
+    Ok(Json(stopped.into()))
+}
+
+fn parse_tenant(tenant: Tenant) -> Result<Name, ApiError> {
+    let Path(tenant) = tenant
+        .map_err(|_| ApiError::Validation("the tenant is not encoded correctly".to_owned()))?;
+    Name::try_from(tenant).map_err(|error| ApiError::Validation(format!("the tenant {error}")))
 }
 
 fn parse_hash(hash: Hash) -> Result<KeyHash, ApiError> {

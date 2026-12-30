@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
-use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike};
+use jiff::ToSpan;
+use jiff::civil::{Date, DateTime, Time};
 
 use super::{Timestamp, Zone};
 
@@ -15,18 +16,18 @@ const WEEKDAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
 /// The six fields `minutes hours day-of-month month day-of-week year`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cron {
-    minutes: BTreeSet<u32>,
-    hours: BTreeSet<u32>,
+    minutes: BTreeSet<i16>,
+    hours: BTreeSet<i16>,
     days: DaySet,
-    months: BTreeSet<u32>,
-    years: BTreeSet<u32>,
+    months: BTreeSet<i16>,
+    years: BTreeSet<i16>,
 }
 
 /// One of the two fields for days has to be `?`, so only the other one counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DaySet {
-    OfMonth(BTreeSet<u32>),
-    OfWeek(BTreeSet<u32>),
+    OfMonth(BTreeSet<i16>),
+    OfWeek(BTreeSet<i16>),
 }
 
 impl Cron {
@@ -70,7 +71,7 @@ impl Cron {
     /// Times that a clock change skips are left out. Of a time that comes
     /// twice, only the second one counts, as in EventBridge. A rule for every
     /// hour is not about the time of day, though, and it goes on through both.
-    pub fn next_after(&self, after: Timestamp, zone: Zone) -> Option<Timestamp> {
+    pub fn next_after(&self, after: Timestamp, zone: &Zone) -> Option<Timestamp> {
         let next = self.next_by(after, zone, Zone::latest);
         if self.hours.len() < 24 {
             return next;
@@ -84,62 +85,60 @@ impl Cron {
     fn next_by(
         &self,
         after: Timestamp,
-        zone: Zone,
-        to_time: fn(Zone, NaiveDateTime) -> Option<Timestamp>,
+        zone: &Zone,
+        to_time: fn(&Zone, DateTime) -> Option<Timestamp>,
     ) -> Option<Timestamp> {
         let local = zone.local(after)?;
         // If clocks will show this again, and that is the one that counts, then
         // the same is true of times just before it.
         let until_again = to_time(zone, local)?.since(after);
-        let start = local - TimeDelta::from_std(until_again).ok()?;
+        let start = local.checked_sub(until_again).ok()?;
         std::iter::successors(self.next_local(start), |local| self.next_local(*local))
             .filter_map(|local| to_time(zone, local))
             .find(|time| *time > after)
     }
 
     /// The first matching minute after `after`, whatever the zone.
-    fn next_local(&self, after: NaiveDateTime) -> Option<NaiveDateTime> {
-        let next_minute = after.with_second(0)?.with_nanosecond(0)? + TimeDelta::minutes(1);
+    fn next_local(&self, after: DateTime) -> Option<DateTime> {
+        let this_minute = after.with().second(0).subsec_nanosecond(0).build().ok()?;
+        let next_minute = this_minute.checked_add(1.minute()).ok()?;
         let (mut date, mut from) = (next_minute.date(), next_minute.time());
         // Ends because the number of years is limited.
         loop {
-            let year = u32::try_from(date.year()).ok()?;
-            let next_date = if !self.years.contains(&year) {
-                let year = self.years.range(year..).next()?;
-                NaiveDate::from_ymd_opt(i32::try_from(*year).ok()?, 1, 1)?
-            } else if !self.months.contains(&date.month()) {
-                date.with_day(1)?.checked_add_months(Months::new(1))?
+            let next_date = if !self.years.contains(&date.year()) {
+                let year = self.years.range(date.year()..).next()?;
+                Date::new(*year, 1, 1).ok()?
+            } else if !self.months.contains(&date.month().into()) {
+                date.first_of_month().checked_add(1.month()).ok()?
             } else {
                 if self.days.contains(date)
                     && let Some(time) = self.time_from(from)
                 {
-                    return Some(date.and_time(time));
+                    return Some(date.to_datetime(time));
                 }
-                date.checked_add_days(Days::new(1))?
+                date.tomorrow().ok()?
             };
-            (date, from) = (next_date, NaiveTime::MIN);
+            (date, from) = (next_date, Time::midnight());
         }
     }
 
     /// The first matching time of a day that is not before `from`.
-    fn time_from(&self, from: NaiveTime) -> Option<NaiveTime> {
-        self.hours.range(from.hour()..).find_map(|hour| {
-            let first_minute = if *hour == from.hour() {
-                from.minute()
-            } else {
-                0
-            };
+    fn time_from(&self, from: Time) -> Option<Time> {
+        let (from_hour, from_minute) = (i16::from(from.hour()), i16::from(from.minute()));
+        self.hours.range(from_hour..).find_map(|hour| {
+            let first_minute = if *hour == from_hour { from_minute } else { 0 };
             let minute = self.minutes.range(first_minute..).next()?;
-            NaiveTime::from_hms_opt(*hour, *minute, 0)
+            let (hour, minute) = (i8::try_from(*hour).ok()?, i8::try_from(*minute).ok()?);
+            Time::new(hour, minute, 0, 0).ok()
         })
     }
 }
 
 impl DaySet {
-    fn contains(&self, date: NaiveDate) -> bool {
+    fn contains(&self, date: Date) -> bool {
         match self {
-            Self::OfMonth(days) => days.contains(&date.day()),
-            Self::OfWeek(days) => days.contains(&date.weekday().number_from_sunday()),
+            Self::OfMonth(days) => days.contains(&date.day().into()),
+            Self::OfWeek(days) => days.contains(&date.weekday().to_sunday_one_offset().into()),
         }
     }
 }
@@ -149,21 +148,21 @@ impl DaySet {
 fn parse_field(
     field: &str,
     text: &str,
-    allowed: RangeInclusive<u32>,
+    allowed: RangeInclusive<i16>,
     names: &[&str],
-) -> Result<BTreeSet<u32>, String> {
+) -> Result<BTreeSet<i16>, String> {
     let (lowest, highest) = (*allowed.start(), *allowed.end());
     let number = |text: &str| {
         let named = names
             .iter()
             .position(|name| name.eq_ignore_ascii_case(text));
         let number = match named {
-            Some(position) => lowest + position as u32,
+            Some(position) => lowest + position as i16,
             None => parse_number(text)?,
         };
         allowed.contains(&number).then_some(number)
     };
-    let part = |text: &str| -> Option<(RangeInclusive<u32>, u32)> {
+    let part = |text: &str| -> Option<(RangeInclusive<i16>, i16)> {
         let (range, step) = match text.split_once('/') {
             Some((range, step)) => (range, Some(parse_number(step).filter(|step| *step > 0)?)),
             None => (text, None),
@@ -193,7 +192,7 @@ fn parse_field(
 }
 
 /// Unlike the parser of the standard library, this takes no sign.
-fn parse_number(text: &str) -> Option<u32> {
+fn parse_number(text: &str) -> Option<i16> {
     let is_number = text.bytes().all(|byte| byte.is_ascii_digit());
     is_number.then(|| text.parse().ok()).flatten()
 }
@@ -213,7 +212,7 @@ mod tests {
     fn next_three(fields: &str) -> Vec<String> {
         let cron = Cron::parse(fields).unwrap();
         let start = at("2027-01-05T10:30:00");
-        let next = |time| cron.next_after(time, Zone::UTC);
+        let next = |time| cron.next_after(time, &Zone::UTC);
         std::iter::successors(next(start), |time| next(*time))
             .take(3)
             .map(|time| time.format_utc())
@@ -287,7 +286,8 @@ mod tests {
     /// All times of a rule from noon to noon, in UTC, without the date.
     fn in_one_day(fields: &str, zone_name: &str, noon: &str) -> Vec<String> {
         let cron = Cron::parse(fields).unwrap();
-        let next = |time| cron.next_after(time, zone(zone_name));
+        let zone = zone(zone_name);
+        let next = |time| cron.next_after(time, &zone);
         let noon = at(noon);
         std::iter::successors(next(noon), |time| next(*time))
             .take_while(|time| time.since(noon).as_secs() < 24 * 60 * 60)
@@ -377,21 +377,21 @@ mod tests {
         /// Compares with trying every minute.
         #[test]
         fn agrees_with_a_search_minute_by_minute(
-            minute in 0u32..60,
-            minute_step in 1u32..60,
-            hour in 0u32..24,
-            weekday in 1u32..8,
+            minute in 0i8..60,
+            minute_step in 1i8..60,
+            hour in 0i8..24,
+            weekday in 1i8..8,
             start in 0i64..3_000_000_000,
         ) {
             let cron = Cron::parse(&format!("{minute}/{minute_step} {hour} ? * {weekday} *"));
             let start = Timestamp::from_millis(start * 1000 + 1);
-            let found = cron.unwrap().next_after(start, Zone::UTC).unwrap();
+            let found = cron.unwrap().next_after(start, &Zone::UTC).unwrap();
             let matches = |time: i64| {
                 let time = Zone::UTC.local(Timestamp::from_millis(time * 60_000)).unwrap();
                 time.minute() >= minute
-                    && (time.minute() - minute).is_multiple_of(minute_step)
+                    && (time.minute() - minute) % minute_step == 0
                     && time.hour() == hour
-                    && time.weekday().number_from_sunday() == weekday
+                    && time.weekday().to_sunday_one_offset() == weekday
             };
             let first = start.as_seconds().div_euclid(60) + 1;
             let expected = (first..first + 8 * 24 * 60).find(|time| matches(*time)).unwrap();
@@ -418,12 +418,12 @@ mod tests {
             let time = |minutes: i64| Timestamp::from_millis(minutes * 60_000);
             let matches = |time: Timestamp| {
                 let local = zone.local(time).unwrap();
-                cron.minutes.contains(&local.minute())
-                    && cron.hours.contains(&local.hour())
+                cron.minutes.contains(&local.minute().into())
+                    && cron.hours.contains(&local.hour().into())
                     && (hours == "*" || zone.latest(local) == Some(time))
             };
             let expected = (start + 1..start + 3 * 24 * 60).map(time).find(|t| matches(*t));
-            prop_assert_eq!(cron.next_after(time(start), zone), expected);
+            prop_assert_eq!(cron.next_after(time(start), &zone), expected);
         }
     }
 }

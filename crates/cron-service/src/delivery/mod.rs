@@ -4,6 +4,7 @@
 //! try again is decided by the dispatcher.
 
 mod http;
+mod lookup;
 mod policy;
 
 use std::sync::Arc;

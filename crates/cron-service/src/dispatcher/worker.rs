@@ -8,7 +8,7 @@ use tokio::time::Instant;
 use super::backlog::Started;
 use crate::clock::Clock;
 use crate::delivery::{Deliver, DeliveryError, HeldSlots};
-use crate::domain::{ClaimId, Event, Schedule, State, Timestamp, retry_delay};
+use crate::domain::{ClaimId, Event, Progress, Schedule, State, Timestamp, retry_delay};
 use crate::metrics::{AttemptOutcome, Metrics};
 use crate::random::Random;
 use crate::repository::{
@@ -60,11 +60,10 @@ impl Worker {
     pub async fn handle(&self, started: Started, server_slot: OwnedSemaphorePermit) {
         let slots = self.hold(server_slot, &started);
         match self.try_handle(&started.due, &slots).await {
-            // After a conflict, another server or a caller has changed it.
-            Ok(Outcome::Settled) | Err(RepositoryError::Store(KvError::Conflict)) => {
-                started.settled();
-            }
-            Ok(Outcome::Unchanged) => {}
+            Ok(Outcome::Settled) => started.settled(),
+            // After a conflict, another server or a caller has changed it. An
+            // update by the caller can leave it due at the same time.
+            Ok(Outcome::Unchanged) | Err(RepositoryError::Store(KvError::Conflict)) => {}
             Err(error @ RepositoryError::Unreadable { .. }) => {
                 tracing::error!(%error, "skipped a due schedule");
                 started.leave_alone_for(UNREADABLE_PAUSE);
@@ -100,13 +99,17 @@ impl Worker {
         let Some(found) = self.schedules.load_due(due).await? else {
             return Ok(Outcome::Settled);
         };
-        let Some((claimed, claimed_until)) = self.claim(due, &found).await? else {
+        let Some(claimed) = self.claim(due, &found).await? else {
+            return Ok(Outcome::Settled);
+        };
+        let now = self.clock.now();
+        let State::Delivering { claimed_until, .. } = claimed.schedule.progress.state else {
+            self.report_end_without_attempt(&found.schedule, &claimed.schedule.progress, now);
             return Ok(Outcome::Settled);
         };
 
         // The claim may have taken long to write. An attempt that could
         // outlast it might overlap with another server's attempt.
-        let now = self.clock.now();
         if now.plus(self.delivery_timeout) > claimed_until {
             self.metrics.attempt(AttemptOutcome::Skipped);
             // The target was not called, so the attempt should not count. This
@@ -116,6 +119,8 @@ impl Worker {
                 .await?;
             return Ok(Outcome::Unchanged);
         }
+        // The claim is for a later run if the one that was found is too old.
+        self.report_end_without_attempt(&found.schedule, &claimed.schedule.progress, now);
         if claimed.schedule.progress.attempts == 1 {
             self.observe_start(&claimed.schedule, now);
         }
@@ -131,54 +136,48 @@ impl Worker {
         });
         let took = started.elapsed();
         self.metrics.delivery(took);
-        self.record(claimed, claimed_until, result, took).await?;
+        self.record(due, claimed, claimed_until, result, took)
+            .await?;
         Ok(Outcome::Settled)
     }
 
-    /// Claims the schedule for one attempt. Returns `None` if there is nothing
-    /// to attempt, because the index was out of date or the event is too old.
+    /// Claims the schedule for one attempt. Returns `None` if the index was out
+    /// of date. If the event is too old, what comes back is not claimed, or the
+    /// claim is for a later run that has fired as well.
     async fn claim(
         &self,
         due: &DueSchedule,
         found: &StoredSchedule,
-    ) -> Result<Option<(StoredSchedule, Timestamp)>, RepositoryError> {
+    ) -> Result<Option<StoredSchedule>, RepositoryError> {
         // The schedule was due when it was started. If the clock has been set
         // back a little since then, it still is.
         let now = self.clock.now().max(due.due_at);
         let until = now.plus(self.claim_length);
         let claim_id: ClaimId = self.random.id();
-        let event = Event::Claim {
-            until,
-            claim_id: claim_id.clone(),
-        };
+        let event = Event::Claim { until, claim_id };
         let Ok(next) = found.schedule.apply(event, now) else {
             return Ok(None);
         };
-        let claimed = match self.schedules.update(found, next).await {
+        let claimed = match self.schedules.update(found, next.clone()).await {
             Err(RepositoryError::Store(KvError::Unavailable(reason))) => {
-                // The claim may have been stored. Walking away from it would
+                // The claim may have been stored. Its ID tells it from those of
+                // other servers. Walking away from it would
                 // use up an attempt without calling the target.
                 let current = self.schedules.load_due(due).await?;
                 current
-                    .filter(|current| has_claim(&current.schedule, &claim_id))
+                    .filter(|current| current.schedule.progress == next)
                     .ok_or(KvError::Unavailable(reason))?
             }
             result => result?,
         };
-        if claimed.schedule.run_id() != found.schedule.run_id()
-            || matches!(claimed.schedule.progress.state, State::Failed { .. })
-        {
-            self.report_end_without_attempt(&found.schedule, &claimed.schedule, now);
-        }
-        // A recurring schedule may have a later run that has fired as well.
-        // The claim is then for that one.
-        let is_claimed = matches!(claimed.schedule.progress.state, State::Delivering { .. });
-        Ok(is_claimed.then_some((claimed, until)))
+        Ok(Some(claimed))
     }
 
-    /// `ended` is the schedule with the run that was given up, and `after` is
-    /// what became of it.
-    fn report_end_without_attempt(&self, ended: &Schedule, after: &Schedule, now: Timestamp) {
+    /// Reports the run that `ended` had, if the step to `after` gave it up.
+    fn report_end_without_attempt(&self, ended: &Schedule, after: &Progress, now: Timestamp) {
+        let Some(result) = ended.end_of_run(after) else {
+            return;
+        };
         self.metrics.attempt(AttemptOutcome::Expired);
         if ended.progress.attempts == 0 {
             self.observe_start(ended, now);
@@ -187,20 +186,35 @@ impl Worker {
             tenant = %ended.tenant,
             schedule = %ended.name,
             event_id = %ended.run_id(),
-            error = after.progress.last_run_error().or(after.progress.last_error.as_deref()),
+            error = result.err(),
             "gave up on an event"
         );
+        self.report_left_out(ended, after, now);
+    }
+
+    fn report_left_out(&self, before: &Schedule, after: &Progress, now: Timestamp) {
+        let count = before.left_out(after, now);
+        if count > 0 {
+            self.metrics.runs_left_out(count);
+            tracing::warn!(
+                tenant = %before.tenant,
+                schedule = %before.name,
+                count,
+                "left out runs that came due while the service was behind"
+            );
+        }
     }
 
     fn observe_start(&self, schedule: &Schedule, now: Timestamp) {
         // The delay of a call that came late is not the service's.
-        let expected = schedule.fire_at().max(schedule.created_at);
+        let expected = schedule.fire_at().max(schedule.timing_since);
         self.metrics.start_delay(now.since(expected));
     }
 
     /// Stores how an attempt went, which `took` this long.
     async fn record(
         &self,
+        due: &DueSchedule,
         claimed: StoredSchedule,
         claimed_until: Timestamp,
         result: Result<(), DeliveryError>,
@@ -220,7 +234,7 @@ impl Worker {
                 }
             }
         };
-        let Ok(next) = claimed.schedule.apply(event, now) else {
+        let Ok(next) = claimed.schedule.apply(event.clone(), now) else {
             return Ok(());
         };
         let outcome = if was_accepted {
@@ -242,40 +256,55 @@ impl Worker {
             error,
             "attempted delivery"
         );
+        self.report_left_out(&claimed.schedule, &next, now);
 
         // A retry goes to a random shard, which another server probably polls.
         // Otherwise a server that cannot reach any target, for example because
         // of its network, would make all the attempts of its events and fail.
         let retry_shard = next.is_retry().then(|| pick_shard(self.random.fraction()));
+        let (mut current, mut next) = (claimed, next);
         let mut attempt = 1;
         loop {
             let updated = match retry_shard {
                 Some(shard) => {
                     self.schedules
-                        .update_and_move(&claimed, next.clone(), shard)
+                        .update_and_move(&current, next.clone(), shard)
                         .await
                 }
-                None => self.schedules.update(&claimed, next.clone()).await,
+                None => self.schedules.update(&current, next.clone()).await,
             };
-            match updated {
-                Ok(_) => return Ok(()),
-                // Either an earlier try of this loop did succeed, or the claim
-                // ran out and another server has the schedule now.
-                Err(RepositoryError::Store(KvError::Conflict)) => return Ok(()),
-                Err(error) if attempt >= RECORD_ATTEMPTS || self.clock.now() >= claimed_until => {
-                    return Err(error);
-                }
-                Err(_) => {
-                    tokio::time::sleep(retry_delay(attempt, self.random.fraction())).await;
-                    attempt += 1;
+            let Err(mut error) = updated else {
+                return Ok(());
+            };
+            if error == RepositoryError::Store(KvError::Conflict) {
+                match self.schedules.load_due(due).await {
+                    // The caller has changed what later attempts are to do. The
+                    // outcome of this one still counts.
+                    Ok(Some(found)) if has_claim(&found.schedule, &current.schedule) => {
+                        let Ok(after) = found.schedule.apply(event.clone(), now) else {
+                            return Ok(());
+                        };
+                        (current, next) = (found, after);
+                    }
+                    // Either an earlier try of this loop did succeed, or somebody
+                    // else has ended the run.
+                    Ok(_) => return Ok(()),
+                    Err(reading) => error = reading,
                 }
             }
+            if attempt >= RECORD_ATTEMPTS || self.clock.now() >= claimed_until {
+                return Err(error);
+            }
+            tokio::time::sleep(retry_delay(attempt, self.random.fraction())).await;
+            attempt += 1;
         }
     }
 }
 
-fn has_claim(schedule: &Schedule, id: &ClaimId) -> bool {
-    matches!(&schedule.progress.state, State::Delivering { claim_id, .. } if claim_id == id)
+/// Whether both have the same claim, which only one server can have made.
+fn has_claim(found: &Schedule, claimed: &Schedule) -> bool {
+    matches!(found.progress.state, State::Delivering { .. })
+        && found.progress.state == claimed.progress.state
 }
 
 struct OnDrop<F: Fn()>(F);

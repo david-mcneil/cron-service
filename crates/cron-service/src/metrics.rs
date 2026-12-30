@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use prometheus::{
-    Encoder, Gauge, Histogram, HistogramOpts, HistogramVec, IntCounterVec, IntGauge, Opts,
-    Registry, TextEncoder,
+    Encoder, Gauge, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge,
+    Opts, Registry, TextEncoder,
 };
 
 /// Upper bounds in seconds for how long calls take. The last one is the default
@@ -24,6 +24,9 @@ pub struct Metrics {
     oldest_due: Gauge,
     /// Attempts by outcome.
     attempts: IntCounterVec,
+    /// Runs of recurring schedules that were never attempted, because later ones
+    /// had come due as well by the time the service got to them.
+    runs_left_out: IntCounter,
     /// How long targets took to answer, or until an attempt was given up.
     deliveries: Histogram,
     /// Events that this server has found and not started: those that are due
@@ -98,6 +101,10 @@ impl Metrics {
             Opts::new("cron_attempts_total", "Delivery attempts by outcome"),
             &["outcome"],
         )?;
+        let runs_left_out = IntCounter::new(
+            "cron_runs_left_out_total",
+            "Runs of recurring schedules left out because the service was behind",
+        )?;
         let slots_in_use = IntGauge::new("cron_in_flight", "Delivery slots in use now")?;
         let shards_held = IntGauge::new("cron_shards_held", "Shards this server polls")?;
         let polls = IntCounterVec::new(
@@ -138,6 +145,7 @@ impl Metrics {
         registry.register(Box::new(start_delay.clone()))?;
         registry.register(Box::new(oldest_due.clone()))?;
         registry.register(Box::new(attempts.clone()))?;
+        registry.register(Box::new(runs_left_out.clone()))?;
         registry.register(Box::new(slots_in_use.clone()))?;
         registry.register(Box::new(shards_held.clone()))?;
         registry.register(Box::new(polls.clone()))?;
@@ -147,6 +155,7 @@ impl Metrics {
             start_delay,
             oldest_due,
             attempts,
+            runs_left_out,
             slots_in_use,
             shards_held,
             polls,
@@ -160,6 +169,10 @@ impl Metrics {
 
     pub fn attempt(&self, outcome: AttemptOutcome) {
         self.attempts.with_label_values(&[outcome.as_str()]).inc();
+    }
+
+    pub fn runs_left_out(&self, count: usize) {
+        self.runs_left_out.inc_by(count as u64);
     }
 
     pub fn poll(&self, result: PollResult) {

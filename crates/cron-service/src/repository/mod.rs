@@ -5,15 +5,16 @@
 //! | Item | Partition key | Sort key |
 //! |---|---|---|
 //! | Schedule | `schedule#<tenant>#<name>` | `schedule` |
-//! | Large input | `schedule#<tenant>#<name>` | `input#<event id>` |
+//! | Large input | `schedule#<tenant>#<name>` | `input#<event id>`, and after an update `input#<event id>#<time>` |
 //! | Shard lease | `servers` | `shard#<shard>` |
 //! | Running server | `servers` | `server#<server id>` |
 //! | API key | `api-keys#<first digit>` | the hash of the key |
 //!
 //! The item of a schedule keeps what was accepted (`schedule`) apart from how
-//! far its delivery has got (`progress`). A change writes `progress` and the
+//! far its delivery has got (`progress`). A delivery writes `progress` and the
 //! attributes that follow from it, moves the schedule to another shard before a
-//! retry, and leaves all other attributes as they are.
+//! retry, and leaves all other attributes as they are. Only an update that the
+//! caller asked for writes `schedule` again.
 //!
 //! Releases that share a table have to respect each other's data:
 //!
@@ -27,6 +28,10 @@
 //! instead, after which the store may delete it.
 //! One that has failed also has a `failedOrder` attribute, which puts it in the
 //! sparse `failed` index of its tenant.
+//!
+//! The `created` index lists all schedules of a tenant. Deliveries do not change
+//! what it holds, so they cost no writes to it. Only schedules have both of the
+//! attributes that it needs.
 
 mod api_keys;
 mod encoding;
@@ -63,9 +68,14 @@ const _: () = assert!(SHARDS_IN_USE <= SHARD_COUNT);
 
 const DUE_INDEX: &str = "due";
 const FAILED_INDEX: &str = "failed";
+const CREATED_INDEX: &str = "created";
 
 mod attribute {
+    /// Whose schedule it is.
     pub const TENANT: &str = "tenant";
+    /// Whose API key it is. This has a name of its own because an index lists
+    /// what has a `tenant`.
+    pub const KEY_TENANT: &str = "keyTenant";
     pub const STATE: &str = "state";
     pub const CREATED_AT: &str = "createdAt";
     /// The host that the event goes to. The due index carries it.
@@ -95,9 +105,8 @@ pub fn table_schema(table_name: &str) -> TableSchema {
     use ValueType::{Integer, String};
     let attributes = [
         (attribute::TENANT, String),
-        // Nothing reads these two yet. They are stored from the start so that
-        // an index for listing schedules in every state can be added without
-        // rewriting every item.
+        (attribute::KEY_TENANT, String),
+        // For people who look at the table. Nothing reads it.
         (attribute::STATE, String),
         (attribute::CREATED_AT, Integer),
         (attribute::TARGET_HOST, String),
@@ -129,6 +138,12 @@ pub fn table_schema(table_name: &str) -> TableSchema {
                 sort_attribute: attribute::FAILED_ORDER.to_owned(),
                 included_attributes: Vec::new(),
             },
+            IndexSchema {
+                name: CREATED_INDEX.to_owned(),
+                partition_attribute: attribute::TENANT.to_owned(),
+                sort_attribute: attribute::CREATED_AT.to_owned(),
+                included_attributes: Vec::new(),
+            },
         ],
         expiry_attribute: Some(attribute::EXPIRES_AT.to_owned()),
     }
@@ -149,6 +164,7 @@ pub async fn check_access(store: &dyn KvStore) -> Result<(), KvError> {
     let indexes = [
         (DUE_INDEX, 0.into()),
         (FAILED_INDEX, key.partition.as_str().into()),
+        (CREATED_INDEX, key.partition.as_str().into()),
     ];
     for (index, partition) in indexes {
         store
@@ -198,7 +214,7 @@ mod tests {
         let key = Key::new("access-check", "access-check");
         assert_eq!(store.get(&key).await, Ok(None));
 
-        for missing in [DUE_INDEX, FAILED_INDEX] {
+        for missing in [DUE_INDEX, FAILED_INDEX, CREATED_INDEX] {
             let mut schema = table_schema("test");
             schema.indexes.retain(|index| index.name != missing);
             let result = check_access(&MemoryStore::new(schema)).await;

@@ -38,9 +38,10 @@ impl From<ServiceError> for ApiError {
         match &error {
             ServiceError::Window(_) => Self::Validation(error.to_string()),
             ServiceError::NotFound => Self::NotFound(error.to_string()),
-            ServiceError::NameTaken | ServiceError::TokenReused | ServiceError::CannotCancel(_) => {
-                Self::Conflict(error.to_string())
-            }
+            ServiceError::NameTaken
+            | ServiceError::TokenReused
+            | ServiceError::CannotCancel(_)
+            | ServiceError::CannotUpdate(_) => Self::Conflict(error.to_string()),
             ServiceError::Unavailable(cause) => {
                 tracing::warn!(error = %cause, "the store did not complete an operation");
                 Self::Unavailable

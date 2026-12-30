@@ -126,7 +126,7 @@ async fn a_refused_request_does_not_cost_the_next_one_its_connection() {
     );
     let refused = [
         ("POST /nowhere", "secret", "404"),
-        ("PUT /schedules/a", "wrong", "405"),
+        ("PATCH /schedules/a", "wrong", "405"),
         ("POST /health", "secret", "405"),
         ("POST /schedules/a", "wrong", "401"),
         // Takes the only token of the tenant.

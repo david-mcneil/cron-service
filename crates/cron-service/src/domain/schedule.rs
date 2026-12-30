@@ -6,6 +6,10 @@ use url::{Position, Url};
 
 use super::{ClaimId, EventId, Name, Recurrence, RetryPolicy, Timestamp, Window, Zone};
 
+/// Counting has to end soon after an outage of any length. This is a week of
+/// runs, one per minute.
+const MOST_LEFT_OUT: usize = 7 * 24 * 60;
+
 /// What a caller asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "StoredRequest", into = "StoredRequest")]
@@ -92,17 +96,22 @@ impl Target {
 /// delivery, with all its attempts, is a run. Runs of one schedule never
 /// overlap.
 ///
-/// Only `progress` changes after the schedule has been created.
+/// Deliveries change only its `progress`. An update by the caller can change the
+/// rest, except for what identifies it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schedule {
     pub tenant: Name,
     pub name: Name,
     pub request: Request,
-    /// Identifies the create call, so that a repeat of it is recognised.
+    /// Identifies the create call, so that a repeat of it is recognised. `None`
+    /// after an update, since the schedule is not what that call asked for.
     pub client_token: Option<String>,
     /// Identifies the schedule. See [`Schedule::run_id`] for what receivers get.
     pub event_id: EventId,
     pub created_at: Timestamp,
+    /// When the caller gave the present timing. A rate without a start counts
+    /// from here.
+    pub timing_since: Timestamp,
     /// The moment picked within the window. See [`Schedule::fire_at`] for that
     /// of the present run.
     pub first_fire_at: Timestamp,
@@ -144,6 +153,16 @@ pub struct PastRun {
     pub finished_at: Timestamp,
     /// `None` if the target accepted the event.
     pub error: Option<String>,
+}
+
+/// How the runs of a new timing begin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct First {
+    pub fire_at: Timestamp,
+    /// See [`Schedule::run_delay`].
+    pub run_delay: Duration,
+    /// The time of the first run of a recurring schedule.
+    pub run_time: Option<Timestamp>,
 }
 
 /// `Scheduled` and `Delivering` are the states with work left to do, and both
@@ -188,6 +207,9 @@ pub enum Event {
     Reject { error: String },
     /// The caller no longer wants the event.
     Cancel,
+    /// An operator ends the schedule, whatever it is doing. An attempt in
+    /// progress may still arrive.
+    Stop,
 }
 
 /// Why an event does not apply to a schedule in its current state.
@@ -241,7 +263,8 @@ impl Schedule {
                 Event::Accept | Event::Fail { .. } | Event::Reject { .. },
             ) => Err(Refusal::NotDelivering),
 
-            (State::Scheduled { .. }, Event::Cancel) => {
+            (State::Scheduled { .. }, Event::Cancel | Event::Stop)
+            | (State::Delivering { .. }, Event::Stop) => {
                 Ok(progress.with_state(State::Cancelled { at: now }))
             }
             // Ends all later runs. The present one may still arrive. Waiting for
@@ -253,11 +276,69 @@ impl Schedule {
             // tell the caller that it was cancelled.
             (State::Delivering { .. }, Event::Cancel) => Err(Refusal::DeliveryInProgress),
             // The caller repeated a cancellation that had worked.
-            (State::Cancelled { .. }, Event::Cancel) => Ok(progress.clone()),
+            (State::Cancelled { .. }, Event::Cancel | Event::Stop) => Ok(progress.clone()),
 
             (State::Delivered { .. } | State::Failed { .. } | State::Cancelled { .. }, _) => {
                 Err(Refusal::Finished)
             }
+        }
+    }
+
+    /// Whether an update can change this schedule now.
+    pub fn check_update(&self) -> Result<(), Refusal> {
+        match self.progress.state {
+            State::Scheduled { .. } => Ok(()),
+            // An update still counts for the runs that follow.
+            State::Delivering { .. } if self.progress.run.is_some() => Ok(()),
+            State::Delivering { .. } => Err(Refusal::DeliveryInProgress),
+            State::Delivered { .. } | State::Failed { .. } | State::Cancelled { .. } => {
+                Err(Refusal::Finished)
+            }
+        }
+    }
+
+    pub fn has_timing_of(&self, request: &Request) -> bool {
+        self.request.timing == request.timing && self.request.zone == request.zone
+    }
+
+    /// This schedule with another request that has the same timing. The present
+    /// run goes on where it is, and its next attempt follows the new request.
+    /// Receivers know the run by the same ID, so one that has handled it does not
+    /// do so again.
+    pub fn with_request(&self, request: Request) -> Self {
+        Self {
+            request,
+            client_token: None,
+            ..self.clone()
+        }
+    }
+
+    /// This schedule with another request and timing. Its present run gets no
+    /// further attempt.
+    pub fn with_timing(&self, request: Request, first: First, now: Timestamp) -> Self {
+        // An attempt in progress ends before this. Runs must not overlap.
+        let not_before = match self.progress.state {
+            State::Delivering { claimed_until, .. } => claimed_until.max(now),
+            _ => now,
+        };
+        let last = self.progress.run.as_ref().and_then(|run| run.last.clone());
+        Self {
+            timing_since: now,
+            ..self.with_request(request)
+        }
+        .starting(first, last, not_before)
+    }
+
+    /// This schedule before its first run, which waits until `not_before`.
+    pub fn starting(self, first: First, last: Option<PastRun>, not_before: Timestamp) -> Self {
+        Self {
+            first_fire_at: first.fire_at,
+            run_delay: first.run_delay,
+            progress: Progress {
+                run: first.run_time.map(|time| Run { time, last }),
+                ..Progress::waiting_until(first.fire_at.max(not_before))
+            },
+            ..self
         }
     }
 
@@ -289,13 +370,13 @@ impl Schedule {
     }
 
     /// The last moment at which an attempt may start. The age of an event that
-    /// was created after its fire time counts from its creation, or it could be
-    /// too old as soon as it is accepted.
+    /// was asked for after its fire time counts from then, or it could be too old
+    /// as soon as it is accepted.
     ///
     /// A run also gives way to the next one. Otherwise a target that is down
     /// for a while would get more and more runs to catch up with.
     pub fn deadline(&self) -> Timestamp {
-        let start = self.fire_at().max(self.created_at);
+        let start = self.fire_at().max(self.timing_since);
         let oldest = start.plus(self.request.retry.max_age());
         let next_run = self.progress.run.as_ref().and_then(|run| {
             let next = self.next_time(run.time)?;
@@ -308,7 +389,7 @@ impl Schedule {
         match &self.request.timing {
             Timing::Once(_) => None,
             Timing::Recurring(recurrence) => {
-                recurrence.next_after(after, self.created_at, self.request.zone)
+                recurrence.next_after(after, self.timing_since, &self.request.zone)
             }
         }
     }
@@ -327,6 +408,41 @@ impl Schedule {
             time = later;
         }
         Some(time)
+    }
+
+    /// Whether the present run ended when this schedule went on to `after`, and
+    /// if it failed, why.
+    pub fn end_of_run<'a>(&self, after: &'a Progress) -> Option<Result<(), &'a str>> {
+        let time = |progress: &Progress| progress.run.as_ref().map(|run| run.time);
+        let error = if time(&self.progress) != time(after) {
+            after.last_run_error()
+        } else if after.finished_at().is_some() {
+            after.last_error.as_deref()
+        } else {
+            return None;
+        };
+        Some(error.map_or(Ok(()), Err))
+    }
+
+    /// How many runs will never be attempted because this schedule went on to
+    /// `after` at `now`. They came due while the service was behind, and are not
+    /// the latest one. Stops counting at [`MOST_LEFT_OUT`].
+    pub fn left_out(&self, after: &Progress, now: Timestamp) -> usize {
+        let (Some(run), Some(run_after)) = (&self.progress.run, &after.run) else {
+            return 0;
+        };
+        let end = if run_after.time != run.time {
+            run_after.time
+        } else if after.finished_at().is_some() {
+            // All that have fired, since no other run follows.
+            now.minus(self.run_delay).plus(Duration::from_millis(1))
+        } else {
+            return 0;
+        };
+        std::iter::successors(self.next_time(run.time), |time| self.next_time(*time))
+            .take_while(|time| *time < end)
+            .take(MOST_LEFT_OUT)
+            .count()
     }
 
     /// Ends the present run, and with it the schedule if there is no other one.
@@ -364,7 +480,10 @@ impl Schedule {
         // Attempts are counted when they start. A delivery that crashes its
         // server every time therefore still runs out of attempts.
         let error = if progress.attempts >= self.request.retry.max_attempts() {
-            "the last attempt ended without a known outcome"
+            match progress.state {
+                State::Delivering { .. } => "the last attempt ended without a known outcome",
+                _ => "an update left no attempts",
+            }
         } else if now > self.deadline() {
             match progress.state {
                 State::Delivering { .. } => {
@@ -407,7 +526,7 @@ impl Progress {
     }
 
     /// Why the run before the present one failed.
-    pub fn last_run_error(&self) -> Option<&str> {
+    fn last_run_error(&self) -> Option<&str> {
         self.run.as_ref()?.last.as_ref()?.error.as_deref()
     }
 
@@ -518,7 +637,7 @@ mod tests {
     }
 
     /// The whole table: each state against each event, in the order claim,
-    /// accept, fail, reject, cancel.
+    /// accept, fail, reject, cancel, stop.
     #[test]
     fn every_event_has_an_answer_in_every_state() {
         let now = seconds(NOW);
@@ -544,6 +663,7 @@ mod tests {
                     Err(NotDelivering),
                     Err(NotDelivering),
                     Ok(cancelled.clone()),
+                    Ok(cancelled.clone()),
                 ],
             ),
             (
@@ -553,7 +673,8 @@ mod tests {
                     Err(NotDelivering),
                     Err(NotDelivering),
                     Err(NotDelivering),
-                    Ok(cancelled),
+                    Ok(cancelled.clone()),
+                    Ok(cancelled.clone()),
                 ],
             ),
             (
@@ -564,6 +685,7 @@ mod tests {
                     Ok(retry.clone()),
                     Ok(failed.clone()),
                     Err(DeliveryInProgress),
+                    Ok(cancelled.clone()),
                 ],
             ),
             (
@@ -574,13 +696,14 @@ mod tests {
                     Ok(retry),
                     Ok(failed),
                     Err(DeliveryInProgress),
+                    Ok(cancelled.clone()),
                 ],
             ),
             (
                 in_state(State::Delivered { at }),
-                [const { Err(Finished) }; 5],
+                [const { Err(Finished) }; 6],
             ),
-            (in_state(State::Failed { at }), [const { Err(Finished) }; 5]),
+            (in_state(State::Failed { at }), [const { Err(Finished) }; 6]),
             (
                 in_state(State::Cancelled { at }),
                 [
@@ -589,11 +712,19 @@ mod tests {
                     Err(Finished),
                     Err(Finished),
                     Ok(State::Cancelled { at }),
+                    Ok(State::Cancelled { at }),
                 ],
             ),
         ];
         for (schedule, answers) in table {
-            let events = [claim(), Event::Accept, fail(), reject(), Event::Cancel];
+            let events = [
+                claim(),
+                Event::Accept,
+                fail(),
+                reject(),
+                Event::Cancel,
+                Event::Stop,
+            ];
             for (event, expected) in events.into_iter().zip(answers) {
                 let context = format!("{event:?} in {:?}", schedule.progress.state);
                 let actual = schedule.apply(event, now).map(|next| next.state);
@@ -611,9 +742,9 @@ mod tests {
     #[test]
     fn the_age_of_a_late_request_counts_from_its_creation() {
         let mut schedule = scheduled(NOW);
-        schedule.created_at = seconds(NOW + 59);
+        schedule.timing_since = seconds(NOW + 59);
         let max_age = schedule.request.retry.max_age();
-        assert_eq!(schedule.deadline(), schedule.created_at.plus(max_age));
+        assert_eq!(schedule.deadline(), schedule.timing_since.plus(max_age));
     }
 
     #[test]
@@ -806,6 +937,63 @@ mod tests {
     }
 
     #[test]
+    fn runs_that_are_left_out_are_counted() {
+        let mut schedule = recurring();
+        let left_out = |schedule: &Schedule, event, now| {
+            schedule.left_out(&after(schedule, event, now).progress, seconds(now))
+        };
+        // Those at 300 and 600, since the one at 900 is made up for.
+        assert_eq!(left_out(&schedule, claim(), NOW + 1000), 2);
+        assert_eq!(left_out(&schedule, claim(), NOW + 903), 1);
+        assert_eq!(left_out(&schedule, claim(), NOW + 305), 0);
+        // It would take years to go through all of them.
+        assert_eq!(
+            left_out(&schedule, claim(), NOW + 100_000_000_000),
+            MOST_LEFT_OUT
+        );
+        let first = after(&schedule, claim(), NOW + 5);
+        for event in [Event::Accept, fail(), reject()] {
+            assert_eq!(left_out(&first, event, NOW + 6), 0);
+        }
+
+        // All that remain are too old, so the schedule ends without them.
+        let Timing::Recurring(recurrence) = &mut schedule.request.timing else {
+            unreachable!();
+        };
+        recurrence.end = Some(seconds(NOW + 900));
+        let ended = after(&schedule, claim(), NOW + 10_000);
+        assert!(matches!(ended.progress.state, State::Failed { .. }));
+        assert_eq!(left_out(&schedule, claim(), NOW + 10_000), 3);
+    }
+
+    #[test]
+    fn the_end_of_a_run_comes_with_its_own_error() {
+        let mut schedule = recurring();
+        let first = after(&schedule, claim(), NOW + 5);
+        let end = |before: &Schedule, event, now| {
+            let after = after(before, event, now).progress;
+            before
+                .end_of_run(&after)
+                .map(|end| end.map_err(str::to_owned))
+        };
+        assert_eq!(end(&schedule, claim(), NOW + 5), None);
+        assert_eq!(end(&first, fail(), NOW + 6), None);
+        assert_eq!(end(&first, Event::Accept, NOW + 6), Some(Ok(())));
+        let rejected = Some(Err("status 400".to_owned()));
+        assert_eq!(end(&first, reject(), NOW + 6), rejected);
+
+        // The last run, after one that failed in another way.
+        let Timing::Recurring(recurrence) = &mut schedule.request.timing else {
+            unreachable!();
+        };
+        recurrence.end = Some(seconds(NOW + 300));
+        let first = after(&schedule, claim(), NOW + 5);
+        let second = after(&first, reject(), NOW + 6);
+        let ended = end(&second, claim(), NOW + 10_000).unwrap().unwrap_err();
+        assert!(ended.contains("expired"), "{ended}");
+    }
+
+    #[test]
     fn the_last_run_decides_how_a_schedule_ends() {
         let mut schedule = recurring();
         let Timing::Recurring(recurrence) = &mut schedule.request.timing else {
@@ -841,5 +1029,58 @@ mod tests {
         assert!(!stored.contains(r#""window":"#));
         let read: Request = serde_json::from_str(&stored).unwrap();
         assert_eq!(read, recurring.request);
+    }
+
+    #[test]
+    fn only_what_can_still_change_can_be_updated() {
+        let at = seconds(NOW);
+        for (schedule, expected) in [
+            (scheduled(NOW), Ok(())),
+            (delivering(NOW), Err(Refusal::DeliveryInProgress)),
+            (in_state(State::Delivered { at }), Err(Refusal::Finished)),
+            (in_state(State::Failed { at }), Err(Refusal::Finished)),
+            (in_state(State::Cancelled { at }), Err(Refusal::Finished)),
+            (after(&recurring(), claim(), NOW + 5), Ok(())),
+        ] {
+            assert_eq!(schedule.check_update(), expected, "{schedule:?}");
+        }
+    }
+
+    #[test]
+    fn an_update_with_the_same_timing_leaves_the_run_as_it_is() {
+        let first = after(&recurring(), claim(), NOW + 5);
+        let retry = after(&first, fail(), NOW + 6);
+        let mut request = retry.request.clone();
+        request.target.input = "new".to_owned();
+        request.retry.max_retries = 0;
+        assert!(retry.has_timing_of(&request));
+        let updated = retry.with_request(request);
+        assert_eq!(updated.progress, retry.progress);
+        assert_eq!(updated.run_id(), retry.run_id());
+
+        // It has had its only attempt.
+        let next = after(&updated, claim(), NOW + 10);
+        let last = run_of(&next).1.unwrap();
+        assert_eq!(last.error.unwrap(), "an update left no attempts");
+    }
+
+    #[test]
+    fn a_new_timing_waits_for_the_attempt_in_progress() {
+        let mut schedule = recurring();
+        schedule.progress = after(&schedule, claim(), NOW + 5).progress;
+        let first = First {
+            fire_at: seconds(NOW + 10),
+            run_delay: Duration::ZERO,
+            run_time: Some(seconds(NOW + 10)),
+        };
+        let mut request = schedule.request.clone();
+        request.zone = crate::test_support::zone("Europe/Berlin");
+        assert!(!schedule.has_timing_of(&request));
+        let updated = schedule.with_timing(request, first, seconds(NOW + 8));
+        assert_eq!(updated.progress.due_at(), Some(seconds(NOW + 30)));
+        assert_eq!(updated.progress.attempts, 0);
+        assert_eq!(updated.timing_since, seconds(NOW + 8));
+        assert_eq!(updated.created_at, schedule.created_at);
+        assert_eq!(updated.event_id, schedule.event_id);
     }
 }

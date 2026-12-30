@@ -1,45 +1,50 @@
-use chrono::{DateTime, NaiveDateTime, TimeZone};
-use chrono_tz::Tz;
+use jiff::civil::DateTime;
+use jiff::tz::{AmbiguousOffset, TimeZone};
 use serde::{Deserialize, Serialize};
 
 use super::Timestamp;
 
 /// A time zone from the IANA database, such as `Europe/Berlin`. The database
 /// is part of the program, so all servers of one release have the same rules.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct Zone(Tz);
+pub struct Zone(TimeZone);
 
 impl Zone {
-    pub const UTC: Self = Self(Tz::UTC);
+    pub const UTC: Self = Self(TimeZone::UTC);
 
     pub fn is_utc(&self) -> bool {
         *self == Self::UTC
     }
 
-    pub fn name(self) -> &'static str {
-        self.0.name()
+    pub fn name(&self) -> &str {
+        // Every zone comes from the database, so it has a name.
+        self.0.iana_name().unwrap_or_default()
     }
 
     /// What clocks in this zone show at `time`.
-    pub fn local(self, time: Timestamp) -> Option<NaiveDateTime> {
-        let time = DateTime::from_timestamp_millis(time.as_millis())?;
-        Some(time.with_timezone(&self.0).naive_local())
+    pub fn local(&self, time: Timestamp) -> Option<DateTime> {
+        let time = jiff::Timestamp::from_millisecond(time.as_millis()).ok()?;
+        Some(self.0.to_datetime(time))
     }
 
     /// When clocks in this zone show `local` for the first time. `None` if they
     /// skip it because they are set forward.
-    pub fn earliest(self, local: NaiveDateTime) -> Option<Timestamp> {
-        let time = self.0.from_local_datetime(&local).earliest()?;
-        Some(Timestamp::from_millis(time.timestamp_millis()))
+    pub fn earliest(&self, local: DateTime) -> Option<Timestamp> {
+        let time = self.0.to_ambiguous_timestamp(local);
+        let is_skipped = matches!(time.offset(), AmbiguousOffset::Gap { .. });
+        let time = (!is_skipped).then(|| time.earlier().ok()).flatten()?;
+        Some(Timestamp::from_millis(time.as_millisecond()))
     }
 
     /// When clocks in this zone show `local` for the last time. This differs
     /// from `earliest` for times that are repeated because the clocks are set
     /// back.
-    pub fn latest(self, local: NaiveDateTime) -> Option<Timestamp> {
-        let time = self.0.from_local_datetime(&local).latest()?;
-        Some(Timestamp::from_millis(time.timestamp_millis()))
+    pub fn latest(&self, local: DateTime) -> Option<Timestamp> {
+        let time = self.0.to_ambiguous_timestamp(local);
+        let is_skipped = matches!(time.offset(), AmbiguousOffset::Gap { .. });
+        let time = (!is_skipped).then(|| time.later().ok()).flatten()?;
+        Some(Timestamp::from_millis(time.as_millisecond()))
     }
 }
 
@@ -53,9 +58,12 @@ impl TryFrom<String> for Zone {
     type Error = String;
 
     fn try_from(name: String) -> Result<Self, String> {
-        name.parse()
+        // The library ignores case, and has a zone for names that nobody knows.
+        TimeZone::get(&name)
+            .ok()
+            .filter(|zone| zone.iana_name() == Some(&name) && !zone.is_unknown())
             .map(Self)
-            .map_err(|_| "a time zone must be a name such as Europe/Berlin or UTC".to_owned())
+            .ok_or_else(|| "a time zone must be a name such as Europe/Berlin or UTC".to_owned())
     }
 }
 
@@ -95,9 +103,35 @@ mod tests {
         for name in ["UTC", "Europe/Berlin", "America/New_York", "Asia/Kolkata"] {
             assert_eq!(String::from(zone(name)), name);
         }
-        for name in ["", "Berlin", "+02:00", "Europe/Atlantis"] {
+        for name in [
+            "",
+            "Berlin",
+            "europe/berlin",
+            "+02:00",
+            "Europe/Atlantis",
+            "Etc/Unknown",
+        ] {
             assert!(Zone::try_from(name.to_owned()).is_err(), "{name}");
         }
         assert!(zone("UTC").is_utc());
+    }
+
+    /// British Columbia, Alberta and Morocco stopped changing their clocks in
+    /// 2026. A database from before that is wrong about every winter or summer
+    /// since.
+    #[test]
+    fn the_rules_are_recent() {
+        for (name, noon) in [
+            ("America/Vancouver", "2027-01-05T19:00:00"),
+            ("America/Edmonton", "2027-01-05T18:00:00"),
+            ("Africa/Casablanca", "2027-01-05T12:00:00"),
+        ] {
+            let local = Timestamp::parse_local("2027-01-05T12:00:00").unwrap();
+            assert_eq!(
+                zone(name).latest(local),
+                Timestamp::parse_utc(noon),
+                "{name}"
+            );
+        }
     }
 }

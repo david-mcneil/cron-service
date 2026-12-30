@@ -27,7 +27,7 @@ mod store;
 pub use error::KvError;
 pub use item::{Attributes, Changes, Key, StoredItem, Value, ValueType, Version};
 pub use memory::MemoryStore;
-pub use schema::{IndexSchema, TableSchema};
+pub use schema::{IndexSchema, MAX_INTEGER, TableSchema};
 pub use store::{
     Condition, Cursor, IndexEntry, IndexPage, IndexQuery, KvStore, Page, PartitionQuery,
 };

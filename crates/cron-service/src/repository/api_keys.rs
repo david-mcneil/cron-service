@@ -68,7 +68,7 @@ impl ApiKeyRepository {
     /// Stores a key. Repeating the call changes nothing.
     pub async fn add(&self, key: &ApiKey) -> Result<AddKeyOutcome, RepositoryError> {
         let attributes = to_attributes([
-            (attribute::TENANT, key.tenant.as_str().into()),
+            (attribute::KEY_TENANT, key.tenant.as_str().into()),
             (attribute::CREATED_AT, key.created_at.as_millis().into()),
         ]);
         let added = self
@@ -114,7 +114,7 @@ fn decode(item: &StoredItem) -> Result<ApiKey, RepositoryError> {
         value.ok_or_else(|| unreadable(item, format!("it has no {name:?}")))
     };
     let hash = item.key.sort.as_str().try_into().ok();
-    let tenant = field(attribute::TENANT)?.as_str();
+    let tenant = field(attribute::KEY_TENANT)?.as_str();
     let created_at = field(attribute::CREATED_AT)?.as_integer();
     match (hash, tenant.map(TryInto::try_into), created_at) {
         (Some(hash), Some(Ok(tenant)), Some(created_at)) => Ok(ApiKey {

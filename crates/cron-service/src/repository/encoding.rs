@@ -8,12 +8,12 @@ use serde::{Deserialize, Serialize};
 
 use super::schedules::{DueSchedule, DueTarget, RepositoryError};
 use super::{SHARDS_IN_USE, attribute, to_attributes};
-use crate::domain::{EventId, FailedPosition, Name, Progress, Request, Schedule, State, Timestamp};
+use crate::domain::{EventId, Name, Progress, Request, Schedule, State, Timestamp};
 
 const PARTITION_PREFIX: &str = "schedule#";
 const SORT_KEY: &str = "schedule";
 
-/// The stored form of everything about a schedule that never changes. The
+/// The stored form of what was asked for, which only an update changes. The
 /// input is empty here if it has an item of its own.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,9 +30,12 @@ struct Accepted {
     /// releases can read those.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     run_delay_ms: Option<u64>,
+    /// Is left out if it is the time of creation, as until the first update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timing_since: Option<Timestamp>,
 }
 
-/// The item of a new schedule.
+/// The item of a schedule.
 pub fn encode(
     schedule: &Schedule,
     input_key: Option<&str>,
@@ -46,6 +49,7 @@ pub fn encode(
         client_token,
         event_id,
         created_at,
+        timing_since,
         first_fire_at,
         run_delay,
         progress,
@@ -59,6 +63,7 @@ pub fn encode(
         created_at,
         fire_at: first_fire_at,
         run_delay_ms: Some(run_delay.as_millis() as u64).filter(|delay| *delay > 0),
+        timing_since: Some(timing_since).filter(|since| *since != created_at),
     };
     if input_key.is_some() {
         accepted.request.target.input.clear();
@@ -119,6 +124,7 @@ pub fn decode_item(item: &StoredItem) -> Result<Schedule, RepositoryError> {
         created_at,
         fire_at,
         run_delay_ms,
+        timing_since,
     } = serde_json::from_str(text(item, attribute::SCHEDULE)?)
         .map_err(|error| unreadable(item, error.to_string()))?;
     let progress = serde_json::from_str(text(item, attribute::PROGRESS)?)
@@ -130,6 +136,7 @@ pub fn decode_item(item: &StoredItem) -> Result<Schedule, RepositoryError> {
         client_token,
         event_id,
         created_at,
+        timing_since: timing_since.unwrap_or(created_at),
         first_fire_at: fire_at,
         run_delay: Duration::from_millis(run_delay_ms.unwrap_or(0)),
         progress,
@@ -155,20 +162,18 @@ pub fn failed_order(at: Timestamp) -> i64 {
     at.as_millis().saturating_neg()
 }
 
-pub fn to_failed_position(tenant: &Name, cursor: &Cursor) -> Result<FailedPosition, KvError> {
-    let (order, key) = cursor.index_position()?;
-    let order: Option<i64> = order.parse().ok();
+/// The name and the sort value of a place in an index that lists the schedules
+/// of a tenant.
+pub fn to_list_position(tenant: &Name, cursor: &Cursor) -> Result<(Name, i64), KvError> {
+    let (sort, key) = cursor.index_position()?;
     let name = key
         .partition
         .strip_prefix(&format!("{PARTITION_PREFIX}{tenant}#"))
         .and_then(|name| name.try_into().ok());
-    match (order, name) {
-        (Some(order), Some(name)) => Ok(FailedPosition {
-            failed_at: Timestamp::from_millis(order.saturating_neg()),
-            name,
-        }),
+    match (name, sort.parse()) {
+        (Some(name), Ok(sort)) => Ok((name, sort)),
         _ => Err(KvError::Invalid(format!(
-            "the index of failed schedules lists {key:?}, which is not one"
+            "an index of schedules lists {key:?}, which is not one"
         ))),
     }
 }

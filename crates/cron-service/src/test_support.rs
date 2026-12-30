@@ -39,6 +39,7 @@ pub fn test_schedule(schedule_name: &str) -> Schedule {
         client_token: Some("token".to_owned()),
         event_id: format!("event-{schedule_name}").into(),
         created_at: seconds(0),
+        timing_since: seconds(0),
         first_fire_at: seconds(1000),
         run_delay: Duration::ZERO,
         progress: Progress::waiting_until(seconds(1000)),

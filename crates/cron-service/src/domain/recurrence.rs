@@ -59,7 +59,7 @@ impl Rule {
     ///
     /// A rate is the same in every zone: a day in it has 24 hours, even if the
     /// clocks change.
-    fn next_after(&self, after: Timestamp, anchor: Timestamp, zone: Zone) -> Option<Timestamp> {
+    fn next_after(&self, after: Timestamp, anchor: Timestamp, zone: &Zone) -> Option<Timestamp> {
         match &self.kind {
             Kind::Cron(cron) => cron.next_after(after, zone),
             Kind::Rate(_) if after < anchor => Some(anchor),
@@ -121,21 +121,16 @@ fn parse_rate(text: &str) -> Option<Duration> {
 }
 
 impl Recurrence {
-    /// The first time after `after`, for a schedule created at `created_at`
-    /// whose rule is about times in `zone`.
-    pub fn next_after(
-        &self,
-        after: Timestamp,
-        created_at: Timestamp,
-        zone: Zone,
-    ) -> Option<Timestamp> {
+    /// The first time after `after`, for a schedule that has had this recurrence
+    /// since `since` and whose rule is about times in `zone`.
+    pub fn next_after(&self, after: Timestamp, since: Timestamp, zone: &Zone) -> Option<Timestamp> {
         let just_before = |time: Timestamp| time.minus(Duration::from_millis(1));
         let after = self
             .start
             .map_or(after, |start| after.max(just_before(start)));
         let next = self
             .rule
-            .next_after(after, self.start.unwrap_or(created_at), zone)?;
+            .next_after(after, self.start.unwrap_or(since), zone)?;
         self.end.is_none_or(|end| next <= end).then_some(next)
     }
 
@@ -148,7 +143,7 @@ impl Recurrence {
     pub fn first_run(
         &self,
         now: Timestamp,
-        zone: Zone,
+        zone: &Zone,
         fraction: f64,
     ) -> Result<FirstRun, WindowError> {
         if let Some(start) = self.start {
@@ -211,7 +206,7 @@ mod tests {
     fn a_rate_counts_from_the_creation_or_the_start() {
         let mut every_minute = recurrence("rate(1 minute)");
         let next = |recurrence: &Recurrence, after| {
-            let next = recurrence.next_after(seconds(after), seconds(10), Zone::UTC);
+            let next = recurrence.next_after(seconds(after), seconds(10), &Zone::UTC);
             next.map(|time| time.as_seconds())
         };
         assert_eq!(next(&every_minute, 9), Some(10));
@@ -230,11 +225,11 @@ mod tests {
         let mut hourly = recurrence("cron(0 * * * ? *)");
         hourly.start = Some(seconds(7200));
         assert_eq!(
-            hourly.next_after(seconds(5), seconds(0), Zone::UTC),
+            hourly.next_after(seconds(5), seconds(0), &Zone::UTC),
             Some(seconds(7200))
         );
         assert_eq!(
-            hourly.next_after(seconds(7200), seconds(0), Zone::UTC),
+            hourly.next_after(seconds(7200), seconds(0), &Zone::UTC),
             Some(seconds(10_800))
         );
     }
@@ -242,7 +237,7 @@ mod tests {
     #[test]
     fn the_first_run_is_picked_from_the_window() {
         let mut hourly = recurrence("cron(0 * * * ? *)");
-        let first = |recurrence: &Recurrence| recurrence.first_run(seconds(5), Zone::UTC, 1.0);
+        let first = |recurrence: &Recurrence| recurrence.first_run(seconds(5), &Zone::UTC, 1.0);
         let run = |delay| FirstRun {
             time: seconds(3600),
             delay: Duration::from_secs(delay),

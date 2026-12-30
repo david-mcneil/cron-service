@@ -5,9 +5,9 @@
 
 mod api_key;
 mod cron;
-mod failed;
 mod id;
 mod name;
+mod page;
 mod recurrence;
 mod retry;
 mod schedule;
@@ -16,13 +16,15 @@ mod window;
 mod zone;
 
 pub use api_key::{ApiKey, KeyHash};
-pub use failed::{FailedPage, FailedPosition};
 pub use id::{ClaimId, EventId, ServerId};
 pub use name::Name;
+pub use page::{ListPosition, Listed, SchedulePage};
 pub use recurrence::{FirstRun, Recurrence, Rule};
 pub use retry::{RetryPolicy, retry_delay};
+#[cfg(test)]
+pub use schedule::Run;
 pub use schedule::{
-    Event, PastRun, Progress, Refusal, Request, Run, Schedule, State, Target, Timing,
+    Event, First, PastRun, Progress, Refusal, Request, Schedule, State, Target, Timing,
 };
 pub use time::Timestamp;
 pub use window::{END_MARGIN, Window, WindowError};

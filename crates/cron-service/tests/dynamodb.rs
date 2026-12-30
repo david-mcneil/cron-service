@@ -11,9 +11,8 @@ use std::time::{Duration, SystemTime};
 use axum::Router;
 use axum::http::HeaderMap;
 use axum::routing::post;
-use chrono::{DateTime, Utc};
 use cron_service::{Config, Server, StartError};
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -88,7 +87,7 @@ async fn a_schedule_outlives_the_server_that_accepted_it() {
     add_key(&first).await;
     let second = Server::start(config(&table, false)).await.unwrap();
 
-    let time: DateTime<Utc> = SystemTime::now().into();
+    let time = jiff::Timestamp::now();
     // Large enough to be stored apart from the schedule.
     let input = "hello".repeat(2000);
     let client = Client::builder().no_proxy().build().unwrap();
@@ -96,7 +95,7 @@ async fn a_schedule_outlives_the_server_that_accepted_it() {
         .post(format!("http://{}/schedules/a", first.address()))
         .bearer_auth("secret")
         .json(&json!({
-            "ScheduleExpression": time.format("at(%Y-%m-%dT%H:%M:00)").to_string(),
+            "ScheduleExpression": time.strftime("at(%Y-%m-%dT%H:%M:00)").to_string(),
             "FlexibleTimeWindow": { "Mode": "OFF" },
             "Target": { "Url": hook_url, "Input": input }
         }))
@@ -141,13 +140,13 @@ async fn failed_schedules_are_listed_page_by_page() {
     add_key(&server).await;
     let client = Client::builder().no_proxy().build().unwrap();
     let url = format!("http://{}/schedules", server.address());
-    let time: DateTime<Utc> = SystemTime::now().into();
+    let time = jiff::Timestamp::now();
     for name in ["a", "b", "c"] {
         let created = client
             .post(format!("{url}/{name}"))
             .bearer_auth("secret")
             .json(&json!({
-                "ScheduleExpression": time.format("at(%Y-%m-%dT%H:%M:00)").to_string(),
+                "ScheduleExpression": time.strftime("at(%Y-%m-%dT%H:%M:00)").to_string(),
                 "FlexibleTimeWindow": { "Mode": "OFF" },
                 "Target": { "Url": hook_url }
             }))
@@ -230,4 +229,65 @@ async fn a_recurring_schedule_moves_on_to_its_next_run() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("it did not move on");
+}
+
+#[tokio::test]
+#[ignore = "needs DynamoDB Local"]
+async fn schedules_are_updated_listed_and_stopped() {
+    let nanos = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let table = format!("cron-service-list-{nanos}");
+    let server = Server::start(config(&table, true)).await.unwrap();
+    add_key(&server).await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    let send = async |method: Method, path: &str, body: Value| -> Value {
+        let url = format!("http://{}{path}", server.address());
+        let request = client.request(method, url).bearer_auth("secret");
+        let response = request.json(&body).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        response.json().await.unwrap()
+    };
+    let body = |rule: &str, input: &str| {
+        json!({
+            "ScheduleExpression": rule,
+            "FlexibleTimeWindow": { "Mode": "OFF" },
+            "Target": { "Url": "http://localhost:1/", "Input": input }
+        })
+    };
+    let (daily, large) = ("cron(0 0 * * ? *)", "hello".repeat(2000));
+    let created = send(Method::POST, "/schedules/a", body(daily, "small")).await;
+    for name in ["b", "c"] {
+        let path = format!("/schedules/{name}");
+        send(Method::POST, &path, body(daily, &large)).await;
+    }
+    for input in [large.as_str(), "small"] {
+        send(Method::PUT, "/schedules/a", body(daily, input)).await;
+        let updated = send(Method::GET, "/schedules/a", json!({})).await;
+        assert_eq!(updated["Target"]["Input"], input);
+        assert_eq!(updated["CreationTime"], created["CreationTime"]);
+    }
+    let moved = body("cron(0 12 * * ? *)", "small");
+    let moved = send(Method::PUT, "/schedules/a", moved).await;
+    assert_ne!(moved["FireTime"], created["FireTime"]);
+
+    let (mut names, mut path) = (Vec::new(), "/schedules?MaxResults=1".to_owned());
+    loop {
+        let page = send(Method::GET, &path, json!({})).await;
+        for schedule in page["Schedules"].as_array().unwrap() {
+            names.push(schedule["Name"].as_str().unwrap().to_owned());
+        }
+        let Some(token) = page["NextToken"].as_str() else {
+            break;
+        };
+        path = format!("/schedules?MaxResults=1&NextToken={token}");
+    }
+    assert_eq!(names, ["a", "b", "c"]);
+    for token in ["0.a", "9223372036854775807.a", "-9223372036854775808.a"] {
+        let path = format!("/schedules?NextToken={token}");
+        send(Method::GET, &path, json!({})).await;
+    }
+
+    let stopped = send(Method::DELETE, "/admin/tenants/acme/schedules", json!({}));
+    assert_eq!(stopped.await, json!({ "Stopped": 3 }));
+    let schedule = send(Method::GET, "/schedules/b", json!({})).await;
+    assert_eq!(schedule["State"], "CANCELLED");
 }

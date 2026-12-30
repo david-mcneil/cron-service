@@ -26,7 +26,9 @@ use futures_util::future::join_all;
 use super::*;
 use crate::clock::TokioClock;
 use crate::delivery::{DeliveryError, HeldSlots};
-use crate::domain::{EventId, Name, Recurrence, Schedule, State, Timestamp, Timing, Window};
+use crate::domain::{
+    EventId, Listed, Name, Recurrence, Schedule, State, Timestamp, Timing, Window,
+};
 use crate::repository::{SHARD_COUNT, table_schema};
 use crate::service::{ScheduleService, ServiceError};
 use crate::test_support::{name, seconds, test_request};
@@ -203,6 +205,7 @@ struct Attempt {
     tenant: Name,
     schedule: Name,
     run_id: EventId,
+    input: String,
     fire_at: Timestamp,
     /// The last moment at which the attempt was allowed to start.
     deadline: Timestamp,
@@ -238,6 +241,7 @@ impl Deliver for RecordingTarget {
                 tenant: schedule.tenant.clone(),
                 schedule: schedule.name.clone(),
                 run_id: schedule.run_id(),
+                input: schedule.request.target.input.clone(),
                 fire_at: schedule.fire_at(),
                 deadline: schedule.deadline(),
                 started: self.clock.now(),
@@ -478,11 +482,12 @@ async fn simulate(seed: u64) -> Outcome {
 
 /// Reads all pages of the lists of failed schedules, for both tenants.
 async fn list_failed(service: &ScheduleService) -> Vec<Name> {
+    const FAILED: Listed = Listed::Failed { since: None };
     let mut listed = Vec::new();
     for tenant in ["acme", "globex"].map(name) {
         let mut after = None;
         loop {
-            let page = until_answered(|| service.list_failed(&tenant, None, 3, after.as_ref()))
+            let page = until_answered(|| service.list(&tenant, &FAILED, 3, after.as_ref()))
                 .await
                 .unwrap();
             listed.extend(page.schedules.into_iter().map(|schedule| schedule.name));
@@ -1386,8 +1391,20 @@ const RULES: [(&str, u32); 5] = [
     ("cron(0/2 * * * ? *)", 0),
 ];
 
-/// Runs recurring schedules through a time of faults and crashes, then through
-/// one without, and cancels them.
+/// So many that all are done before the faults end.
+const UPDATES: usize = 9;
+
+fn every(rule: &str, window_minutes: u32) -> Timing {
+    Timing::Recurring(Recurrence {
+        rule: rule.to_owned().try_into().unwrap(),
+        start: None,
+        end: None,
+        window_minutes,
+    })
+}
+
+/// Runs recurring schedules through a time of faults, crashes and updates, then
+/// through one without, and cancels them.
 async fn simulate_recurring(seed: u64) {
     let world = World::new(seed, false);
     let service = world.service();
@@ -1398,12 +1415,7 @@ async fn simulate_recurring(seed: u64) {
         for ((rule, window_minutes), schedule) in RULES.into_iter().zip(&names) {
             world.sleep_up_to(Duration::from_secs(20)).await;
             let mut request = test_request(seconds(0));
-            request.timing = Timing::Recurring(Recurrence {
-                rule: rule.to_owned().try_into().unwrap(),
-                start: None,
-                end: None,
-                window_minutes,
-            });
+            request.timing = every(rule, window_minutes);
             let token = Some("token".to_owned());
             until_answered(|| {
                 service.create(
@@ -1415,6 +1427,23 @@ async fn simulate_recurring(seed: u64) {
             })
             .await
             .unwrap();
+        }
+        // Every other one gets the rule of another schedule.
+        for index in 0..UPDATES {
+            world.sleep_up_to(Duration::from_secs(2 * 60)).await;
+            let schedule = &names[index % names.len()];
+            let mut request = until_answered(|| service.get(&tenant, schedule))
+                .await
+                .unwrap()
+                .request;
+            // Some are large enough to be stored apart from the schedule.
+            request.target.input = format!("update {index}").repeat(1 + index % 3 * 500);
+            if index % 2 == 0 {
+                let (rule, window_minutes) = RULES[(index + 1) % RULES.len()];
+                request.timing = every(rule, window_minutes);
+            }
+            let updated = until_answered(|| service.update(&tenant, schedule, request.clone()));
+            assert_eq!(updated.await.unwrap().request, request, "seed {seed}");
         }
         sleep_until(&world, seconds(20 * 60)).await;
         world.store.has_recovered.store(true, Relaxed);
@@ -1478,7 +1507,7 @@ fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Time
     let Timing::Recurring(recurrence) = &schedule.request.timing else {
         unreachable!();
     };
-    let next = |time| recurrence.next_after(time, schedule.created_at, schedule.request.zone);
+    let next = |time| recurrence.next_after(time, schedule.timing_since, &schedule.request.zone);
     let runs = std::iter::successors(next(calm.0), |time| next(*time));
     for time in runs.take_while(|time| *time < calm.1) {
         let id = format!("{}-{}", schedule.event_id, time.as_seconds());
@@ -1489,6 +1518,10 @@ fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Time
             panic!("seed {seed}: {id} of {} never ran", schedule.name);
         };
         // The last attempt of the run before it can take up to its time limit.
+        assert_eq!(
+            first.input, schedule.request.target.input,
+            "seed {seed}: {id}"
+        );
         let delay = first.started.since(first.fire_at);
         assert!(delay <= Duration::from_secs(12), "seed {seed}: {delay:?}");
     }
@@ -1497,4 +1530,122 @@ fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Time
 #[test]
 fn recurring_schedules_run_every_time_despite_faults() {
     check_seeds(|seed| block_on(simulate_recurring(seed)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn runs_that_an_outage_leaves_out_are_counted() {
+    let world = World::new(5, true);
+    let mut request = test_request(seconds(0));
+    request.timing = Timing::Recurring(Recurrence {
+        rule: "rate(1 minute)".to_owned().try_into().unwrap(),
+        start: Some(seconds(60)),
+        end: None,
+        window_minutes: 0,
+    });
+    world
+        .service()
+        .create(name("acme"), name("minutely"), request, None)
+        .await
+        .unwrap();
+    // The run at 60 expires, the one at 600 is made up for, and nobody
+    // attempts the eight in between.
+    sleep_until(&world, seconds(630)).await;
+    let _server = world.start_server(settings());
+    sleep_until(&world, seconds(730)).await;
+    let text = world.metrics.render().unwrap();
+    for line in [
+        "cron_runs_left_out_total 8",
+        "cron_attempts_total{outcome=\"expired\"} 1",
+        "cron_attempts_total{outcome=\"delivered\"} 3",
+    ] {
+        assert!(text.contains(line), "{line} is not in {text}");
+    }
+}
+
+/// Starts a schedule that runs every minute and takes nine seconds to deliver,
+/// and waits until its first attempt is under way.
+async fn in_the_middle_of_a_run() -> (World, Schedule) {
+    let world = World::new(6, true);
+    let tenant = name("acme");
+    world
+        .target
+        .answer_times
+        .lock()
+        .unwrap()
+        .insert(tenant.clone(), Duration::from_secs(9));
+    let mut request = test_request(seconds(0));
+    request.timing = every("cron(* * * * ? *)", 0);
+    let created = world
+        .service()
+        .create(tenant, name("a"), request, None)
+        .await
+        .unwrap();
+    let (_server, _) = world.start_server(settings());
+    // The first run is at 0.
+    sleep_until(&world, seconds(4)).await;
+    assert_eq!(world.target.attempts.lock().unwrap().len(), 1);
+    (world, created)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_does_not_lose_the_outcome_of_the_attempt_in_progress() {
+    let (world, created) = in_the_middle_of_a_run().await;
+    let mut request = created.request.clone();
+    request.target.input = "new".to_owned();
+    let service = world.service();
+    let updated = service.update(&created.tenant, &created.name, request);
+    let state = updated.await.unwrap().progress.state;
+    assert!(matches!(state, State::Delivering { .. }), "{state:?}");
+
+    sleep_until(&world, seconds(65)).await;
+    let attempts = world.target.attempts.lock().unwrap().clone();
+    let inputs: Vec<_> = attempts.iter().map(|a| a.input.as_str()).collect();
+    assert_eq!(inputs, [created.request.target.input.as_str(), "new"]);
+    assert_eq!(attempts[1].fire_at, seconds(60));
+    let schedule = service.get(&created.tenant, &created.name).await.unwrap();
+    let last = schedule.progress.run.unwrap().last.unwrap();
+    assert_eq!((last.time, last.error), (seconds(0), None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_timing_does_not_overlap_with_the_attempt_in_progress() {
+    let (world, created) = in_the_middle_of_a_run().await;
+    let mut request = created.request.clone();
+    // Its first run is now.
+    request.timing = every("rate(1 hour)", 0);
+    let service = world.service();
+    let updated = service.update(&created.tenant, &created.name, request);
+    let updated = updated.await.unwrap();
+    sleep_until(&world, seconds(30 * 60)).await;
+    let attempts = world.target.attempts.lock().unwrap().clone();
+    assert_eq!(attempts.len(), 2, "{attempts:#?}");
+    assert!(attempts[1].started >= attempts[0].claimed_until);
+    assert_eq!(attempts[1].run_id, updated.run_id());
+}
+
+/// The due index lists the schedule with the same time before and after the
+/// update, so nobody must take the entry for one that is out of date.
+#[tokio::test(start_paused = true)]
+async fn an_update_at_the_moment_of_the_claim_does_not_delay_the_event() {
+    for seed in 0..50 {
+        let world = World::new(seed, true);
+        let (tenant, name) = (name("acme"), name("a"));
+        let mut request = test_request(seconds(0));
+        request.timing = at_once(60);
+        let service = world.service();
+        service
+            .create(tenant.clone(), name.clone(), request.clone(), None)
+            .await
+            .unwrap();
+        let (server, _) = world.start_server(settings());
+        sleep_until(&world, seconds(60)).await;
+        world.sleep_up_to(Duration::from_millis(60)).await;
+        request.target.input = "new".to_owned();
+        // It is refused if it comes too late.
+        let _ = service.update(&tenant, &name, request).await;
+        sleep_until(&world, seconds(64)).await;
+        let attempts = world.target.attempts.lock().unwrap().len();
+        assert_eq!(attempts, 1, "seed {seed}");
+        server.abort();
+    }
 }

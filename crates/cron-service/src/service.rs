@@ -3,20 +3,27 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use kv::KvError;
 use thiserror::Error;
 
 use crate::clock::Clock;
 use crate::domain::{
-    Event, FailedPage, FailedPosition, FirstRun, Name, Progress, Refusal, Request, Run, Schedule,
-    Timestamp, Timing, WindowError,
+    Event, First, FirstRun, ListPosition, Listed, Name, Progress, Refusal, Request, Schedule,
+    SchedulePage, State, Timestamp, Timing, WindowError,
 };
 use crate::random::Random;
 use crate::repository::{CreateOutcome, RepositoryError, ScheduleRepository};
 
-/// How often a cancellation is tried again when something else changes the
-/// schedule at the same moment.
-const CANCEL_ATTEMPTS: u32 = 3;
+/// How often a change is tried again when something else changes the schedule at
+/// the same moment.
+const CHANGE_ATTEMPTS: u32 = 3;
+
+/// How many schedules one call stops at most, so that it ends in time.
+const STOPPED_PER_CALL: usize = 100;
+
+/// How many of them it stops at the same time.
+const STOPS_AT_ONCE: usize = 10;
 
 pub struct ScheduleService {
     repository: Arc<ScheduleRepository>,
@@ -36,6 +43,8 @@ pub enum ServiceError {
     NotFound,
     #[error("the schedule cannot be cancelled: {0}")]
     CannotCancel(Refusal),
+    #[error("the schedule cannot be updated: {0}")]
+    CannotUpdate(Refusal),
     /// The operation may or may not have happened.
     #[error("the operation could not be completed; it is safe to repeat")]
     Unavailable(#[source] RepositoryError),
@@ -56,11 +65,12 @@ impl From<RepositoryError> for ServiceError {
     }
 }
 
-/// How a new schedule starts.
-struct First {
-    fire_at: Timestamp,
-    run_delay: Duration,
-    run: Option<Run>,
+/// What a call to stop a tenant's schedules did.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stopped {
+    pub count: usize,
+    /// Where to go on, if there may be more.
+    pub next: Option<ListPosition>,
 }
 
 impl ScheduleService {
@@ -106,15 +116,14 @@ impl ScheduleService {
             client_token,
             event_id: self.random.id(),
             created_at: now,
+            timing_since: now,
             first_fire_at: first.fire_at,
             run_delay: first.run_delay,
-            progress: Progress {
-                run: first.run,
-                // Not earlier than now, so that a late call does not look
-                // like an event that has been waiting.
-                ..Progress::waiting_until(first.fire_at.max(now))
-            },
+            progress: Progress::waiting_until(first.fire_at),
         };
+        // Not due earlier than now, so that a late call does not look like an
+        // event that has been waiting.
+        let schedule = schedule.starting(first, None, now);
         match self.repository.create(&schedule, now).await? {
             CreateOutcome::Created => Ok(schedule),
             CreateOutcome::Exists(existing) => match_repeat(
@@ -133,15 +142,16 @@ impl ScheduleService {
                 Ok(First {
                     fire_at: window.fire_time(now, fraction),
                     run_delay: Duration::ZERO,
-                    run: None,
+                    run_time: None,
                 })
             }
             Timing::Recurring(recurrence) => {
-                let FirstRun { time, delay } = recurrence.first_run(now, request.zone, fraction)?;
+                let FirstRun { time, delay } =
+                    recurrence.first_run(now, &request.zone, fraction)?;
                 Ok(First {
                     fire_at: time.plus(delay),
                     run_delay: delay,
-                    run: Some(Run { time, last: None }),
+                    run_time: Some(time),
                 })
             }
         }
@@ -155,19 +165,59 @@ impl ScheduleService {
             .ok_or(ServiceError::NotFound)
     }
 
-    /// Lists the schedules of a tenant that have failed, latest first and
-    /// without their inputs, for as long as they are kept.
-    pub async fn list_failed(
+    /// Gives a schedule another request, which replaces all of the old one.
+    /// Repeating the call changes nothing further.
+    ///
+    /// If the timing stays the same, the present run goes on, and its retries
+    /// follow the new request. Otherwise the new timing starts at once.
+    pub async fn update(
         &self,
         tenant: &Name,
-        since: Option<Timestamp>,
+        name: &Name,
+        request: Request,
+    ) -> Result<Schedule, ServiceError> {
+        let mut conflict = RepositoryError::Store(KvError::Conflict);
+        for _ in 0..CHANGE_ATTEMPTS {
+            let stored = self
+                .repository
+                .get(tenant, name, self.clock.now())
+                .await?
+                .ok_or(ServiceError::NotFound)?;
+            let current = &stored.schedule;
+            // This may be a repeat of a call that did succeed, and the event may
+            // have been delivered since. A cancelled one will never be.
+            let is_cancelled = matches!(current.progress.state, State::Cancelled { .. });
+            if current.request == request && !is_cancelled {
+                return Ok(stored.schedule);
+            }
+            current.check_update().map_err(ServiceError::CannotUpdate)?;
+            let now = self.clock.now();
+            let updated = if current.has_timing_of(&request) {
+                current.with_request(request.clone())
+            } else {
+                let first = self.first_run(&request, now)?;
+                current.with_timing(request.clone(), first, now)
+            };
+            match self.repository.replace(&stored, &updated, now).await {
+                Ok(()) => return Ok(updated),
+                Err(error @ RepositoryError::Store(KvError::Conflict)) => conflict = error,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(conflict.into())
+    }
+
+    /// Lists schedules of a tenant without their inputs. Those that have
+    /// finished are listed for as long as they are kept.
+    pub async fn list(
+        &self,
+        tenant: &Name,
+        listed: &Listed,
         limit: usize,
-        after: Option<&FailedPosition>,
-    ) -> Result<FailedPage, ServiceError> {
+        after: Option<&ListPosition>,
+    ) -> Result<SchedulePage, ServiceError> {
         let now = self.clock.now();
-        let page = self
-            .repository
-            .list_failed(tenant, now, since, limit, after);
+        let page = self.repository.list(tenant, now, listed, limit, after);
         Ok(page.await?)
     }
 
@@ -176,8 +226,54 @@ impl ScheduleService {
     /// One that runs once cannot be cancelled while it is being delivered. A
     /// recurring one can, and then the attempt in progress is its last.
     pub async fn cancel(&self, tenant: &Name, name: &Name) -> Result<Schedule, ServiceError> {
+        self.end(tenant, name, Event::Cancel).await
+    }
+
+    /// Stops some of the schedules of a tenant, whatever they are doing: those
+    /// after the position `after`. Attempts in progress may still arrive.
+    pub async fn stop_some(
+        &self,
+        tenant: &Name,
+        after: Option<&ListPosition>,
+    ) -> Result<Stopped, ServiceError> {
+        let page = self
+            .list(tenant, &Listed::All, STOPPED_PER_CALL, after)
+            .await?;
+        let mut unfinished = page.schedules;
+        unfinished.retain(|schedule| schedule.progress.finished_at().is_none());
+        let mut count = 0;
+        for schedules in unfinished.chunks(STOPS_AT_ONCE) {
+            let stops = schedules
+                .iter()
+                .map(|schedule| self.end(tenant, &schedule.name, Event::Stop));
+            for stopped in join_all(stops).await {
+                match stopped {
+                    Ok(_) => count += 1,
+                    // It has ended by itself since it was listed.
+                    Err(ServiceError::CannotCancel(_) | ServiceError::NotFound) => {}
+                    // Returning this would keep all later ones from being
+                    // stopped. No server can deliver this one either.
+                    Err(ServiceError::Internal(error)) => {
+                        tracing::error!(%error, "could not stop a schedule");
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(Stopped {
+            count,
+            next: page.next,
+        })
+    }
+
+    async fn end(
+        &self,
+        tenant: &Name,
+        name: &Name,
+        event: Event,
+    ) -> Result<Schedule, ServiceError> {
         let mut conflict = RepositoryError::Store(KvError::Conflict);
-        for _ in 0..CANCEL_ATTEMPTS {
+        for _ in 0..CHANGE_ATTEMPTS {
             let stored = self
                 .repository
                 .get(tenant, name, self.clock.now())
@@ -188,7 +284,7 @@ impl ScheduleService {
             // an attempt that the read already shows.
             let cancelled = stored
                 .schedule
-                .apply(Event::Cancel, self.clock.now())
+                .apply(event.clone(), self.clock.now())
                 .map_err(ServiceError::CannotCancel)?;
             if cancelled == stored.schedule.progress {
                 return Ok(stored.schedule);
@@ -418,5 +514,136 @@ mod tests {
         assert_eq!(create("cron(0 * * * ? *)", "cron").await, Ok(cron));
         let never = create("cron(0 0 30 2 ? *)", "never").await;
         assert_eq!(never, Err(ServiceError::Window(WindowError::NeverRuns)));
+    }
+
+    impl Fixture {
+        async fn update(&self, change: impl Fn(&mut Request)) -> Result<Schedule, ServiceError> {
+            let mut request = test_request(seconds(1000));
+            change(&mut request);
+            self.service
+                .update(&name("acme"), &name("a"), request)
+                .await
+        }
+
+        async fn get(&self) -> Schedule {
+            let found = self.service.get(&name("acme"), &name("a")).await;
+            found.unwrap()
+        }
+    }
+
+    fn claim(until: i64) -> Event {
+        Event::Claim {
+            until: seconds(until),
+            claim_id: "claim".to_owned().into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_update_replaces_the_request() {
+        let fixture = Fixture::new();
+        let created = fixture.create(1000, Some("t")).await.unwrap();
+        fixture.clock.set(seconds(10));
+        for input in ["small", &"large".repeat(2000), "small again"] {
+            let change = |request: &mut Request| request.target.input = input.to_owned();
+            let updated = fixture.update(change).await.unwrap();
+            assert_eq!(updated.request.target.input, input);
+            assert_eq!(updated.progress, created.progress);
+            assert_eq!(updated.first_fire_at, created.first_fire_at);
+            assert_eq!(updated.event_id, created.event_id);
+            assert_eq!(fixture.get().await, updated);
+            // As if the answer was lost.
+            assert_eq!(fixture.update(change).await, Ok(updated));
+        }
+        // The schedule is not what this call asked for any more.
+        let late = fixture.create(1000, Some("t")).await;
+        assert_eq!(late, Err(ServiceError::NameTaken));
+    }
+
+    #[tokio::test]
+    async fn an_update_can_move_an_event() {
+        let fixture = Fixture::new();
+        let created = fixture.create(1000, None).await.unwrap();
+        fixture.clock.set(seconds(10));
+        let timing = test_request(seconds(2000)).timing;
+        let updated = fixture
+            .update(|request| request.timing = timing.clone())
+            .await
+            .unwrap();
+        assert!(updated.first_fire_at >= seconds(2000));
+        assert_eq!(updated.progress.due_at(), Some(updated.first_fire_at));
+        assert_eq!(updated.created_at, created.created_at);
+        assert_eq!(fixture.get().await, updated);
+
+        fixture.clock.set(seconds(1500));
+        let too_late = fixture.update(|_| {}).await;
+        assert_eq!(too_late, Err(ServiceError::Window(WindowError::Closed)));
+    }
+
+    #[tokio::test]
+    async fn what_has_started_or_finished_cannot_be_updated() {
+        let fixture = Fixture::new();
+        let change = |request: &mut Request| request.target.input = "new".to_owned();
+        assert_eq!(fixture.update(change).await, Err(ServiceError::NotFound));
+        fixture.create(1000, None).await.unwrap();
+        fixture.clock.set(seconds(1100));
+        fixture.apply(claim(1200)).await;
+        let refused = |refusal| Err(ServiceError::CannotUpdate(refusal));
+        let update = fixture.update(change).await;
+        assert_eq!(update, refused(Refusal::DeliveryInProgress));
+
+        fixture.apply(Event::Accept).await;
+        assert_eq!(fixture.update(change).await, refused(Refusal::Finished));
+        // A repeat of an update whose event was delivered in the meantime.
+        assert_eq!(fixture.update(|_| {}).await, Ok(fixture.get().await));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_schedule_cannot_be_updated_even_to_what_it_was() {
+        let fixture = Fixture::new();
+        fixture.create(1000, None).await.unwrap();
+        fixture.cancel().await.unwrap();
+        let update = fixture.update(|_| {}).await;
+        assert_eq!(update, Err(ServiceError::CannotUpdate(Refusal::Finished)));
+    }
+
+    #[tokio::test]
+    async fn stopping_ends_every_schedule_of_the_tenant_and_no_other() {
+        let (fixture, acme) = (Fixture::new(), name("acme"));
+        let create = async |tenant: &str, schedule: &str| {
+            let request = test_request(seconds(1000));
+            let (tenant, schedule) = (name(tenant), name(schedule));
+            let created = fixture.service.create(tenant, schedule, request, None);
+            created.await.unwrap();
+        };
+        create("globex", "a").await;
+        create("acme", "a").await;
+        for index in 0..STOPPED_PER_CALL + 20 {
+            create("acme", &format!("s{index}")).await;
+        }
+        fixture.clock.set(seconds(1100));
+        // An event that is being delivered. Cancelling it would be refused.
+        fixture.apply(claim(1200)).await;
+        fixture.service.cancel(&acme, &name("s3")).await.unwrap();
+
+        let (mut count, mut calls, mut next) = (0, 0, None);
+        loop {
+            let stopped = fixture.service.stop_some(&acme, next.as_ref());
+            let stopped = stopped.await.unwrap();
+            (count, calls, next) = (count + stopped.count, calls + 1, stopped.next);
+            if next.is_none() {
+                break;
+            }
+        }
+        assert_eq!(count, STOPPED_PER_CALL + 20);
+        assert!(calls <= 3, "{calls}");
+        let page = fixture.service.list(&acme, &Listed::All, 500, None);
+        for schedule in page.await.unwrap().schedules {
+            let state = &schedule.progress.state;
+            assert!(matches!(state, State::Cancelled { .. }), "{schedule:?}");
+        }
+        let again = fixture.service.stop_some(&acme, None).await;
+        assert_eq!(again.unwrap().count, 0);
+        let other = fixture.service.get(&name("globex"), &name("a")).await;
+        assert!(other.unwrap().progress.due_at().is_some());
     }
 }

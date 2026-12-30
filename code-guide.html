@@ -131,7 +131,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
       <a href="#service">
         <rect class="b a" x="230" y="284" width="230" height="82" rx="7"/>
         <text class="t m" x="244" y="310">service</text>
-        <text class="d" x="244" y="331">create, get, list, cancel</text>
+        <text class="d" x="244" y="331">create, update, list, cancel</text>
       </a>
       <a href="#dispatcher">
         <rect class="b r" x="520" y="140" width="220" height="226" rx="7"/>
@@ -270,6 +270,9 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
     Not drawn: a <code>Claim</code> on an event that is too old or out of attempts, which leads to <code>Failed</code>.
     A recurring schedule goes back to <code>Scheduled</code> for its next run where the drawing shows <code>Delivered</code> or <code>Failed</code>, as long as there is a next run.
     It can also be cancelled while it is <code>Delivering</code>.
+    <code>Stop</code>, by an operator, leads to <code>Cancelled</code> from <code>Scheduled</code> and <code>Delivering</code>.
+    An update by the caller is not an event.
+    It replaces the request, and also starts the schedule again if the times have changed.
   </figcaption>
 </figure>
 <p>
@@ -287,7 +290,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
   </li>
   <li>
     Parse the JSON into a domain <code>Request</code>.
-    Unsupported fields and disallowed URLs are refused here.<span class="where"><a href="crates/cron-service/src/api/json.rs"><code>api/json.rs · CreateScheduleBody::into_request</code></a></span>
+    Unsupported fields and disallowed URLs are refused here.<span class="where"><a href="crates/cron-service/src/api/json.rs"><code>api/json.rs · ScheduleRequestBody::into_request</code></a></span>
   </li>
   <li>Check that the window is still open, or that the rule has a time to come, pick a moment in the window, and build a <code>Schedule</code>.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a></span></li>
   <li>
@@ -322,7 +325,10 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
     If the answer is lost, read the schedule to see whether the claim was stored.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · claim</code></a></span>
   </li>
   <li>Send the request, once.<span class="where"><a href="crates/cron-service/src/delivery/http.rs"><code>delivery/http.rs · HttpTarget::deliver</code></a></span></li>
-  <li>Store the outcome: delivered, failed, or due again later.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · record</code></a></span></li>
+  <li>
+    Store the outcome: delivered, failed, or due again later.
+    If the caller has updated the schedule in the meantime, store it in the updated one.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · record</code></a></span>
+  </li>
 </ol>
 
 <h2 id="modules">Modules</h2>
@@ -361,21 +367,22 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         </td>
         <td>
           <a href="crates/cron-service/src/api/mod.rs"><code>admit</code></a><br>
-          <a href="crates/cron-service/src/api/json.rs"><code>CreateScheduleBody</code></a><br>
+          <a href="crates/cron-service/src/api/json.rs"><code>ScheduleRequestBody</code></a><br>
           <a href="crates/cron-service/src/api/admin.rs"><code>admin.rs</code></a><br>
           <a href="crates/cron-service/src/api/error.rs"><code>ApiError</code></a>
         </td>
       </tr>
       <tr id="service">
         <td><a href="crates/cron-service/src/service.rs"><code>service</code></a></td>
-        <td>Create, get and cancel, and the list of failed schedules, including what happens when a caller repeats a request.</td>
+        <td>Create, update, get, list and cancel, including what happens when a caller repeats a request.</td>
         <td>
           These decisions depend on neither HTTP nor the storage layout.
           Their tests call them directly.
         </td>
         <td>
           <a href="crates/cron-service/src/service.rs"><code>ScheduleService</code></a><br>
-          <a href="crates/cron-service/src/service.rs"><code>match_repeat</code></a>
+          <a href="crates/cron-service/src/service.rs"><code>match_repeat</code></a><br>
+          <a href="crates/cron-service/src/service.rs"><code>update</code></a>
         </td>
       </tr>
       <tr id="dispatcher">
@@ -399,6 +406,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
           The dispatcher decides when to try again; this module only reports how one attempt went.
           The address rules are a security boundary, so they have a file of their own.
           The API also uses them, to refuse a bad URL at creation.
+          <a href="crates/cron-service/src/delivery/lookup.rs"><code>lookup.rs</code></a> remembers the addresses of hosts for a short time, and the rules are applied to them each time.
         </td>
         <td>
           <a href="crates/cron-service/src/delivery/mod.rs"><code>Deliver</code></a><br>
@@ -408,7 +416,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
       </tr>
       <tr id="repository">
         <td><a href="crates/cron-service/src/repository/"><code>repository</code></a></td>
-        <td>How schedules and shard leases become key-value items: keys, attributes, the due index and expiry.</td>
+        <td>How schedules and shard leases become key-value items: keys, attributes, the indexes and expiry.</td>
         <td>
           Nothing else knows the layout.
           Other modules see <code>Schedule</code> and <code>Lease</code>, and use only the error and version types from <code>kv</code>.
@@ -519,11 +527,9 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         <td>Implement <a href="crates/kv/src/store.rs"><code>KvStore</code></a> in a new crate, run <a href="crates/kv/src/conformance.rs"><code>conformance::check_all</code></a> against it, and add it to <a href="crates/cron-service/src/server.rs"><code>open_store</code></a>.</td>
       </tr>
       <tr>
-        <td>List schedules in other states</td>
+        <td>Add another list of schedules</td>
         <td>
-          <code>list_failed</code> in <a href="crates/cron-service/src/repository/schedules.rs"><code>repository/schedules.rs</code></a> is the example to follow.
-          Add an index in <a href="crates/cron-service/src/repository/mod.rs"><code>table_schema</code></a>.
-          The attributes it needs (<code>tenant</code>, <code>createdAt</code>, <code>state</code>) are already stored.
+          Add a variant to <code>Listed</code> in <a href="crates/cron-service/src/domain/page.rs"><code>domain/page.rs</code></a>, handle it in <code>list</code> in <a href="crates/cron-service/src/repository/schedules.rs"><code>repository/schedules.rs</code></a>, and add an index in <a href="crates/cron-service/src/repository/mod.rs"><code>table_schema</code></a>.
           On DynamoDB, also add the index to existing tables yourself:
           <code>create_table_if_missing</code> does not alter them.
         </td>
@@ -547,7 +553,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
 <p>
   These are the third-party libraries that the code uses directly.
   The versions are in <a href="Cargo.lock"><code>Cargo.lock</code></a>.
-  All of them have the MIT licence, the Apache 2.0 licence, or a choice of the two.
+  All of them can be used under the MIT licence or the Apache 2.0 licence.
 </p>
 <div class="scroll">
   <table style="min-width:760px">
@@ -651,20 +657,16 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         <td><a href="crates/cron-service/src/config.rs"><code>config.rs</code></a></td>
       </tr>
       <tr>
-        <td><code>chrono</code></td>
+        <td><code>jiff</code></td>
         <td>
-          Reads and writes calendar times.
+          Reads and writes calendar times, and has the rules of all time zones, in its crate <code>jiff-tzdb</code>.
+          A country that changes its rules makes an update necessary.
           The current time comes from the standard library.
         </td>
-        <td><a href="crates/cron-service/src/domain/time.rs"><code>domain/time.rs</code></a></td>
-      </tr>
-      <tr>
-        <td><code>chrono-tz</code></td>
         <td>
-          The rules of all time zones, for <code>chrono</code>.
-          A country that changes its rules makes an update necessary.
+          <a href="crates/cron-service/src/domain/time.rs"><code>domain/time.rs</code></a><br>
+          <a href="crates/cron-service/src/domain/zone.rs"><code>domain/zone.rs</code></a>
         </td>
-        <td><a href="crates/cron-service/src/domain/zone.rs"><code>domain/zone.rs</code></a></td>
       </tr>
       <tr>
         <td><code>sha2</code></td>

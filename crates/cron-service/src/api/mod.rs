@@ -34,7 +34,7 @@ use crate::service::ScheduleService;
 
 use error::ApiError;
 use json::{
-    CreateScheduleBody, ListSchedulesBody, ListSchedulesQuery, MAX_INPUT_BYTES, ScheduleBody,
+    ListSchedulesBody, ListSchedulesQuery, MAX_INPUT_BYTES, ScheduleBody, ScheduleRequestBody,
 };
 use rate_limit::RateLimits;
 
@@ -84,6 +84,10 @@ pub fn router(
                 .get(admin::get_key)
                 .delete(admin::remove_key),
         )
+        .route(
+            "/admin/tenants/{tenant}/schedules",
+            get(admin::list_schedules).delete(admin::stop_schedules),
+        )
         .layer(DefaultBodyLimit::max(admin::MAX_BODY_BYTES))
         .layer(admit(Access::Admin));
     Router::new()
@@ -91,6 +95,7 @@ pub fn router(
         .route(
             "/schedules/{name}",
             post(create_schedule)
+                .put(update_schedule)
                 .get(get_schedule)
                 .delete(cancel_schedule),
         )
@@ -105,6 +110,26 @@ pub fn router(
         .method_not_allowed_fallback(async || ApiError::MethodNotAllowed)
         .layer(middleware::from_fn(request_body::finish))
         .with_state(api)
+}
+
+impl Api {
+    async fn list(
+        &self,
+        tenant: &Name,
+        query: ListQuery,
+    ) -> Result<Json<ListSchedulesBody>, ApiError> {
+        let request = read_query(query)?.parse()?;
+        let page = self
+            .service
+            .list(
+                tenant,
+                &request.listed,
+                request.limit,
+                request.after.as_ref(),
+            )
+            .await?;
+        Ok(Json(page.into()))
+    }
 }
 
 /// Who may use a route.
@@ -178,6 +203,8 @@ impl Api {
     }
 }
 
+type ListQuery = Result<Query<ListSchedulesQuery>, QueryRejection>;
+
 /// The name as it stands in the URL. A handler that took the path directly
 /// would leave the answer to a bad one to axum, which does not send JSON.
 type ScheduleName = Result<Path<String>, PathRejection>;
@@ -190,7 +217,7 @@ async fn create_schedule(
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
     let (request, client_token) =
-        CreateScheduleBody::parse(&read_body(body)?)?.into_request(api.settings.target_policy)?;
+        ScheduleRequestBody::parse(&read_body(body)?)?.into_request(api.settings.target_policy)?;
     let schedule = api
         .service
         .create(tenant, name, request, client_token)
@@ -198,18 +225,25 @@ async fn create_schedule(
     Ok(Json(schedule.into()))
 }
 
+async fn update_schedule(
+    State(api): State<Arc<Api>>,
+    Extension(tenant): Extension<Name>,
+    name: ScheduleName,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<ScheduleBody>, ApiError> {
+    let name = parse_name(name)?;
+    let body = ScheduleRequestBody::parse(&read_body(body)?)?;
+    let request = body.into_update(api.settings.target_policy)?;
+    let schedule = api.service.update(&tenant, &name, request).await?;
+    Ok(Json(schedule.into()))
+}
+
 async fn list_schedules(
     State(api): State<Arc<Api>>,
     Extension(tenant): Extension<Name>,
-    query: Result<Query<ListSchedulesQuery>, QueryRejection>,
+    query: ListQuery,
 ) -> Result<Json<ListSchedulesBody>, ApiError> {
-    let Query(query) = query.map_err(|rejection| ApiError::Validation(rejection.body_text()))?;
-    let failed = query.parse()?;
-    let page = api
-        .service
-        .list_failed(&tenant, failed.since, failed.limit, failed.after.as_ref())
-        .await?;
-    Ok(Json(page.into()))
+    api.list(&tenant, query).await
 }
 
 async fn get_schedule(
@@ -248,6 +282,11 @@ fn read_body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
         StatusCode::PAYLOAD_TOO_LARGE => ApiError::TooLarge,
         _ => ApiError::Validation("the request body could not be read".to_owned()),
     })
+}
+
+fn read_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
+    let Query(query) = query.map_err(|rejection| ApiError::Validation(rejection.body_text()))?;
+    Ok(query)
 }
 
 fn parse_name(name: ScheduleName) -> Result<Name, ApiError> {

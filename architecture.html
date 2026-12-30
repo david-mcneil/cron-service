@@ -434,18 +434,18 @@ ol.steps .where{display:block;font-size:.92rem}
 
 <h2 id="data">What data is stored where</h2>
 <p>
-  The table holds schedules, shard leases and a list of the running servers, and two indexes over the schedules.
+  The table holds schedules, shard leases, a list of the running servers and API keys, and three indexes over the schedules.
   It is the only data whose loss would matter.
 </p>
 <figure>
   <div class="scroll">
-    <svg viewBox="0 0 1080 656" style="min-width:860px" role="img" aria-label="The table holds schedule items, shard lease items and running server items. The due index holds the keys of unfinished schedules, in 64 shards sorted by due time. The failed index holds the keys of failed schedules, by tenant, latest failure first.">
+    <svg viewBox="0 0 1080 790" style="min-width:860px" role="img" aria-label="The table holds schedule items, shard lease items, running server items and API key items. The due index holds the keys of unfinished schedules, in 64 shards sorted by due time. The failed index holds the keys of failed schedules, by tenant, latest failure first. The created index holds the keys of all schedules, by tenant, oldest first.">
       <defs>
         <marker id="arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
         </marker>
       </defs>
-      <path class="data" d="M20 31A250.0 11 0 0 1 520 31V625A250.0 11 0 0 1 20 625Z"/>
+      <path class="data" d="M20 31A250.0 11 0 0 1 520 31V759A250.0 11 0 0 1 20 759Z"/>
       <path class="data" style="fill:none" d="M20 31A250.0 11 0 0 0 520 31"/>
       <text class="t" x="38" y="66" text-anchor="start">Table</text>
       <path class="rec" d="M44 84H484L496 96V344H44Z"/>
@@ -468,8 +468,8 @@ ol.steps .where{display:block;font-size:.92rem}
       <text class="d" x="250" y="260" text-anchor="start">only once it has finished</text>
       <text class="m" x="60" y="281" text-anchor="start">tenant, failedOrder</text>
       <text class="d" x="250" y="281" text-anchor="start">failedOrder only once it has failed</text>
-      <text class="m" x="60" y="302" text-anchor="start">state, createdAt</text>
-      <text class="d" x="250" y="302" text-anchor="start">not used yet, for later indexes</text>
+      <text class="m" x="60" y="302" text-anchor="start">createdAt</text>
+      <text class="d" x="250" y="302" text-anchor="start">stays the same after an update</text>
       <text class="m" x="60" y="323" text-anchor="start">targetHost</text>
       <text class="d" x="250" y="323" text-anchor="start">copied to the due index</text>
       <path class="rec" d="M44 360H484L496 372V472H44Z"/>
@@ -492,6 +492,16 @@ ol.steps .where{display:block;font-size:.92rem}
       <text class="d" x="250" y="561" text-anchor="start">when it started</text>
       <text class="m" x="60" y="584" text-anchor="start">leaseUntil</text>
       <text class="d" x="250" y="584" text-anchor="start">when it counts as crashed</text>
+      <path class="rec" d="M44 617H484L496 629V730H44Z"/>
+      <path class="rec" style="fill:none" d="M484 617V629H496"/>
+      <text class="t" x="60" y="641" text-anchor="start">API key</text>
+      <text class="d" x="150" y="641" text-anchor="start">one item for each</text>
+      <text class="m" x="60" y="667" text-anchor="start">key</text>
+      <text class="d" x="250" y="667" text-anchor="start">the hash of the API key</text>
+      <text class="m" x="60" y="690" text-anchor="start">keyTenant</text>
+      <text class="d" x="250" y="690" text-anchor="start">whose key it is</text>
+      <text class="m" x="60" y="713" text-anchor="start">createdAt</text>
+      <text class="d" x="250" y="713" text-anchor="start">when it was added</text>
       <path class="data" d="M640 31A210.0 11 0 0 1 1060 31V418A210.0 11 0 0 1 640 418Z"/>
       <path class="data" style="fill:none" d="M640 31A210.0 11 0 0 0 1060 31"/>
       <text class="t" x="658" y="66" text-anchor="start">Due index</text>
@@ -557,13 +567,20 @@ ol.steps .where{display:block;font-size:.92rem}
       <path class="rec" d="M785 584H799L805 590V610H785Z"/>
       <path class="rec" style="fill:none" d="M799 584V590H805"/>
       <path class="w dash" d="M496 318H560V545H638" marker-end="url(#arrow4)"/>
+      <path class="data" d="M640 669A210.0 11 0 0 1 1060 669V759A210.0 11 0 0 1 640 759Z"/>
+      <path class="data" style="fill:none" d="M640 669A210.0 11 0 0 0 1060 669"/>
+      <text class="t" x="658" y="704">Created index</text>
+      <text class="d" x="658" y="725">all schedules of each tenant, oldest first, holding</text>
+      <text class="d" x="658" y="743">only keys; deliveries do not change it</text>
+      <path class="w dash" d="M560 545V714H638" marker-end="url(#arrow4)"/>
     </svg>
   </div>
   <figcaption>
     A finished schedule has no <code>dueAt</code>, which removes it from the due index.
-    A change to a schedule writes <code>progress</code> and the attributes that follow from it, and leaves the others as they are.
+    A delivery writes <code>progress</code> and the attributes that follow from it, and leaves the others as they are.
+    Only an update by the caller writes <code>schedule</code> again.
     An input of more than 4 KB is not in the JSON.
-    It has an item of its own, which is not drawn here, and neither are the items of API keys.
+    It has an item of its own, which is not drawn here.
     The <a href="#table">table reference</a> has the exact layout.
     Each schedule has a partition key of its own, so writes spread over the table even if one tenant has most of the schedules.
   </figcaption>
@@ -592,6 +609,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>
           Written before the schedule, and kept for about 30 days longer than the schedule should need it.
           While a recurring schedule goes on, the servers move that date about every 15 days.
+          An update with another input writes a new item, and the old one stays until its date, because a server may be about to read it.
         </td>
       </tr>
       <tr>
@@ -605,6 +623,11 @@ ol.steps .where{display:block;font-size:.92rem}
       <tr>
         <td>Which schedules have failed</td>
         <td>Failed index of the same table</td>
+        <td>As long as the schedules themselves.</td>
+      </tr>
+      <tr>
+        <td>Which schedules a tenant has</td>
+        <td>Created index of the same table</td>
         <td>As long as the schedules themselves.</td>
       </tr>
       <tr>
@@ -678,7 +701,9 @@ ol.steps .where{display:block;font-size:.92rem}
       <tr>
         <td>Large input, of more than 4 KB</td>
         <td><code>schedule#&lt;tenant>#&lt;name></code></td>
-        <td><code>input#&lt;event ID></code></td>
+        <td>
+          <code>input#&lt;event ID></code>, or <code>input#&lt;event ID>#&lt;time></code> after an update
+        </td>
       </tr>
       <tr>
         <td>Shard lease</td>
@@ -736,7 +761,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>String</td>
         <td>
           What was accepted, as JSON.
-          Never changes.
+          Only an update by the caller changes it.
         </td>
       </tr>
       <tr>
@@ -757,7 +782,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>String</td>
         <td>
           The tenant.
-          Key of the failed index.
+          Key of the failed index and of the created index.
         </td>
       </tr>
       <tr>
@@ -801,12 +826,17 @@ ol.steps .where{display:block;font-size:.92rem}
         </td>
       </tr>
       <tr>
-        <td><code>state</code>, <code>createdAt</code></td>
-        <td>String, Number</td>
+        <td><code>createdAt</code></td>
+        <td>Number</td>
         <td>
-          Not used yet.
-          They allow later indexes over existing schedules.
+          When the schedule was created.
+          An update does not change it.
         </td>
+      </tr>
+      <tr>
+        <td><code>state</code></td>
+        <td>String</td>
+        <td>The state, for people who look at the table.</td>
       </tr>
       <tr class="g">
         <th colspan="3">Large input</th>
@@ -850,12 +880,28 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>Number</td>
         <td>When the server counts as crashed, unless it renews the entry.</td>
       </tr>
+      <tr class="g">
+        <th colspan="3">API key</th>
+      </tr>
+      <tr>
+        <td><code>keyTenant</code></td>
+        <td>String</td>
+        <td>
+          The tenant that the key belongs to.
+          It is not called <code>tenant</code>, so that the created index lists only schedules.
+        </td>
+      </tr>
+      <tr>
+        <td><code>createdAt</code></td>
+        <td>Number</td>
+        <td>When the key was added.</td>
+      </tr>
     </tbody>
   </table>
 </div>
 <p>
-  There are two global secondary indexes.
-  Both hold only the keys of an item, and only items that have both of the index’s own key attributes:
+  There are three global secondary indexes.
+  They hold the keys of an item, and only items that have both of the index’s own key attributes:
 </p>
 <div class="scroll">
   <table style="min-width:720px">
@@ -880,13 +926,19 @@ ol.steps .where{display:block;font-size:.92rem}
         <td><code>failedOrder</code>, number</td>
         <td><code>GET /schedules?State=FAILED</code></td>
       </tr>
+      <tr>
+        <td><code>created</code></td>
+        <td><code>tenant</code>, string</td>
+        <td><code>createdAt</code>, number</td>
+        <td><code>GET /schedules</code>, and an operator who stops a tenant.</td>
+      </tr>
     </tbody>
   </table>
 </div>
 <p>If you create the table yourself, it also needs these settings:</p>
 <ul>
   <li>
-    <strong>Projection</strong> of the indexes: <code>due</code> includes the attribute <code>targetHost</code>, and <code>failed</code> holds only the keys.
+    <strong>Projection</strong> of the indexes: <code>due</code> includes the attribute <code>targetHost</code>, and <code>failed</code> and <code>created</code> hold only the keys.
     A server does not start if <code>due</code> lacks <code>targetHost</code>.
     DynamoDB cannot change the projection of an index, so an older index has to be deleted and created again.
   </li>
@@ -922,10 +974,17 @@ ol.steps .where{display:block;font-size:.92rem}
     <strong>Missed runs do not pile up.</strong>
     After an outage, the first claim goes to the latest run that is not too old, and leaves out the ones before it.
     A long outage therefore adds at most one event for each schedule to the load that follows.
+    The metric <code>cron_runs_left_out_total</code> and the logs say how many were left out.
+  </li>
+  <li>
+    <strong>A schedule can be updated at any time.</strong>
+    An update is one write to the item, on the condition that nothing else has changed it.
+    If it comes during an attempt, the server that made the attempt finds its claim still in place and stores the outcome in the updated schedule.
+    If the times change, the first new run waits until the claim has run out, so runs do not overlap then either.
   </li>
   <li>
     <strong>All runs fire equally long after their times.</strong>
-    The delay is picked at random within the window when the schedule is created.
+    The delay is picked at random within the window when the schedule is created, or when an update changes its times.
     Without a window there is no delay, and schedules with the same rule fire at the same moment.
   </li>
   <li>
@@ -1505,6 +1564,18 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>An alert on failed polls.</td>
       </tr>
       <tr>
+        <td>The name server refuses questions, because there are too many</td>
+        <td>Attempts fail, and are made again later.</td>
+        <td>
+          Events that are due at the same moment share the lookup of a host, and its addresses are used again for up to 30 seconds.
+          If a host cannot be reached, the next attempt looks it up again.
+        </td>
+        <td>
+          AWS allows 1,024 packets per second for each network interface, which is enough for about 500 different hosts per second.
+          Beyond that, run a caching name server on each machine, or more servers.
+        </td>
+      </tr>
+      <tr>
         <td>The host name of a target does not resolve, and the lookup hangs</td>
         <td>
           The attempt fails after 3 seconds.
@@ -1542,7 +1613,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>The number of pending schedules is not limited.</td>
       </tr>
       <tr>
-        <td>More events than the due index can take, about 4,000 per second in total</td>
+        <td>More events than the due index can take, about 16,000 per second in total</td>
         <td>Events start late, and some create calls get status 503.</td>
         <td>A delivery slot whose store call failed stays closed for about a second.</td>
         <td>
