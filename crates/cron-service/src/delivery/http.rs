@@ -12,6 +12,7 @@ use tokio::time::Instant;
 use super::lookup::{LookUp, Lookups, look_up};
 use super::{Deliver, DeliveryError, HeldSlots, TargetPolicy};
 use crate::domain::Schedule;
+use crate::random::Random;
 
 pub const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
 pub const SCHEDULE_NAME: HeaderName = HeaderName::from_static("x-schedule-name");
@@ -60,20 +61,23 @@ impl HttpTarget {
         policy: TargetPolicy,
         timeout: Duration,
         max_idle: usize,
+        random: Arc<Random>,
     ) -> Result<Self, reqwest::Error> {
-        Self::with_look_up(policy, timeout, max_idle, look_up)
+        Self::with_look_up(policy, timeout, max_idle, random, look_up)
     }
 
     fn with_look_up(
         policy: TargetPolicy,
         timeout: Duration,
         max_idle: usize,
+        random: Arc<Random>,
         look_up: LookUp,
     ) -> Result<Self, reqwest::Error> {
         let lookups = Arc::new(Lookups::new(look_up));
         let resolver = PolicyResolver {
             policy,
             lookups: lookups.clone(),
+            random,
         };
         let client = Client::builder()
             .user_agent(concat!("cron-service/", env!("CARGO_PKG_VERSION")))
@@ -220,7 +224,7 @@ fn classify(status: StatusCode) -> Result<(), DeliveryError> {
     })
 }
 
-/// Drops the addresses of a host that the policy refuses.
+/// Drops the addresses of a host that the policy refuses, and mixes the others.
 ///
 /// The check is made on the addresses that the connection will use. Checking
 /// the name beforehand would leave a gap in which its owner could point it at
@@ -228,19 +232,27 @@ fn classify(status: StatusCode) -> Result<(), DeliveryError> {
 struct PolicyResolver {
     policy: TargetPolicy,
     lookups: Arc<Lookups>,
+    random: Arc<Random>,
 }
 
 impl Resolve for PolicyResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let (policy, lookups) = (self.policy, self.lookups.clone());
         let slots = SLOTS.try_with(HeldSlots::clone);
+        let random = self.random.clone();
         Box::pin(async move {
             let addresses = lookups.addresses(name.as_str(), slots?).await?;
             let allowed = addresses.iter().copied();
-            let allowed: Vec<_> = allowed.filter(|a| policy.allows(a.ip())).collect();
-            if allowed.is_empty() {
+            let mut allowed: Vec<_> = allowed.filter(|a| policy.allows(a.ip())).collect();
+            let Some(first) = allowed.first().copied() else {
                 return Err("the host name has no address that is allowed".into());
-            }
+            };
+            // Connections go to the first one that works. Name servers change
+            // the order with every answer to spread the load, but an answer is
+            // used many times here. The system knows whether IPv4 or IPv6 is
+            // better to try first, so that stays.
+            random.shuffle(&mut allowed);
+            allowed.sort_by_key(|address| address.is_ipv6() != first.is_ipv6());
             Ok(Box::new(allowed.into_iter()) as Addrs)
         })
     }
@@ -281,8 +293,12 @@ mod tests {
         Arc::new(())
     }
 
+    fn random() -> Arc<Random> {
+        Arc::new(Random::from_seed(1))
+    }
+
     fn local_target() -> HttpTarget {
-        HttpTarget::new(TargetPolicy::Any, Duration::from_secs(10), 10).unwrap()
+        HttpTarget::new(TargetPolicy::Any, Duration::from_secs(10), 10, random()).unwrap()
     }
 
     #[tokio::test]
@@ -362,7 +378,8 @@ mod tests {
             "/",
             post(async || tokio::time::sleep(Duration::from_secs(60)).await),
         );
-        let impatient = HttpTarget::new(TargetPolicy::Any, Duration::from_millis(100), 10).unwrap();
+        let impatient =
+            HttpTarget::new(TargetPolicy::Any, Duration::from_millis(100), 10, random()).unwrap();
         let slow = impatient
             .deliver(&schedule_to(&serve(router).await), no_slots())
             .await;
@@ -399,7 +416,11 @@ mod tests {
     async fn a_name_that_resolves_to_a_private_address_is_refused() {
         let resolve = |policy| {
             let lookups = Arc::new(Lookups::new(look_up));
-            let resolver = PolicyResolver { policy, lookups };
+            let resolver = PolicyResolver {
+                policy,
+                lookups,
+                random: random(),
+            };
             SLOTS.sync_scope(no_slots(), || {
                 resolver.resolve("localhost".parse().unwrap())
             })
@@ -504,7 +525,13 @@ mod tests {
             }
             Err(io::ErrorKind::TimedOut.into())
         }
-        let target = HttpTarget::with_look_up(TargetPolicy::Any, Duration::from_secs(10), 10, hang);
+        let target = HttpTarget::with_look_up(
+            TargetPolicy::Any,
+            Duration::from_secs(10),
+            10,
+            random(),
+            hang,
+        );
         let (target, slots) = (target.unwrap(), no_slots());
         let schedule = schedule_to("http://hanging.example/");
         let delivery = target.deliver(&schedule, slots.clone());
@@ -522,11 +549,36 @@ mod tests {
 
     #[tokio::test]
     async fn the_policy_is_checked_again_at_delivery() {
-        let target = HttpTarget::new(TargetPolicy::Public, Duration::from_secs(1), 10).unwrap();
+        let target =
+            HttpTarget::new(TargetPolicy::Public, Duration::from_secs(1), 10, random()).unwrap();
         let result = target
             .deliver(&schedule_to("https://10.0.0.1/"), no_slots())
             .await;
         assert!(matches!(result, Err(DeliveryError::Permanent(_))));
+    }
+
+    #[tokio::test]
+    async fn every_address_of_a_host_gets_connections() {
+        fn several(_: &str) -> io::Result<Vec<SocketAddr>> {
+            let addresses = ["[::1]:0", "127.0.0.1:0", "[::2]:0", "127.0.0.2:0"];
+            Ok(addresses.map(|address| address.parse().unwrap()).into())
+        }
+        let resolver = PolicyResolver {
+            policy: TargetPolicy::Any,
+            lookups: Arc::new(Lookups::new(several)),
+            random: random(),
+        };
+        let mut firsts = std::collections::BTreeSet::new();
+        for _ in 0..50 {
+            let name = "some.example".parse().unwrap();
+            let addresses = SLOTS.sync_scope(no_slots(), || resolver.resolve(name));
+            let addresses: Vec<_> = addresses.await.unwrap().collect();
+            // Those of the kind that the system put first still come first.
+            let is_ipv6: Vec<_> = addresses.iter().map(SocketAddr::is_ipv6).collect();
+            assert_eq!(is_ipv6, [true, true, false, false]);
+            firsts.insert(addresses[0]);
+        }
+        assert_eq!(firsts.len(), 2);
     }
 
     #[test]
@@ -560,7 +612,13 @@ mod tests {
             LOOKUPS.fetch_add(1, SeqCst);
             Ok(vec![SocketAddr::from(([127, 0, 0, 1], 0))])
         }
-        let target = HttpTarget::with_look_up(TargetPolicy::Any, Duration::from_secs(5), 0, local);
+        let target = HttpTarget::with_look_up(
+            TargetPolicy::Any,
+            Duration::from_secs(5),
+            0,
+            random(),
+            local,
+        );
         let target = target.unwrap();
         let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let unreachable = closed.local_addr().unwrap().port();

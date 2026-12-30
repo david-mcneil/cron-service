@@ -361,23 +361,34 @@ impl Schedule {
     }
 
     /// Sent with every attempt of the present run, so that the receiver can
-    /// recognise repeats. Every run has another one.
+    /// recognise repeats. Every run has another one, also if an update starts
+    /// the next one within the same second.
     pub fn run_id(&self) -> EventId {
         match &self.progress.run {
-            Some(run) => format!("{}-{}", self.event_id, run.time.as_seconds()).into(),
+            Some(run) => format!("{}-{}", self.event_id, run.time.as_millis()).into(),
             None => self.event_id.clone(),
         }
     }
 
-    /// The last moment at which an attempt may start. The age of an event that
-    /// was asked for after its fire time counts from then, or it could be too old
-    /// as soon as it is accepted.
+    /// When the first attempt of the present run should start. This is later than
+    /// its fire time if it was asked for later, or if an update made it wait for
+    /// the attempt before it.
+    pub fn expected_start(&self) -> Timestamp {
+        let start = self.fire_at().max(self.timing_since);
+        match self.progress.state {
+            State::Scheduled { due_at } if self.progress.attempts == 0 => start.max(due_at),
+            _ => start,
+        }
+    }
+
+    /// The last moment at which an attempt may start. The age of an event counts
+    /// from when it should have started, or it could be too old as soon as it is
+    /// accepted.
     ///
     /// A run also gives way to the next one. Otherwise a target that is down
     /// for a while would get more and more runs to catch up with.
     pub fn deadline(&self) -> Timestamp {
-        let start = self.fire_at().max(self.timing_since);
-        let oldest = start.plus(self.request.retry.max_age());
+        let oldest = self.expected_start().plus(self.request.retry.max_age());
         let next_run = self.progress.run.as_ref().and_then(|run| {
             let next = self.next_time(run.time)?;
             Some(next.plus(self.run_delay).minus(Duration::from_millis(1)))
@@ -863,7 +874,7 @@ mod tests {
     #[test]
     fn a_run_is_followed_by_the_next() {
         let first = after(&recurring(), claim(), NOW + 5);
-        assert_eq!(first.run_id().as_str(), "event-s-1000");
+        assert_eq!(first.run_id().as_str(), "event-s-1000000");
         for (event, error) in [
             (Event::Accept, None),
             (reject(), Some("status 400".to_owned())),
@@ -881,7 +892,7 @@ mod tests {
                 (next.progress.attempts, next.fire_at()),
                 (0, seconds(NOW + 305))
             );
-            assert_eq!(next.run_id().as_str(), "event-s-1300");
+            assert_eq!(next.run_id().as_str(), "event-s-1300000");
             assert!(!next.progress.is_retry());
         }
         let retry = after(&first, fail(), NOW + 1);

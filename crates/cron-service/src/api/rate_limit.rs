@@ -47,6 +47,17 @@ impl RateLimits {
         bucket.tokens -= 1.0;
         true
     }
+
+    /// Takes more tokens for a request that was let in and turns out to be a
+    /// large one. If there are not enough, later requests have to wait until
+    /// they have been made up for. Refusing this one instead would refuse it
+    /// for good if it costs more than a full bucket.
+    pub fn charge(&self, tenant: &Name, tokens: usize) {
+        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(bucket) = buckets.get_mut(tenant) {
+            bucket.tokens -= tokens as f64;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -75,5 +86,18 @@ mod tests {
             [60_000; 4].map(|at| take("a", at)),
             [true, true, true, false]
         );
+    }
+
+    #[test]
+    fn a_large_request_makes_later_ones_wait() {
+        let limits = RateLimits::new(2.0, 3);
+        let start = Instant::now() + Duration::from_secs(1);
+        let take = |after_ms| limits.try_take(&name("a"), start + Duration::from_millis(after_ms));
+        assert!(take(0));
+        // Leaves three less than none.
+        limits.charge(&name("a"), 5);
+        assert!(!take(1500));
+        assert!(take(2000));
+        assert!(!take(2000));
     }
 }

@@ -105,6 +105,7 @@ impl Server {
             config.api.target_policy,
             config.dispatcher.delivery_timeout,
             config.dispatcher.max_in_flight_per_target,
+            random.clone(),
         )?;
         let dispatcher = Dispatcher::new(
             config.dispatcher,

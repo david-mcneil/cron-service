@@ -82,7 +82,8 @@ pub async fn list_schedules(
     tenant: Tenant,
     query: ListQuery,
 ) -> Result<Json<ListSchedulesBody>, ApiError> {
-    api.list(&parse_tenant(tenant)?, query).await
+    let tenant = parse_tenant(tenant)?;
+    api.list(&tenant, &read_query(query)?.parse()?).await
 }
 
 /// Stops a limited number of schedules. The caller goes on with the token in the

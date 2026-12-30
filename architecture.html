@@ -1567,7 +1567,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>The name server refuses questions, because there are too many</td>
         <td>Attempts fail, and are made again later.</td>
         <td>
-          Events that are due at the same moment share the lookup of a host, and its addresses are used again for up to 30 seconds.
+          Events that are due at the same moment share the lookup of a host, and its addresses are used again for up to 30 seconds, in a random order.
           If a host cannot be reached, the next attempt looks it up again.
         </td>
         <td>
@@ -1609,7 +1609,10 @@ ol.steps .where{display:block;font-size:.92rem}
       <tr>
         <td>A tenant sends too many requests</td>
         <td>That tenant gets status 429.</td>
-        <td>A rate limit of 50 per second for each tenant on each server.</td>
+        <td>
+          A rate limit of 50 per second for each tenant on each server.
+          A list call reads up to 100 schedules, and counts as one request for every 10 that it asks for.
+        </td>
         <td>The number of pending schedules is not limited.</td>
       </tr>
       <tr>

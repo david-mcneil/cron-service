@@ -634,7 +634,7 @@ mod tests {
         ] {
             assert_eq!(returned[field], body[field]);
         }
-        assert_eq!(returned["EventId"], "event-a-300");
+        assert_eq!(returned["EventId"], "event-a-300000");
         assert_eq!(returned["FireTime"], "1970-01-01T00:05:07.000Z");
         let last_run = json!({
             "ScheduleTime": "1970-01-01T00:00:00.000Z",

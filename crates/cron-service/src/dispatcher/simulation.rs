@@ -1510,7 +1510,7 @@ fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Time
     let next = |time| recurrence.next_after(time, schedule.timing_since, &schedule.request.zone);
     let runs = std::iter::successors(next(calm.0), |time| next(*time));
     for time in runs.take_while(|time| *time < calm.1) {
-        let id = format!("{}-{}", schedule.event_id, time.as_seconds());
+        let id = format!("{}-{}", schedule.event_id, time.as_millis());
         let first = attempts
             .iter()
             .find(|attempt| attempt.run_id.as_str() == id);
@@ -1621,6 +1621,28 @@ async fn a_new_timing_does_not_overlap_with_the_attempt_in_progress() {
     assert_eq!(attempts.len(), 2, "{attempts:#?}");
     assert!(attempts[1].started >= attempts[0].claimed_until);
     assert_eq!(attempts[1].run_id, updated.run_id());
+    // The new run had to wait, but the service was not late. The first one was,
+    // because the index takes three seconds to list it.
+    let metrics = world.metrics.render().unwrap();
+    let on_time = r#"cron_start_delay_seconds_bucket{le="5"} 2"#;
+    assert!(metrics.contains(on_time), "{metrics}");
+}
+
+/// A receiver that ignores repeats would otherwise lose the first run.
+#[tokio::test(start_paused = true)]
+async fn a_new_timing_within_the_same_second_starts_another_run() {
+    let world = World::new(7, true);
+    let (tenant, name) = (name("acme"), name("a"));
+    let mut request = test_request(seconds(0));
+    request.timing = every("rate(1 day)", 0);
+    let service = world.service();
+    let created = service.create(tenant.clone(), name.clone(), request.clone(), None);
+    let first = created.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    request.timing = every("rate(2 days)", 0);
+    let second = service.update(&tenant, &name, request).await.unwrap();
+    assert_eq!(first.fire_at().as_seconds(), second.fire_at().as_seconds());
+    assert_ne!(first.run_id(), second.run_id());
 }
 
 /// The due index lists the schedule with the same time before and after the

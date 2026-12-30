@@ -122,7 +122,9 @@ impl Worker {
         // The claim is for a later run if the one that was found is too old.
         self.report_end_without_attempt(&found.schedule, &claimed.schedule.progress, now);
         if claimed.schedule.progress.attempts == 1 {
-            self.observe_start(&claimed.schedule, now);
+            // The claim may be for a later run than the one that was found.
+            let expected = claimed.schedule.expected_start();
+            self.observe_start(found.schedule.expected_start().max(expected), now);
         }
         let started = Instant::now();
         let result = tokio::time::timeout(
@@ -180,7 +182,7 @@ impl Worker {
         };
         self.metrics.attempt(AttemptOutcome::Expired);
         if ended.progress.attempts == 0 {
-            self.observe_start(ended, now);
+            self.observe_start(ended.expected_start(), now);
         }
         tracing::warn!(
             tenant = %ended.tenant,
@@ -205,9 +207,7 @@ impl Worker {
         }
     }
 
-    fn observe_start(&self, schedule: &Schedule, now: Timestamp) {
-        // The delay of a call that came late is not the service's.
-        let expected = schedule.fire_at().max(schedule.timing_since);
+    fn observe_start(&self, expected: Timestamp, now: Timestamp) {
         self.metrics.start_delay(now.since(expected));
     }
 

@@ -51,6 +51,34 @@ async fn a_tenant_over_its_rate_is_turned_away() {
     );
 }
 
+/// A list call costs up to one read for each result.
+#[tokio::test]
+async fn a_long_list_counts_as_several_requests() {
+    let (_server, url) = start("requests_per_second = 0.001, burst = 12").await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    let list = url.strip_suffix("/a").unwrap();
+    let admin = format!(
+        "{}/admin/tenants/acme/schedules",
+        list.strip_suffix("/schedules").unwrap()
+    );
+    let status = async |url: String| {
+        let response = client.get(url).bearer_auth("secret").send().await;
+        response.unwrap().status()
+    };
+    // An operator does not use up what the tenant may do.
+    assert_eq!(
+        status(format!("{admin}?MaxResults=100")).await,
+        StatusCode::OK
+    );
+    // These count as ten requests, one and one.
+    for limit in [100, 10, 1] {
+        let answer = status(format!("{list}?MaxResults={limit}")).await;
+        assert_eq!(answer, StatusCode::OK, "{limit}");
+    }
+    let answer = status(format!("{list}?MaxResults=1")).await;
+    assert_eq!(answer, StatusCode::TOO_MANY_REQUESTS);
+}
+
 /// Escaping can make a body six times as long as the input in it.
 #[tokio::test]
 async fn the_largest_input_fits_however_it_is_escaped() {

@@ -71,7 +71,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 - An event that fires late because its create call arrived late still gets its full `MaximumEventAgeInSeconds`.
 - Without a `RetryPolicy`, an event is attempted up to 11 times, spread over about 7 to 14 minutes plus the time that the attempts take. `MaximumRetryAttempts` can be up to 20.
 - With `MaximumRetryAttempts` set to 0, an event is attempted at most once. If a server crashes just before it sends the event, the event fails without having been sent.
-- Repeating a create call with the same `ClientToken` returns the existing schedule. After a timeout or status 503, repeat the call.
+- Repeating a create call with the same `ClientToken` returns the existing schedule. After a timeout or status 503, repeat the call. Once the schedule has been [updated](#updating-a-schedule), a repeat gets status 409.
 - A finished schedule can be read for 7 days, and its name can be used again after that.
 
 ### Recurring schedules
@@ -112,7 +112,7 @@ Where clocks change, a `cron` rule follows the clocks of its time zone:
 
 - `State=FAILED`: only those that have failed, latest failure first.
 - `Since=2027-01-05T13:00:00`: with `State=FAILED`, only those that failed at this time or later.
-- `MaxResults`: 1 to 100, and 20 if it is left out. A page can have fewer schedules, or none, and still come with a `NextToken`.
+- `MaxResults`: 1 to 100, and 20 if it is left out. For the rate limit, a call counts as one request for every 10 results it asks for. A page can have fewer schedules, or none, and still come with a `NextToken`.
 - `NextToken`: continues after the page that returned it.
 
 To send a failed event again, create a schedule with another name.
@@ -232,7 +232,7 @@ target/release/cron-service serve --config config.toml
 
 | Metric | Type | What it shows |
 |---|---|---|
-| `cron_start_delay_seconds` | histogram | How long after its fire time the first attempt of an event started |
+| `cron_start_delay_seconds` | histogram | How long after its fire time the first attempt of an event started. If an update made it wait for the attempt before it, the time counts from the end of that wait |
 | `cron_oldest_due_seconds` | gauge | How long the longest waiting event has been due |
 | `cron_waiting` | gauge | Events in memory that wait for a slot or come due within about two poll intervals. A backlog in the store can be larger |
 | `cron_in_flight` | gauge | Delivery slots in use, out of `max_in_flight` |

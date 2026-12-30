@@ -34,9 +34,15 @@ use crate::service::ScheduleService;
 
 use error::ApiError;
 use json::{
-    ListSchedulesBody, ListSchedulesQuery, MAX_INPUT_BYTES, ScheduleBody, ScheduleRequestBody,
+    ListRequest, ListSchedulesBody, ListSchedulesQuery, MAX_INPUT_BYTES, ScheduleBody,
+    ScheduleRequestBody,
 };
 use rate_limit::RateLimits;
+
+/// How many schedules a list call may read for each request that it counts as.
+/// Without this, a tenant within its rate limit could cause a hundred times as
+/// many reads, and use up what the table allows for all tenants.
+const READS_PER_REQUEST: usize = 10;
 
 /// Leaves room for an input of the largest allowed size after JSON has
 /// escaped it, which can turn one byte into six, and for the other fields.
@@ -116,9 +122,8 @@ impl Api {
     async fn list(
         &self,
         tenant: &Name,
-        query: ListQuery,
+        request: &ListRequest,
     ) -> Result<Json<ListSchedulesBody>, ApiError> {
-        let request = read_query(query)?.parse()?;
         let page = self
             .service
             .list(
@@ -243,7 +248,11 @@ async fn list_schedules(
     Extension(tenant): Extension<Name>,
     query: ListQuery,
 ) -> Result<Json<ListSchedulesBody>, ApiError> {
-    api.list(&tenant, query).await
+    let request = read_query(query)?.parse()?;
+    // It has been counted as one request already.
+    let more = request.limit.div_ceil(READS_PER_REQUEST) - 1;
+    api.rate_limits.charge(&tenant, more);
+    api.list(&tenant, &request).await
 }
 
 async fn get_schedule(
