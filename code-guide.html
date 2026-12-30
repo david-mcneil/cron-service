@@ -967,6 +967,11 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td>Covers the rate limit, the limits on requests in progress, and what a refusal does to the connection.</td>
       </tr>
       <tr>
+        <td>What callers cannot reach</td>
+        <td><a href="crates/cron-service/tests/protection.rs"><code>crates/cron-service/tests/protection.rs</code></a></td>
+        <td>Sends URLs that point into the network of the service, and has one tenant try to use the schedules of another. The server has production settings.</td>
+      </tr>
+      <tr>
         <td>Logs that nobody reads</td>
         <td><a href="crates/cron-service/tests/logs.rs"><code>crates/cron-service/tests/logs.rs</code></a></td>
         <td>Starts the program itself and checks that it still delivers events.</td>

@@ -1,0 +1,252 @@
+//! Checks what callers cannot do: reach the network of the service through a
+//! URL, or the schedules of another tenant.
+//!
+//! The servers have the settings of a production server, apart from the store.
+
+#![allow(clippy::unwrap_used)]
+
+use std::io::ErrorKind;
+use std::net::{TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+use cron_service::{Config, Server};
+use reqwest::{Client, Method, StatusCode};
+use serde_json::{Value, json};
+
+const ADMIN: &str = "secret";
+/// The hash of the key "secret".
+const ADMIN_HASH: &str = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
+/// API keys, their hashes and the tenants that they are for.
+const ACME: (&str, &str) = (
+    "acme-key",
+    "afacab3575137afa4e00d9cbcafcb14c9ae25f779d964eb0ea5b2c4eb5dfd163",
+);
+const GLOBEX: (&str, &str) = (
+    "globex-key",
+    "f2a455b59b858a04c51108416af2042203cb6ac35fa4141fba4148bc856e78d4",
+);
+
+struct TestServer {
+    _server: Server,
+    url: String,
+    client: Client,
+}
+
+impl TestServer {
+    async fn start() -> Self {
+        let config = Config::parse(&format!(
+            r#"
+            listen = "127.0.0.1:0"
+            admin_keys = ["{ADMIN_HASH}"]
+            store = {{ kind = "memory" }}
+            "#
+        ));
+        let server = Server::start(config.unwrap()).await.unwrap();
+        let server = Self {
+            url: format!("http://{}", server.address()),
+            client: Client::builder().no_proxy().build().unwrap(),
+            _server: server,
+        };
+        for ((_, hash), tenant) in [(ACME, "acme"), (GLOBEX, "globex")] {
+            let path = format!("/admin/keys/{hash}");
+            let body = json!({ "Tenant": tenant });
+            let (status, _) = server.call(ADMIN, Method::PUT, &path, Some(&body)).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        server
+    }
+
+    async fn call(
+        &self,
+        key: &str,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> (StatusCode, Value) {
+        let mut request = self
+            .client
+            .request(method, format!("{}{path}", self.url))
+            .bearer_auth(key);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or_default())
+    }
+}
+
+/// A schedule that is due at once and is attempted once.
+fn body(url: &str, input: &str) -> Value {
+    let this_minute = jiff::Timestamp::now().strftime("at(%Y-%m-%dT%H:%M:00)");
+    json!({
+        "ScheduleExpression": this_minute.to_string(),
+        "FlexibleTimeWindow": { "Mode": "OFF" },
+        "Target": {
+            "Url": url,
+            "Input": input,
+            "RetryPolicy": { "MaximumRetryAttempts": 0 }
+        }
+    })
+}
+
+/// Whether somebody has connected since the last call.
+fn was_reached(listener: &TcpListener) -> bool {
+    match listener.accept() {
+        Ok(_) => true,
+        Err(error) if error.kind() == ErrorKind::WouldBlock => false,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// Something listens on this machine, as an internal service would. No URL leads
+/// there, however it is written.
+#[tokio::test]
+async fn no_url_leads_into_the_network_of_the_service() {
+    let internal = TcpListener::bind("127.0.0.1:0").unwrap();
+    internal.set_nonblocking(true).unwrap();
+    let address = internal.local_addr().unwrap();
+    let port = address.port();
+    let server = TestServer::start().await;
+
+    let refused = [
+        "127.0.0.1",
+        "127.1",
+        "127.0.0.1.",
+        "0x7f.1",
+        "0177.0.0.1",
+        "2130706433",
+        "0",
+        "127\u{3002}0\u{3002}0\u{3002}1",
+        "\u{2460}\u{2461}\u{2466}.0.0.1",
+        "[::1]",
+        "[::ffff:127.0.0.1]",
+        "[::127.0.0.1]",
+        "[64:ff9b::7f00:1]",
+        "169.254.169.254",
+        "10.0.0.1",
+        "example.com@127.0.0.1",
+    ];
+    let mut refused: Vec<_> = refused
+        .iter()
+        .map(|host| format!("https://{host}:{port}/"))
+        .collect();
+    refused.extend([
+        format!("http://localhost:{port}/"),
+        format!("http://example.com:{port}/"),
+        format!("https:127.0.0.1:{port}"),
+        format!("//127.0.0.1:{port}"),
+        "file:///etc/passwd".to_owned(),
+        "gopher://127.0.0.1/".to_owned(),
+    ]);
+    let harmless = body("https://example.invalid/", "{}");
+    let path = "/schedules/existing";
+    let (status, _) = server
+        .call(ACME.0, Method::POST, path, Some(&harmless))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    for url in &refused {
+        // Creating and updating go through the same check.
+        for (method, path) in [
+            (Method::POST, "/schedules/refused"),
+            (Method::PUT, "/schedules/existing"),
+        ] {
+            let body = body(url, "{}");
+            let (status, answer) = server.call(ACME.0, method, path, Some(&body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{url}: {answer}");
+        }
+    }
+
+    // What a name leads to is only known when the event is sent.
+    let names = ["localhost", "LOCALHOST.", "example.com%2f@localhost"];
+    let mut accepted = Vec::new();
+    for (number, name) in names.iter().enumerate() {
+        let path = format!("/schedules/name-{number}");
+        let body = body(&format!("https://{name}:{port}/"), "{}");
+        let (status, _) = server.call(ACME.0, Method::POST, &path, Some(&body)).await;
+        if status == StatusCode::OK {
+            accepted.push(path);
+        }
+    }
+    assert!(!accepted.is_empty());
+    let started = Instant::now();
+    for path in accepted {
+        let schedule = loop {
+            let (_, schedule) = server.call(ACME.0, Method::GET, &path, None).await;
+            if schedule["State"] == "FAILED" {
+                break schedule;
+            }
+            assert!(started.elapsed() < Duration::from_secs(30), "{schedule}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let error = schedule["LastError"].as_str().unwrap();
+        assert!(error.contains("no public address"), "{error}");
+    }
+
+    assert!(!was_reached(&internal));
+    // The listener would have noticed.
+    let _connection = TcpStream::connect(address).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(was_reached(&internal));
+}
+
+/// Two tenants use the same name. Neither sees or changes what the other has.
+#[tokio::test]
+async fn a_tenant_cannot_reach_the_schedules_of_another() {
+    let server = TestServer::start().await;
+    let later = |input: &str| {
+        let mut body = body("https://example.com/", input);
+        body["ScheduleExpression"] = "rate(1 day)".into();
+        body["StartDate"] = "2027-12-01T00:00:00".into();
+        body
+    };
+    let path = "/schedules/invoice";
+    for name in ["invoice", "other"] {
+        let path = format!("/schedules/{name}");
+        let (status, answer) = server
+            .call(ACME.0, Method::POST, &path, Some(&later("of acme")))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    let update = later("changed");
+    for (method, body) in [
+        (Method::GET, None),
+        (Method::PUT, Some(&update)),
+        (Method::DELETE, None),
+    ] {
+        let (status, answer) = server.call(GLOBEX.0, method.clone(), path, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}: {answer}");
+    }
+    // A position in the list of one tenant is no way into it for another.
+    let first_page = "/schedules?MaxResults=1";
+    let (_, page) = server.call(ACME.0, Method::GET, first_page, None).await;
+    let token = page["NextToken"].as_str().unwrap();
+    for query in [
+        "".to_owned(),
+        "?State=FAILED".to_owned(),
+        format!("?NextToken={token}"),
+    ] {
+        let list = format!("/schedules{query}");
+        let (_, page) = server.call(GLOBEX.0, Method::GET, &list, None).await;
+        assert_eq!(page["Schedules"], json!([]), "{query}");
+    }
+    // The routes of the operator need another key.
+    for method in [Method::GET, Method::DELETE] {
+        let path = "/admin/tenants/acme/schedules";
+        let (status, _) = server.call(GLOBEX.0, method, path, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    // The name is free for the other tenant, and cancelling is, too.
+    let own = later("of globex");
+    let (status, created) = server.call(GLOBEX.0, Method::POST, path, Some(&own)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = server.call(GLOBEX.0, Method::DELETE, path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, untouched) = server.call(ACME.0, Method::GET, path, None).await;
+    assert_eq!(untouched["State"], "SCHEDULED");
+    assert_eq!(untouched["Target"]["Input"], "of acme");
+    assert_ne!(untouched["EventId"], created["EventId"]);
+}

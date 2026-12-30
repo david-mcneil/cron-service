@@ -39,7 +39,7 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 
 | ID | Promise | Tests |
 |---|---|---|
-| B-TEN-1 | A tenant cannot see or change the schedules of another. | `stopping_ends_every_schedule_of_the_tenant_and_no_other`, `a_key_belongs_to_one_tenant`. No test has one tenant ask for a schedule of another. |
+| B-TEN-1 | A tenant cannot see or change the schedules of another. | `a_tenant_cannot_reach_the_schedules_of_another`, `stopping_ends_every_schedule_of_the_tenant_and_no_other`, `a_key_belongs_to_one_tenant` |
 | B-TEN-2 | A backlog or a slow target of one tenant does not delay the events of the others. | `a_backlog_does_not_delay_other_tenants_when_its_target_is_slow`, `a_tenant_with_a_backlog_does_not_block_others`, `turns_are_fair` |
 | B-TEN-3 | A target that hangs does not hold up the other targets of its tenant for longer than one delivery timeout. With more hanging targets than slots, the others still get an equal share of the attempts. | `hanging_targets_do_not_delay_the_other_targets_of_their_tenant`, `many_hanging_targets_delay_the_others_by_one_timeout`, `more_hanging_targets_than_slots_leave_the_others_their_share` |
 | B-TEN-4 | A host that many tenants use and that hangs does not delay events for other hosts. This does not hold for four or more such hosts at once. | `a_popular_host_that_hangs_does_not_delay_events_for_others` |
@@ -58,7 +58,7 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 
 | ID | Promise | Tests |
 |---|---|---|
-| B-SEC-1 | A caller cannot make the service connect to an address that is not public. This is checked on the addresses of the connection itself, at every attempt. | `addresses_that_are_not_public_are_refused`, `a_name_that_resolves_to_a_private_address_is_refused`, `the_policy_is_checked_again_at_delivery`. No test does it through the API. |
+| B-SEC-1 | A caller cannot make the service connect to an address that is not public. This is checked on the addresses of the connection itself, at every attempt. | `addresses_that_are_not_public_are_refused`, `a_name_that_resolves_to_a_private_address_is_refused`, `the_policy_is_checked_again_at_delivery`, `no_url_leads_into_the_network_of_the_service` |
 | B-SEC-2 | Redirects are not followed. | `redirects_are_not_followed` |
 | B-SEC-3 | Errors do not reveal which names exist in the network of the service. | `an_error_says_what_is_wrong_with_the_target` |
 | B-SEC-4 | API keys are stored only as hashes. Keys and the inputs of events are never logged. | Not tested |

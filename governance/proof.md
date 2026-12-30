@@ -44,4 +44,3 @@ GitHub runs all of these for every push to `main` and every pull request, and `c
 | T-GAP-2 | There has been no load test over a network. The numbers for speed come from simulations and from the in-memory store with added delays. |
 | T-GAP-3 | No faults have been injected into a deployed system. |
 | T-GAP-4 | There is no formal model of claims and leases. |
-| T-GAP-5 | No test sends a forbidden address through the API and shows that no connection is made. It was tried by hand once, with 35 URLs. |
