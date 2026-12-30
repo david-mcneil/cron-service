@@ -22,6 +22,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      # The documents in governance/ have to agree with the code. This takes a
+      # second, so it comes first.
+      - run: python3 governance/check.py
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings

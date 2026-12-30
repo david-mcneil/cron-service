@@ -194,6 +194,8 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 
 [`architecture.html`](architecture.html) describes the running system: data, sharding, failure modes, and how the design follows the Reliable Services principles. [`code-guide.html`](code-guide.html) walks through the source code, with a diagram. Open them in a browser.
 
+[`governance/`](governance/README.md) holds what the code has to agree with: the promises, the limits, the principles, and the rules for the agents that work on it.
+
 To add a store, implement `KvStore` and run `kv::conformance::check_all` against it.
 
 ## Tests
@@ -204,7 +206,7 @@ DYNAMODB_LOCAL_DIR=<directory> scripts/test-dynamodb.sh   # the DynamoDB tests; 
 SIMULATION_SEED=17 cargo test simulation             # replay one simulated run
 ```
 
-On GitHub, [`checks.yml`](.github/workflows/checks.yml) runs all tests and `clippy` for every push to `main` and every pull request. It also looks for known security problems in the libraries, and does all of this once a week as well.
+On GitHub, [`checks.yml`](.github/workflows/checks.yml) runs all tests, `clippy` and `governance/check.py` for every push to `main` and every pull request. It also looks for known security problems in the libraries, and does all of this once a week as well.
 
 The simulation runs several servers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation, and that the runs of a recurring schedule never overlap, also while it is being updated. Other tests in the same file check that one tenant's backlog does not hold up another tenant.
 

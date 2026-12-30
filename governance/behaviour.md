@@ -1,0 +1,75 @@
+# Behaviour
+
+What callers, targets and operators can rely on. The [README](../README.md) describes the API in full. This file holds what must not break.
+
+Each statement names the tests that check it. "Not tested" means that nothing would notice if it broke.
+
+## Delivering
+
+| ID | Promise | Tests |
+|---|---|---|
+| B-DEL-1 | An accepted schedule survives the crash of any server. No operator has to do anything. | `every_promise_holds_despite_faults`, `a_schedule_outlives_the_server_that_accepted_it` |
+| B-DEL-2 | An event is delivered at least once, or fails for a reason that the schedule shows: its target refused it, its attempts ran out, or it got too old. | `every_promise_holds_despite_faults`, `a_refused_event_fails_without_a_retry`, `an_expired_event_says_whether_it_may_have_arrived` |
+| B-DEL-3 | An event is never sent before its time. | `every_promise_holds_despite_faults`, `nothing_starts_before_it_is_due` |
+| B-DEL-4 | An event is never attempted more often than the caller allowed. With no retries allowed, it is attempted at most once. | `every_promise_holds_despite_faults`, `a_claim_counts_as_an_attempt` |
+| B-DEL-5 | Every attempt of an event carries the same `Idempotency-Key`. Every run has its own. | `a_failed_delivery_is_retried_with_the_same_event_id`, `sends_the_input_with_identifying_headers` |
+| B-DEL-6 | A one-time event that has been cancelled is not attempted afterwards. | `every_promise_holds_despite_faults`, `a_cancelled_event_is_not_delivered` |
+| B-DEL-7 | A 2xx answer accepts an event. Status 408, 409, 425, 429 and 5xx and connection errors lead to a retry. Any other answer is final. | `statuses_decide_whether_to_retry`, `slow_and_unreachable_targets_are_temporary_failures` |
+| B-DEL-8 | Events can arrive more than once and in any order. Callers are told so. | Documented, nothing to test |
+
+## Time
+
+| ID | Promise | Tests |
+|---|---|---|
+| B-TIME-1 | While there are free slots, events start at their time, and not at the next poll. | `events_start_on_time` |
+| B-TIME-2 | With a window, an event starts inside it, even if a server crashes at the worst moment. This holds for events created before the last 30 seconds of the window. | `events_stay_in_their_window_when_a_server_crashes`, `fire_times_cover_the_window_except_its_last_30_seconds` |
+| B-TIME-3 | An event created up to two minutes late is accepted and sent at once. | `accepts_requests_until_shortly_after_the_window_closes` |
+| B-TIME-4 | A `cron` rule follows the clocks of its zone. A time that is skipped is left out, and a time that comes twice counts once. | `a_skipped_time_is_left_out_and_a_repeated_one_runs_once`, `agrees_with_a_search_in_every_zone` |
+
+## Recurring schedules
+
+| ID | Promise | Tests |
+|---|---|---|
+| B-REC-1 | Runs of one schedule never overlap. | `recurring_schedules_run_every_time_despite_faults`, `a_new_timing_does_not_overlap_with_the_attempt_in_progress` |
+| B-REC-2 | A crash or a failed run never ends the series. | `recurring_schedules_run_every_time_despite_faults`, `a_run_is_followed_by_the_next` |
+| B-REC-3 | After an outage, only the latest missed run is made up for. The others are counted and logged. | `only_the_latest_missed_run_is_made_up_for`, `runs_that_an_outage_leaves_out_are_counted` |
+| B-REC-4 | An update does not lose the outcome of an attempt in progress. | `an_update_does_not_lose_the_outcome_of_the_attempt_in_progress` |
+
+## Between tenants
+
+| ID | Promise | Tests |
+|---|---|---|
+| B-TEN-1 | A tenant cannot see or change the schedules of another. | `stopping_ends_every_schedule_of_the_tenant_and_no_other`, `a_key_belongs_to_one_tenant`. No test has one tenant ask for a schedule of another. |
+| B-TEN-2 | A backlog or a slow target of one tenant does not delay the events of the others. | `a_backlog_does_not_delay_other_tenants_when_its_target_is_slow`, `a_tenant_with_a_backlog_does_not_block_others`, `turns_are_fair` |
+| B-TEN-3 | A target that hangs does not hold up the other targets of its tenant for longer than one delivery timeout. With more hanging targets than slots, the others still get an equal share of the attempts. | `hanging_targets_do_not_delay_the_other_targets_of_their_tenant`, `many_hanging_targets_delay_the_others_by_one_timeout`, `more_hanging_targets_than_slots_leave_the_others_their_share` |
+| B-TEN-4 | A host that many tenants use and that hangs does not delay events for other hosts. This does not hold for four or more such hosts at once. | `a_popular_host_that_hangs_does_not_delay_events_for_others` |
+
+## The API
+
+| ID | Promise | Tests |
+|---|---|---|
+| B-API-1 | Every call can be repeated safely after a timeout or status 503. Creating is recognised by its `ClientToken`. | `a_repeated_create_call_is_recognised`, `an_update_can_be_repeated_after_the_input_was_given_more_time`, `cancelling_twice_gives_the_same_answer` |
+| B-API-2 | Success is reported only after the change has been stored. | Not tested on its own; `every_promise_holds_despite_faults` would find lost schedules |
+| B-API-3 | A server beyond its limits answers 503 at once and stays healthy. A tenant beyond its limits gets 429. | `a_full_server_sheds_load_and_stays_healthy`, `a_tenant_over_its_rate_is_turned_away` |
+| B-API-4 | Unknown fields are errors, so that a misspelt one is noticed. | `unknown_fields_are_errors` |
+| B-API-5 | An error says what the caller can do about it, in JSON. | `bad_requests_get_a_clear_answer`, `a_badly_encoded_name_gets_a_json_error` |
+
+## Protection against callers
+
+| ID | Promise | Tests |
+|---|---|---|
+| B-SEC-1 | A caller cannot make the service connect to an address that is not public. This is checked on the addresses of the connection itself, at every attempt. | `addresses_that_are_not_public_are_refused`, `a_name_that_resolves_to_a_private_address_is_refused`, `the_policy_is_checked_again_at_delivery`. No test does it through the API. |
+| B-SEC-2 | Redirects are not followed. | `redirects_are_not_followed` |
+| B-SEC-3 | Errors do not reveal which names exist in the network of the service. | `an_error_says_what_is_wrong_with_the_target` |
+| B-SEC-4 | API keys are stored only as hashes. Keys and the inputs of events are never logged. | Not tested |
+
+## Operating
+
+| ID | Promise | Tests |
+|---|---|---|
+| B-OPS-1 | Servers can be added, stopped and killed at any time. No shard is left without a server for longer than after one crash. | `no_shard_waits_longer_than_after_one_crash`, `a_new_server_gets_its_share_without_a_gap`, `the_others_take_over_after_a_crash` |
+| B-OPS-2 | A failure never increases the load on the store. | `failing_writes_do_not_cause_more_load`, `an_idle_server_makes_the_same_few_calls_all_the_time` |
+| B-OPS-3 | A wrong setting or a missing index stops a server when it starts. | `unknown_settings_are_errors`, `checking_access_finds_a_missing_index_and_changes_nothing`, `a_server_does_not_start_without_its_table` |
+| B-OPS-4 | Old and new versions can run side by side. An older server refuses a schedule that it does not fully understand. | `reads_schedules_written_by_earlier_releases`, `a_schedule_with_an_unknown_field_is_refused` |
+| B-OPS-5 | Logs that nobody reads do not stop a server. | `logs_that_nobody_reads_do_not_stop_a_server`, `a_stalled_reader_costs_lines_and_no_time` |
+| B-OPS-6 | If a part of a server ends unexpectedly, the process exits, so that it can be replaced. | Not tested |

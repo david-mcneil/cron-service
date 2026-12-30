@@ -1,0 +1,46 @@
+# Decisions
+
+What was chosen and what was left out. An agent does not reopen these on its own. It can propose to, with a reason that is new.
+
+## Decided by an engineer
+
+| ID | Decision | Consequence |
+|---|---|---|
+| D-ENG-1 | The API follows a part of EventBridge Scheduler. | Names and formats come from there when there is a choice. |
+| D-ENG-2 | Storage goes through an interface that several clouds could provide, with DynamoDB as an optional part of the build. | P-STR-6. No feature that only one store has. |
+| D-ENG-3 | Starting a server for development takes one command and no other service. | `cron-service dev`, and a store in memory. |
+| D-ENG-4 | Tenants and API keys are in the table. | Adding one needs no restart. |
+| D-ENG-5 | Recurring schedules are supported, with time zones. | The rules of all zones are part of the program, and need updates. |
+| D-ENG-6 | Schedules are for whole minutes. | Many events are due at the same moment. |
+| D-ENG-7 | The limit of 10,000 runs per tenant and day is not enforced. | L-LOAD-3 is an agreement only. |
+| D-ENG-8 | Deliveries to one host are limited over all tenants together, on each server. | L-DEL-5. A host that is down cannot use all slots. |
+| D-ENG-9 | Waiting events are not written to. | P-REL-11, and a backlog in memory. |
+| D-ENG-10 | The public interface of the Rust library may change at any time. | Only the HTTP API and the stored form have to stay compatible. |
+| D-ENG-11 | The licence is MIT. | |
+
+## Chosen by an agent, to be confirmed
+
+These were made while building, and explained in the documents. An engineer should confirm or change each of them once.
+
+| ID | Choice | Instead of | Consequence |
+|---|---|---|---|
+| D-AGT-1 | Events can be delivered twice | Losing some after a crash | Targets have to recognise repeats |
+| D-AGT-2 | The due index is the queue | SQS or another queue | One write stores and queues. The index limits throughput, L-CEIL-1. |
+| D-AGT-3 | After an outage, only the latest missed run is made up for | Making up for all of them | An outage adds little load, and runs are missing |
+| D-AGT-4 | Limits hold for each server | Limits for the whole fleet | No coordination, and totals that depend on the number of servers |
+| D-AGT-5 | Every server keeps all API keys in memory | Reading a key for each request | A removed key works for up to about a minute |
+| D-AGT-6 | Only HTTPS and public addresses | Leaving this to the network | Internal targets are not possible |
+| D-AGT-7 | A schedule with an unknown field is refused | Ignoring the field | P-OPS-1 |
+
+## Accepted gaps
+
+| ID | Gap | Risk |
+|---|---|---|
+| D-GAP-1 | A caller does not have to prove that a target belongs to them. | A tenant can send events to a stranger. |
+| D-GAP-2 | There is no list of blocked hosts. | An operator can only stop the whole tenant. |
+| D-GAP-3 | Deliveries are not signed. | A target cannot tell them from forged ones. |
+| D-GAP-4 | Nobody is told when an event fails. | Tenants have to ask for failed schedules. |
+| D-GAP-5 | All tenants share all servers, shards and one table. | A fault can reach everybody. There are no cells and no shuffle sharding. |
+| D-GAP-6 | The service runs in one region. | It stops if the region is lost. |
+
+"Accepted" means that the gap is known and documented. No engineer has formally accepted these yet.

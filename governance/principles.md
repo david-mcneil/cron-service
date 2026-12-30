@@ -1,0 +1,56 @@
+# Principles
+
+How the code has to be built. Each principle says what breaks without it, and what checks it. "Review" means that only a person or a reviewing agent can notice.
+
+## Reliability
+
+| ID | Principle | Without it | Checked by |
+|---|---|---|---|
+| P-REL-1 | Every write to the store names the version that it expects. | A server silently overwrites a change that it has not seen. | `KvStore` offers no other write |
+| P-REL-2 | A write that got no answer may have happened. Code that handles this can be repeated safely. | Lost or doubled changes after a timeout. | `an_event_is_sent_when_the_answer_to_its_claim_is_lost`, `every_promise_holds_despite_faults` |
+| P-REL-3 | What must happen together is one write to one item. | A crash between two writes leaves half a change. | Review |
+| P-REL-4 | The normal path is also the recovery path. There is no code that runs only after a failure. | Recovery code is seldom run, and fails when it is needed. | Review |
+| P-REL-5 | Anything a server holds is a right that runs out by itself. | Someone has to notice a crash and clean up. | `the_others_take_over_after_a_crash` |
+| P-REL-6 | An index only suggests candidates. The item is read again before anything is done with it. | Decisions on old data. | `conforms_with_a_lagging_index`, review |
+| P-REL-7 | Only one layer retries. Retries in libraries are off. | Attempts multiply during an outage. | Review |
+| P-REL-8 | Waits that many parts share vary at random. | Everybody comes back at the same moment. | `around_stays_within_ten_percent`, `delays_stay_between_half_and_all_of_the_longest` |
+| P-REL-9 | Without the store, the service returns an error. There is no second way of working. | A fallback that is seldom used and fails in its own way. | Review |
+| P-REL-10 | Everything has a limit: memory, tasks, connections, queues, sizes and waiting times. | One tenant or one outage uses up the server. | [limits.md](limits.md), review |
+| P-REL-11 | An event that waits is not written to. | Waiting costs writes, and load grows with the backlog. | Review. No test counts the writes. |
+
+## Structure
+
+| ID | Principle | Without it | Checked by |
+|---|---|---|---|
+| P-STR-1 | `domain` holds the rules. It does no I/O, reads no clock and picks no random number. | Rules can only be tested by running servers. | `check.py` |
+| P-STR-2 | One function changes the state of a schedule, and it has an answer for every event in every state. | States that nobody thought of. | `every_event_has_an_answer_in_every_state` |
+| P-STR-3 | Only `storage` knows the layout of the table. Errors of the store do not leave it. | A change of the layout reaches every module. | `check.py` |
+| P-STR-4 | The API and the dispatcher do not call each other. They meet in `storage`. | An event can be delivered only by the server that accepted it. | `check.py` |
+| P-STR-5 | The JSON of the API and the stored form are separate types. | Neither can change without the other. | Review |
+| P-STR-6 | `kv` promises only what DynamoDB, Firestore, Cosmos DB and Postgres can all do. | Moving to another cloud means a rewrite. | `conforms`, `rejects_keys_that_are_not_portable`. Only DynamoDB and the in-memory store have been tried. |
+| P-STR-7 | A module exists because something can change behind it. Its comment says what. | Layers that only pass calls on. | Review |
+
+## Code
+
+| ID | Principle | Without it | Checked by |
+|---|---|---|---|
+| P-CODE-1 | Time and random numbers come from `Clock` and `Random`. | A failed simulation cannot be repeated. | `check.py`, `a_seed_always_gives_the_same_run` |
+| P-CODE-2 | No `unsafe`, and no `unwrap` or `expect` outside tests. | A panic takes a task or a server down. | Lints in `Cargo.toml` |
+| P-CODE-3 | Different things have different types, even if both are text. | One ID is passed where another is meant. | The compiler, review |
+| P-CODE-4 | Nothing that blocks runs on a thread that runs tasks. | One slow call holds up everything on that thread. | Review |
+| P-CODE-5 | Every task has a permit or an owner that waits for it, and can be dropped at any moment. | Tasks pile up, or stopping loses work. | Review |
+| P-CODE-6 | A mistake in the configuration stops the server when it starts. | It shows up during an incident. | `unknown_settings_are_errors`, `zero_limits_are_errors` |
+| P-CODE-7 | Idiomatic Rust, and the plainest form that does the job. | The next reader, person or agent, has to work it out first. | Review |
+| P-CODE-8 | A comment says why, in plain words. It does not repeat the code or tell its history. | Comments that nobody trusts. | Review |
+| P-CODE-9 | A new library needs a reason that is written down, and an MIT or Apache 2.0 licence. | More to update, and more that can be attacked. | `cargo audit` for known problems, review |
+
+## Operating
+
+| ID | Principle | Without it | Checked by |
+|---|---|---|---|
+| P-OPS-1 | A change of the stored form takes two releases: first one that can read it, then one that writes it. | Servers of the old version refuse or damage schedules during a deployment. | `reads_schedules_written_by_earlier_releases`, `the_stored_form_of_a_recurring_schedule_stays_the_same` |
+| P-OPS-2 | Metrics have no label for the tenant. Logs name the tenant. | The number of time series grows with the number of tenants. | Review |
+| P-OPS-3 | A warning is handled by the service. An error needs a person. | Alerts that nobody reads. | Review |
+| P-OPS-4 | A number in a document says whether it was measured, simulated or calculated. | Plans that rest on guesses. | Review |
+
+The reliability principles are taken from the Reliable Services series. The [architecture](../architecture.html#principles) compares the service with all of them.
