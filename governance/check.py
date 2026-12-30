@@ -70,6 +70,11 @@ for cells in rows(documents["limits.md"]):
         if source not in example and not any(constant in text for text in code.values()):
             problems.append(f"limits.md: {cells[0]} says {source}, and the code does not")
 
+# Every file says what it is for.
+for path, text in code.items():
+    if not text.startswith("//! "):
+        problems.append(f"{path.relative_to(ROOT)}: does not start with a comment on the file (P-CODE-10)")
+
 # The modules keep to their borders.
 for path, text in code.items():
     if SOURCE not in path.parents:

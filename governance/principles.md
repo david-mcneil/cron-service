@@ -43,6 +43,7 @@ How the code has to be built. Each principle says what breaks without it, and wh
 | P-CODE-7 | Idiomatic Rust, and the plainest form that does the job. | The next reader, person or agent, has to work it out first. | Review |
 | P-CODE-8 | A comment says why, in plain words. It does not repeat the code or tell its history. | Comments that nobody trusts. | Review |
 | P-CODE-9 | A new library needs a reason that is written down, and an MIT or Apache 2.0 licence. | More to update, and more that can be attacked. | `cargo audit` for known problems, review |
+| P-CODE-10 | Every `.rs` file starts with a comment that says what the file is for and why it exists. It is written for an engineer who is new to the team, and uses the words of [terms.md](terms.md). | The reader has to work out the purpose of a file from its code. | `check.py` that there is one, review of what it says |
 
 ## Operating
 
