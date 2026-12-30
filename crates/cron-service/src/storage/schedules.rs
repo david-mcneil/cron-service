@@ -6,10 +6,9 @@ use kv::{
 };
 
 use super::due::{DuePage, DueSchedule};
-use super::encoding::{
-    decode_item, encode, encode_progress, has_expired, schedule_key, text, to_due,
-};
+use super::encoding::{decode_item, encode, encode_progress, has_expired, text, to_due};
 use super::inputs::{Inputs, StoredInput};
+use super::keys::schedule_key;
 use super::{DUE_INDEX, StorageError, attribute};
 use crate::domain::{Name, Progress, Schedule, Timestamp};
 
@@ -53,8 +52,7 @@ impl ScheduleStorage {
         schedule: &Schedule,
         now: Timestamp,
     ) -> Result<CreateOutcome, StorageError> {
-        let input_key = format!("input#{}", schedule.id);
-        let input = self.inputs.store_if_large(schedule, input_key).await?;
+        let input = self.inputs.store_if_large(schedule, None).await?;
         let input_key = input.as_ref().map(|input| input.key.sort.as_str());
         let attributes = encode(schedule, input_key, self.retention)?;
         let outcome = self.create_item(schedule, attributes, now).await;
@@ -158,10 +156,7 @@ impl ScheduleStorage {
             }
             // The old input stays until it expires, because a server may have
             // read the old schedule and be about to read its input.
-            _ => {
-                let input_key = format!("input#{}#{}", updated.id, now.as_millis());
-                self.inputs.store_if_large(updated, input_key).await?
-            }
+            _ => self.inputs.store_if_large(updated, Some(now)).await?,
         };
         let input_key = input.as_ref().map(|input| input.key.sort.as_str());
         let mut changes = encode_progress(&updated.progress, self.retention)?;
@@ -497,7 +492,7 @@ mod tests {
         };
         let outcome = storage.create(&second, seconds(0)).await.unwrap();
         assert!(matches!(outcome, CreateOutcome::Exists(existing) if *existing == first));
-        let unused = Key::new(key(&first).partition, "input#other");
+        let unused = Key::new(key(&first).partition, "inputother");
         assert_eq!(store.get(&unused).await, Ok(None));
     }
 
@@ -516,7 +511,7 @@ mod tests {
                 "retry": { "max_retries": 2, "max_age_seconds": 3600 }
             },
             "client_token": "token",
-            "id": "id-a",
+            "id": "ida",
             "created_at": 0,
             "fire_at": 1000000
         }"#;
@@ -621,7 +616,7 @@ mod tests {
         let mut schedule = recurring("a");
         schedule.request.target.input = "x".repeat(LARGE_INPUT + 1);
         storage.create(&schedule, seconds(0)).await.unwrap();
-        let input_key = Key::new(key(&schedule).partition, "input#id-a");
+        let input_key = Key::new(key(&schedule).partition, "inputida");
         let expiry = async || {
             let input = store.get(&input_key).await.unwrap().unwrap();
             input.attributes[attribute::EXPIRES_AT].as_integer()
@@ -703,7 +698,7 @@ mod tests {
         let late = storage.replace(&old, &third, seconds(2)).await;
         assert_eq!(late, Err(StorageError::Conflict));
         assert_eq!(get(&storage, "a", 0).await.unwrap().schedule, second);
-        let unused = Key::new(key(&first).partition, "input#id-a#2000");
+        let unused = Key::new(key(&first).partition, "inputidat2000");
         assert_eq!(store.get(&unused).await, Ok(None));
 
         // An update that keeps the input does not write it again.

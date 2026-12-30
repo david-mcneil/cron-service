@@ -316,7 +316,7 @@ mod tests {
     fn due(tenant: &str, id: u32) -> DueSchedule {
         DueSchedule {
             due_at: seconds(id.into()),
-            key: Key::new(format!("schedule#{tenant}#{id}"), "schedule"),
+            key: Key::new(format!("schedule~{tenant}~{id}"), "schedule"),
             target: DueTarget {
                 tenant: name(tenant),
                 host: "one.example".to_owned(),

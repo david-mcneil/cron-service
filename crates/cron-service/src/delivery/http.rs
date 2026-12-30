@@ -353,7 +353,7 @@ mod tests {
         let (headers, body) = received.recv().await.unwrap();
         assert_eq!(body, "{}");
         assert_eq!(headers["content-type"], "application/json");
-        assert_eq!(headers["idempotency-key"], "id-a");
+        assert_eq!(headers["idempotency-key"], "ida");
         assert_eq!(headers["x-schedule-name"], "a");
         assert_eq!(headers["x-schedule-time"], "1970-01-01T00:16:40.000Z");
         assert_eq!(headers["x-schedule-attempt"], "2");

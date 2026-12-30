@@ -9,8 +9,8 @@ use crate::domain::{ServerId, Timestamp};
 /// Everything that servers tell each other is in one partition, so that a
 /// single query reads it all.
 const PARTITION: &str = "servers";
-const SHARD_PREFIX: &str = "shard#";
-const SERVER_PREFIX: &str = "server#";
+const SHARD_PREFIX: &str = "shard";
+const SERVER_PREFIX: &str = "server";
 
 /// A server's claim on polling one shard, which ends by itself at `until`.
 #[derive(Debug, Clone, PartialEq, Eq)]

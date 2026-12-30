@@ -1,17 +1,14 @@
-//! The stored form of a schedule: its key, its attributes, and how to read
-//! them back. Nothing here calls the store.
+//! The stored form of a schedule: its attributes, and how to read them back. Nothing here calls the store.
 
 use std::time::Duration;
 
-use kv::{Attributes, Changes, Cursor, IndexEntry, Key, KvError, StoredItem};
+use kv::{Attributes, Changes, Cursor, IndexEntry, KvError, StoredItem};
 use serde::{Deserialize, Serialize};
 
 use super::due::{DueSchedule, DueTarget};
+use super::keys::schedule_of;
 use super::{SHARDS_IN_USE, StorageError, attribute, to_attributes};
 use crate::domain::{Name, Progress, Request, Schedule, ScheduleId, State, Timestamp};
-
-const PARTITION_PREFIX: &str = "schedule#";
-const SORT_KEY: &str = "schedule";
 
 /// The stored form of what was asked for, which only an update changes. The
 /// input is empty here if it has an item of its own.
@@ -166,12 +163,8 @@ pub fn failed_order(at: Timestamp) -> i64 {
 /// of a tenant.
 pub fn to_list_position(tenant: &Name, cursor: &Cursor) -> Result<(Name, i64), KvError> {
     let (sort, key) = cursor.index_position()?;
-    let name = key
-        .partition
-        .strip_prefix(&format!("{PARTITION_PREFIX}{tenant}#"))
-        .and_then(|name| name.try_into().ok());
-    match (name, sort.parse()) {
-        (Some(name), Ok(sort)) => Ok((name, sort)),
+    match (schedule_of(&key), sort.parse()) {
+        (Some((owner, name)), Ok(sort)) if owner == *tenant => Ok((name, sort)),
         _ => Err(KvError::Invalid(format!(
             "an index of schedules lists {key:?}, which is not one"
         ))),
@@ -189,22 +182,11 @@ pub fn has_expired(item: &StoredItem, now: Timestamp) -> bool {
         .is_some_and(|expires_at| expires_at <= now.as_seconds())
 }
 
-/// Each schedule has a partition to itself, so writes spread over the store
-/// however the schedules are divided between tenants.
-pub fn schedule_key(tenant: &Name, name: &Name) -> Key {
-    Key::new(format!("{PARTITION_PREFIX}{tenant}#{name}"), SORT_KEY)
-}
-
 /// The key names the tenant and the index carries the target's host, so a
 /// server can apply the limits of both without reading the schedule.
 pub fn to_due(entry: IndexEntry, shard: u32) -> Option<DueSchedule> {
-    let tenant = entry
-        .key
-        .partition
-        .strip_prefix(PARTITION_PREFIX)
-        .and_then(|rest| rest.split_once('#'))
-        .and_then(|(tenant, _)| tenant.try_into().ok());
-    let (Some(tenant), Some(due_at)) = (tenant, entry.sort.as_integer()) else {
+    let (Some((tenant, _)), Some(due_at)) = (schedule_of(&entry.key), entry.sort.as_integer())
+    else {
         tracing::warn!(key = ?entry.key, "the due index lists something that is not a schedule");
         return None;
     };
@@ -230,7 +212,7 @@ pub fn shard_of(tenant: &Name, name: &Name) -> u32 {
     let bytes = tenant
         .as_str()
         .bytes()
-        .chain(*b"#")
+        .chain(*b"~")
         .chain(name.as_str().bytes());
     let hash = bytes.fold(0x811c_9dc5_u32, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
@@ -271,7 +253,7 @@ mod tests {
     #[test]
     fn shards_are_stable_and_evenly_used() {
         let shard = |name: &str| shard_of(&"acme".try_into().unwrap(), &name.try_into().unwrap());
-        assert_eq!([shard("a"), shard("b"), shard("invoice-42")], [56, 21, 17]);
+        assert_eq!([shard("a"), shard("b"), shard("invoice-42")], [21, 32, 38]);
         let once = |number: u32| format!("job-{number}");
         let twice = |number: u32| format!("job-{number}-reminder-{number}");
         for to_name in [once, twice] {

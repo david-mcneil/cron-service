@@ -5,8 +5,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use kv::{Condition, Key, KvStore, MemoryStore};
 
-use super::encoding::schedule_key;
 use super::inputs::LARGE_INPUT;
+use super::keys::schedule_key;
 use super::{ScheduleStorage, StoredSchedule, table_schema};
 use crate::domain::{Progress, Schedule, Transition};
 use crate::test_support::{seconds, test_schedule};

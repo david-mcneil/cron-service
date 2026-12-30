@@ -4,11 +4,11 @@
 //!
 //! | Item | Partition key | Sort key |
 //! |---|---|---|
-//! | Schedule | `schedule#<tenant>#<name>` | `schedule` |
-//! | Large input | `schedule#<tenant>#<name>` | `input#<event id>`, and after an update `input#<event id>#<time>` |
-//! | Shard lease | `servers` | `shard#<shard>` |
-//! | Running server | `servers` | `server#<server id>` |
-//! | API key | `api-keys#<first digit>` | the hash of the key |
+//! | Schedule | `schedule~<tenant>~<name>` | `schedule` |
+//! | Large input | `schedule~<tenant>~<name>` | `input<schedule id>`, and after an update `input<schedule id>t<time>` |
+//! | Shard lease | `servers` | `shard<shard>` |
+//! | Running server | `servers` | `server<server id>` |
+//! | API key | `api-keys~<first digit>` | the hash of the key |
 //!
 //! The item of a schedule keeps what was accepted (`schedule`) apart from how
 //! far its delivery has got (`progress`). A delivery writes `progress` and the
@@ -38,6 +38,7 @@ mod due;
 mod encoding;
 mod error;
 mod inputs;
+mod keys;
 mod leases;
 mod lists;
 mod schedules;
@@ -157,7 +158,7 @@ pub fn table_schema(table_name: &str) -> TableSchema {
 /// Tries every kind of access that the service needs and changes nothing, so
 /// that a wrong table name or a missing permission shows when a server starts.
 pub async fn check_access(store: &dyn KvStore) -> Result<(), StorageError> {
-    let key = Key::new("access-check", "access-check");
+    let key = Key::new("access-check", "none");
     store.get(&key).await?;
     store
         .query(&PartitionQuery {
@@ -216,7 +217,7 @@ mod tests {
     async fn checking_access_finds_a_missing_index_and_changes_nothing() {
         let store = MemoryStore::new(table_schema("test"));
         assert_eq!(check_access(&store).await, Ok(()));
-        let key = Key::new("access-check", "access-check");
+        let key = Key::new("access-check", "none");
         assert_eq!(store.get(&key).await, Ok(None));
 
         for missing in [DUE_INDEX, FAILED_INDEX, CREATED_INDEX] {

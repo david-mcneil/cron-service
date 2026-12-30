@@ -46,8 +46,8 @@ impl TableSchema {
     }
 
     pub fn check_key(&self, key: &Key) -> Result<(), KvError> {
-        check_key_part("partition key", &key.partition)?;
-        check_key_part("sort key", &key.sort)
+        check_partition_key(&key.partition)?;
+        check_key_part("sort key", &key.sort, "")
     }
 
     pub fn check_put(&self, key: &Key, attributes: &Attributes) -> Result<(), KvError> {
@@ -133,22 +133,32 @@ pub(crate) fn check_limit(limit: usize) -> Result<(), KvError> {
 impl crate::PartitionQuery {
     /// For store implementations.
     pub fn check(&self) -> Result<(), KvError> {
-        check_key_part("partition key", &self.partition)?;
+        check_partition_key(&self.partition)?;
         check_limit(self.limit)
     }
 }
 
-/// Printable ASCII sorts the same by UTF-8 bytes and by UTF-16 code units,
-/// and stores use both. Cosmos DB does not allow slashes in an id.
-fn check_key_part(what: &str, text: &str) -> Result<(), KvError> {
+/// Allows what a URL can contain without encoding, so that no client library
+/// or console shows or sends a key in another form.
+fn check_partition_key(text: &str) -> Result<(), KvError> {
+    check_key_part("partition key", text, "-._~")
+}
+
+/// Allows letters, digits and what is in `others`. The sort key gets nothing
+/// else, because Cosmos DB advises that for the ID of an item, which holds it.
+/// ASCII also sorts the same by UTF-8 bytes and by UTF-16 code units, and stores
+/// use both.
+fn check_key_part(what: &str, text: &str, others: &str) -> Result<(), KvError> {
     if text.is_empty() || text.len() > MAX_KEY_BYTES {
         return Err(invalid(format!(
             "the {what} must be 1 to {MAX_KEY_BYTES} bytes long"
         )));
     }
-    if !is_printable_ascii(text) || text.contains(['/', '\\']) {
+    let is_allowed = |c: char| c.is_ascii_alphanumeric() || others.contains(c);
+    if !text.chars().all(is_allowed) {
         return Err(invalid(format!(
-            "the {what} must be printable ASCII without slashes"
+            "the {what} may contain only ASCII letters and digits{}{others}",
+            if others.is_empty() { "" } else { " and " }
         )));
     }
     Ok(())
@@ -238,13 +248,14 @@ mod tests {
     #[test]
     fn rejects_keys_that_are_not_portable() {
         let check = |partition: &str, sort: &str| schema().check_key(&Key::new(partition, sort));
-        assert_eq!(check("tenant#1", "state"), Ok(()));
+        assert_eq!(check("tenant~a-1_b.c", "state01"), Ok(()));
+        for character in ["#", "/", "\\", "?", "%", " ", "\n", "é"] {
+            assert!(check(&format!("a{character}b"), "s").is_err());
+            assert!(check("p", &format!("a{character}b")).is_err());
+        }
+        assert!(check("p", "a-b").is_err());
         assert!(check("", "s").is_err());
         assert!(check("p", "").is_err());
-        assert!(check("a/b", "s").is_err());
-        assert!(check("p", "a\\b").is_err());
-        assert!(check("p", "é").is_err());
-        assert!(check("p", "a\nb").is_err());
         assert!(check(&"p".repeat(MAX_KEY_BYTES + 1), "s").is_err());
     }
 

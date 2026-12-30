@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use kv::{Changes, Condition, Key, KvError, KvStore, Version};
 
-use super::encoding::schedule_key;
+use super::keys::input_key;
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{Schedule, Timestamp};
 
@@ -39,21 +39,18 @@ impl Inputs {
 
     /// Stores the input in an item of its own if it is large. That item is
     /// written first, so a schedule never refers to an input that is missing.
-    /// Its `sort_key` contains the event ID, so another call for the same name
-    /// cannot replace it.
+    /// Its key contains the ID of the schedule, so another call for the same name
+    /// cannot replace it. `updated_at` is for an input that comes with an update.
     pub async fn store_if_large(
         &self,
         schedule: &Schedule,
-        sort_key: String,
+        updated_at: Option<Timestamp>,
     ) -> Result<Option<StoredInput>, StorageError> {
         let input = &schedule.request.target.input;
         if input.len() <= LARGE_INPUT {
             return Ok(None);
         }
-        let key = Key::new(
-            schedule_key(&schedule.tenant, &schedule.name).partition,
-            sort_key,
-        );
+        let key = input_key(&schedule.tenant, &schedule.name, &schedule.id, updated_at);
         let expires_at = schedule.deadline().plus(self.retention).plus(INPUT_MARGIN);
         let expires_at = expires_at.as_seconds();
         let attributes = to_attributes([

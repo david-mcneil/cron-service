@@ -893,7 +893,7 @@ mod tests {
     #[test]
     fn a_run_is_followed_by_the_next() {
         let first = after(&recurring(), claim(), NOW + 5);
-        assert_eq!(first.event_id().as_str(), "id-s-1000000");
+        assert_eq!(first.event_id().as_str(), "ids-1000000");
         for (transition, error) in [
             (Transition::Accept, None),
             (reject(), Some("status 400".to_owned())),
@@ -911,7 +911,7 @@ mod tests {
                 (next.progress.attempts, next.fire_at()),
                 (0, seconds(NOW + 305))
             );
-            assert_eq!(next.event_id().as_str(), "id-s-1300000");
+            assert_eq!(next.event_id().as_str(), "ids-1300000");
             assert!(!next.progress.is_retry());
         }
         let retry = after(&first, fail(), NOW + 1);

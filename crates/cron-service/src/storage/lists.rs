@@ -1,7 +1,8 @@
 use futures_util::future::join_all;
 use kv::{Cursor, IndexEntry, IndexQuery, KvError, MAX_INTEGER};
 
-use super::encoding::{decode_item, failed_order, has_expired, schedule_key, to_list_position};
+use super::encoding::{decode_item, failed_order, has_expired, to_list_position};
+use super::keys::schedule_key;
 use super::{CREATED_INDEX, FAILED_INDEX, ScheduleStorage, StorageError};
 use crate::domain::{ListPosition, Listed, Name, Schedule, SchedulePage, State, Timestamp};
 

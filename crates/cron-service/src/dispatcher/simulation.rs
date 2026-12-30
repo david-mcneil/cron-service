@@ -117,7 +117,7 @@ impl FaultyStore {
     ) -> Result<Version, KvError> {
         // Shard leases are written as well, and are not what the tests are
         // about.
-        let is_schedule = key.partition.starts_with("schedule#");
+        let is_schedule = key.partition.starts_with("schedule~");
         if is_schedule {
             self.counts.schedule_writes.fetch_add(1, Relaxed);
             if self.refuses_writes.load(Relaxed) {
@@ -1019,7 +1019,7 @@ async fn unreadable_schedules_do_not_block_their_shard() {
     let world = World::new(1, true);
     let mut unreadable = Vec::new();
     for index in 0..800 {
-        let key = Key::new(format!("schedule#broken#{index}"), "schedule");
+        let key = Key::new(format!("schedule~broken~{index}"), "schedule");
         let attributes = Attributes::from([
             (
                 "dueShard".to_owned(),

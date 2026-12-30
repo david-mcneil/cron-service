@@ -456,9 +456,10 @@ async fn invalid_requests_are_rejected(store: &dyn KvStore) {
         assert!(matches!(result, Err(KvError::Invalid(_))), "{result:?}");
     }
     let key = Key::new("invalid", "a");
-    let bad_key = Key::new("invalid", "a/b");
-    assert_invalid(store.get(&bad_key).await);
-    assert_invalid(store.put(&bad_key, note("x"), Condition::Absent).await);
+    for bad_key in [Key::new("invalid", "a#b"), Key::new("in#valid", "a")] {
+        assert_invalid(store.get(&bad_key).await);
+        assert_invalid(store.put(&bad_key, note("x"), Condition::Absent).await);
+    }
     let undeclared = attributes([("color", "red".into())]);
     assert_invalid(store.put(&key, undeclared, Condition::Absent).await);
     let version = Version::new("none");

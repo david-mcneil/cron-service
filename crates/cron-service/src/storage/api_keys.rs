@@ -3,10 +3,9 @@ use std::sync::Arc;
 use kv::{Condition, Key, KvError, KvStore, PartitionQuery, StoredItem};
 
 use super::encoding::unreadable;
+use super::keys;
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{ApiKey, KeyHash, Timestamp};
-
-const PARTITION_PREFIX: &str = "api-keys#";
 
 /// The keys are in this many partitions, so that reading them all in a short
 /// time stays below a store's limit for one partition.
@@ -100,7 +99,7 @@ impl ApiKeyStorage {
 }
 
 fn partition(part: u8) -> String {
-    format!("{PARTITION_PREFIX}{part:x}")
+    keys::partition(["api-keys", &format!("{part:x}")])
 }
 
 fn key_of(hash: &KeyHash) -> Key {

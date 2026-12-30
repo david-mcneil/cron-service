@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 /// The address of an item.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key {
+    /// ASCII letters, digits and `-._~`.
     pub partition: String,
-    /// Compared byte by byte. Pad numbers to a fixed width, or "10" sorts
+    /// ASCII letters and digits. Compared byte by byte. Pad numbers to a fixed width, or "10" sorts
     /// before "9".
     pub sort: String,
 }

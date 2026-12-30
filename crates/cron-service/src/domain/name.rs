@@ -8,7 +8,7 @@ const MAX_LENGTH: usize = 64;
 /// The name of a schedule or a tenant.
 ///
 /// The allowed characters are safe in a URL path and in a storage key, and
-/// leave out `#`, which separates the parts of a storage key. `.` and `..` are
+/// leave out `~`, which separates the parts of a storage key. `.` and `..` are
 /// refused because HTTP clients take them for steps in a path.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]

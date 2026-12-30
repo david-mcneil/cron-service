@@ -1747,36 +1747,41 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     <tbody>
       <tr>
         <td>Schedule</td>
-        <td><code>schedule#&lt;tenant>#&lt;name></code></td>
+        <td><code>schedule~&lt;tenant>~&lt;name></code></td>
         <td><code>schedule</code></td>
       </tr>
       <tr>
         <td>Large input, of more than 4 KB</td>
-        <td><code>schedule#&lt;tenant>#&lt;name></code></td>
+        <td><code>schedule~&lt;tenant>~&lt;name></code></td>
         <td>
-          <code>input#&lt;schedule ID></code>, or <code>input#&lt;schedule ID>#&lt;time></code> after an update
+          <code>input&lt;schedule ID></code>, or <code>input&lt;schedule ID>t&lt;time></code> after an update
         </td>
       </tr>
       <tr>
         <td>Shard lease</td>
         <td><code>servers</code></td>
-        <td><code>shard#00</code> to <code>shard#63</code></td>
+        <td><code>shard00</code> to <code>shard63</code></td>
       </tr>
       <tr>
         <td>Running server</td>
         <td><code>servers</code></td>
-        <td><code>server#&lt;server ID></code></td>
+        <td><code>server&lt;server ID></code></td>
       </tr>
       <tr>
         <td>API key</td>
-        <td><code>api-keys#&lt;first digit of the hash></code></td>
+        <td><code>api-keys~&lt;first digit of the hash></code></td>
         <td><code>&lt;hash></code>, the SHA-256 of the key in hexadecimal</td>
       </tr>
     </tbody>
   </table>
 </div>
 <p>
-  These are their attributes.
+  A <code>~</code> separates the parts of a partition key.
+  Names cannot contain it, and it never has to be encoded in a URL.
+  Sort keys consist of letters and digits only, which Cosmos DB advises for the ID of an item.
+</p>
+<p>
+  These are the attributes of the items.
   Times are in milliseconds since 1 January 1970 (UTC), unless stated otherwise.
 </p>
 <div class="scroll">
