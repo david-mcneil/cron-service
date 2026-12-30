@@ -12,7 +12,7 @@ use crate::logs;
 /// time limit of a delivery.
 const CALL_BUCKETS: [f64; 10] = [0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0];
 
-const START_DELAY_BUCKETS: [f64; 12] = [
+const LATENESS_BUCKETS: [f64; 12] = [
     0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 1800.0,
 ];
 
@@ -24,7 +24,7 @@ pub struct Metrics {
     /// How long after its fire time each event was first attempted, or given
     /// up without an attempt. It says nothing about events that are still
     /// waiting, so alert on `oldest_due` and `polls` as well.
-    start_delay: Histogram,
+    lateness: Histogram,
     /// How long the schedule that has waited longest in this server's shards
     /// has been due. Waiting does not change when a schedule is due, so this
     /// grows for as long as an event waits, whatever it waits for.
@@ -94,14 +94,14 @@ impl Metrics {
     pub fn new() -> Result<Self, prometheus::Error> {
         let registry = Registry::new();
         Ok(Self {
-            start_delay: register(
+            lateness: register(
                 &registry,
                 Histogram::with_opts(
                     HistogramOpts::new(
-                        "cron_start_delay_seconds",
+                        "cron_lateness_seconds",
                         "Time from an event's fire time to its first attempt or its expiry",
                     )
-                    .buckets(START_DELAY_BUCKETS.to_vec()),
+                    .buckets(LATENESS_BUCKETS.to_vec()),
                 ),
             )?,
             oldest_due: register(
@@ -144,7 +144,7 @@ impl Metrics {
             )?,
             slots_in_use: register(
                 &registry,
-                IntGauge::new("cron_in_flight", "Delivery slots in use now"),
+                IntGauge::new("cron_delivery_slots_in_use", "Delivery slots in use now"),
             )?,
             shards_held: register(
                 &registry,
@@ -226,8 +226,8 @@ impl Metrics {
             .inc();
     }
 
-    pub fn start_delay(&self, delay: Duration) {
-        self.start_delay.observe(delay.as_secs_f64());
+    pub fn lateness(&self, delay: Duration) {
+        self.lateness.observe(delay.as_secs_f64());
     }
 
     pub fn oldest_due(&self, age: Duration) {
@@ -262,9 +262,9 @@ mod tests {
     fn renders_what_was_recorded() {
         let metrics = Metrics::new().unwrap();
         metrics.attempt(AttemptOutcome::Delivered);
-        metrics.start_delay(Duration::from_secs(1));
+        metrics.lateness(Duration::from_secs(1));
         let text = metrics.render().unwrap();
         assert!(text.contains(r#"cron_attempts_total{outcome="delivered"} 1"#));
-        assert!(text.contains("cron_start_delay_seconds_count 1"));
+        assert!(text.contains("cron_lateness_seconds_count 1"));
     }
 }

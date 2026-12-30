@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::due::{DueSchedule, DueTarget};
 use super::{SHARDS_IN_USE, StorageError, attribute, to_attributes};
-use crate::domain::{EventId, Name, Progress, Request, Schedule, State, Timestamp};
+use crate::domain::{Name, Progress, Request, Schedule, ScheduleId, State, Timestamp};
 
 const PARTITION_PREFIX: &str = "schedule#";
 const SORT_KEY: &str = "schedule";
@@ -22,7 +22,7 @@ struct Accepted {
     name: Name,
     request: Request,
     client_token: Option<String>,
-    event_id: EventId,
+    id: ScheduleId,
     created_at: Timestamp,
     /// When it fires for the first time.
     fire_at: Timestamp,
@@ -47,7 +47,7 @@ pub fn encode(
         name,
         request,
         client_token,
-        event_id,
+        id,
         created_at,
         timing_since,
         first_fire_at,
@@ -59,7 +59,7 @@ pub fn encode(
         name,
         request,
         client_token,
-        event_id,
+        id,
         created_at,
         fire_at: first_fire_at,
         run_delay_ms: Some(run_delay.as_millis() as u64).filter(|delay| *delay > 0),
@@ -120,7 +120,7 @@ pub fn decode_item(item: &StoredItem) -> Result<Schedule, StorageError> {
         name,
         request,
         client_token,
-        event_id,
+        id,
         created_at,
         fire_at,
         run_delay_ms,
@@ -134,7 +134,7 @@ pub fn decode_item(item: &StoredItem) -> Result<Schedule, StorageError> {
         name,
         request,
         client_token,
-        event_id,
+        id,
         created_at,
         timing_since: timing_since.unwrap_or(created_at),
         first_fire_at: fire_at,

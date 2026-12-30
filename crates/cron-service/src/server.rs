@@ -17,7 +17,7 @@ use crate::api_keys::ApiKeys;
 use crate::clock::{Clock, SystemClock};
 use crate::config::{Config, ConfigError, StoreConfig};
 use crate::connections;
-use crate::delivery::HttpTarget;
+use crate::delivery::HttpDelivery;
 use crate::dispatcher::{Dependencies, Dispatcher};
 use crate::domain::{KeyHash, Name};
 use crate::metered_store::MeteredStore;
@@ -104,10 +104,10 @@ impl Server {
         ));
 
         let drain_timeout = config.dispatcher.drain_timeout;
-        let target = HttpTarget::new(
+        let target = HttpDelivery::new(
             config.delivery.target_policy(),
             config.delivery.timeout,
-            config.dispatcher.max_in_flight_per_target,
+            config.dispatcher.delivery_slots_per_target,
             random.clone(),
         )?;
         let dispatcher = Dispatcher::new(

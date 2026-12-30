@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::{Position, Url};
 
-use super::{ClaimId, EventId, Name, Recurrence, RetryPolicy, Timestamp, Window, Zone};
+use super::{
+    ClaimId, EventId, FirstRun, Name, Recurrence, RetryPolicy, ScheduleId, Timestamp, Window, Zone,
+};
 
 /// Counting has to end soon after an outage of any length. This is a week of
 /// runs, one per minute.
@@ -106,8 +108,7 @@ pub struct Schedule {
     /// Identifies the create call, so that a repeat of it is recognised. `None`
     /// after an update, since the schedule is not what that call asked for.
     pub client_token: Option<String>,
-    /// Identifies the schedule. See [`Schedule::run_id`] for what receivers get.
-    pub event_id: EventId,
+    pub id: ScheduleId,
     pub created_at: Timestamp,
     /// When the caller gave the present timing. A rate without a start counts
     /// from here.
@@ -155,16 +156,6 @@ pub struct PastRun {
     pub error: Option<String>,
 }
 
-/// How the runs of a new timing begin.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct First {
-    pub fire_at: Timestamp,
-    /// See [`Schedule::run_delay`].
-    pub run_delay: Duration,
-    /// The time of the first run of a recurring schedule.
-    pub run_time: Option<Timestamp>,
-}
-
 /// `Scheduled` and `Delivering` are the states with work left to do, and both
 /// carry the time at which a server has to look at the schedule next. A
 /// delivery whose server crashed therefore comes due again like any other.
@@ -196,7 +187,7 @@ pub enum State {
 
 /// Everything that can happen to a schedule.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Event {
+pub enum Transition {
     /// A server found the schedule due and wants to attempt delivery.
     Claim { until: Timestamp, claim_id: ClaimId },
     /// The target accepted the event.
@@ -212,7 +203,7 @@ pub enum Event {
     Stop,
 }
 
-/// Why an event does not apply to a schedule in its current state.
+/// Why a transition does not apply to a schedule in its current state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum Refusal {
     #[error("the schedule is not due")]
@@ -232,8 +223,8 @@ impl Schedule {
         name: Name,
         request: Request,
         client_token: Option<String>,
-        event_id: EventId,
-        first: &First,
+        id: ScheduleId,
+        first: &FirstRun,
         now: Timestamp,
     ) -> Self {
         Self {
@@ -241,29 +232,29 @@ impl Schedule {
             name,
             request,
             client_token,
-            event_id,
+            id,
             created_at: now,
             timing_since: now,
             first_fire_at: first.fire_at,
-            run_delay: first.run_delay,
+            run_delay: first.delay,
             // Not due earlier than now, so that a late call does not look like an
             // event that has been waiting.
             progress: Progress::before(first, None, now),
         }
     }
 
-    /// Returns the progress of the schedule after `event`. Every event has an
-    /// answer in every state.
-    pub fn apply(&self, event: Event, now: Timestamp) -> Result<Progress, Refusal> {
+    /// Returns the progress of the schedule after `transition`, which has an answer in
+    /// every state.
+    pub fn apply(&self, transition: Transition, now: Timestamp) -> Result<Progress, Refusal> {
         let progress = &self.progress;
-        match (&progress.state, event) {
-            (State::Scheduled { due_at: next }, Event::Claim { until, claim_id })
+        match (&progress.state, transition) {
+            (State::Scheduled { due_at: next }, Transition::Claim { until, claim_id })
             | (
                 State::Delivering {
                     claimed_until: next,
                     ..
                 },
-                Event::Claim { until, claim_id },
+                Transition::Claim { until, claim_id },
             ) => {
                 if now < *next {
                     return Err(Refusal::NotDue);
@@ -271,8 +262,8 @@ impl Schedule {
                 Ok(self.start_attempt(until, claim_id, now))
             }
 
-            (State::Delivering { .. }, Event::Accept) => Ok(self.end_run(None, now)),
-            (State::Delivering { .. }, Event::Fail { error, retry_at }) => {
+            (State::Delivering { .. }, Transition::Accept) => Ok(self.end_run(None, now)),
+            (State::Delivering { .. }, Transition::Fail { error, retry_at }) => {
                 let can_retry = progress.attempts < self.request.retry.max_attempts()
                     && retry_at <= self.deadline();
                 if can_retry {
@@ -281,28 +272,30 @@ impl Schedule {
                     Ok(self.end_run(Some(error), now))
                 }
             }
-            (State::Delivering { .. }, Event::Reject { error }) => {
+            (State::Delivering { .. }, Transition::Reject { error }) => {
                 Ok(self.end_run(Some(error), now))
             }
             (
                 State::Scheduled { .. },
-                Event::Accept | Event::Fail { .. } | Event::Reject { .. },
+                Transition::Accept | Transition::Fail { .. } | Transition::Reject { .. },
             ) => Err(Refusal::NotDelivering),
 
-            (State::Scheduled { .. }, Event::Cancel | Event::Stop)
-            | (State::Delivering { .. }, Event::Stop) => {
+            (State::Scheduled { .. }, Transition::Cancel | Transition::Stop)
+            | (State::Delivering { .. }, Transition::Stop) => {
                 Ok(progress.with_state(State::Cancelled { at: now }))
             }
             // Ends all later runs. The present one may still arrive. Waiting for
             // it could take many tries if the schedule runs often.
-            (State::Delivering { .. }, Event::Cancel) if progress.run.is_some() => {
+            (State::Delivering { .. }, Transition::Cancel) if progress.run.is_some() => {
                 Ok(progress.with_state(State::Cancelled { at: now }))
             }
             // The target may have the event already, so it would be wrong to
             // tell the caller that it was cancelled.
-            (State::Delivering { .. }, Event::Cancel) => Err(Refusal::DeliveryInProgress),
+            (State::Delivering { .. }, Transition::Cancel) => Err(Refusal::DeliveryInProgress),
             // The caller repeated a cancellation that had worked.
-            (State::Cancelled { .. }, Event::Cancel | Event::Stop) => Ok(progress.clone()),
+            (State::Cancelled { .. }, Transition::Cancel | Transition::Stop) => {
+                Ok(progress.clone())
+            }
 
             (State::Delivered { .. } | State::Failed { .. } | State::Cancelled { .. }, _) => {
                 Err(Refusal::Finished)
@@ -341,7 +334,7 @@ impl Schedule {
 
     /// This schedule with another request and timing. Its present run gets no
     /// further attempt.
-    pub fn with_timing(&self, request: Request, first: &First, now: Timestamp) -> Self {
+    pub fn with_timing(&self, request: Request, first: &FirstRun, now: Timestamp) -> Self {
         // An attempt in progress ends before this. Runs must not overlap.
         let not_before = match self.progress.state {
             State::Delivering { claimed_until, .. } => claimed_until.max(now),
@@ -351,7 +344,7 @@ impl Schedule {
         Self {
             timing_since: now,
             first_fire_at: first.fire_at,
-            run_delay: first.run_delay,
+            run_delay: first.delay,
             progress: Progress::before(first, last, not_before),
             ..self.with_request(request)
         }
@@ -378,10 +371,10 @@ impl Schedule {
     /// Sent with every attempt of the present run, so that the receiver can
     /// recognise repeats. Every run has another one, also if an update starts
     /// the next one within the same second.
-    pub fn run_id(&self) -> EventId {
+    pub fn event_id(&self) -> EventId {
         match &self.progress.run {
-            Some(run) => format!("{}-{}", self.event_id, run.time.as_millis()).into(),
-            None => self.event_id.clone(),
+            Some(run) => format!("{}-{}", self.id, run.time.as_millis()).into(),
+            None => self.id.to_string().into(),
         }
     }
 
@@ -543,9 +536,9 @@ impl Schedule {
 impl Progress {
     /// Before the first run of a timing, which waits until `not_before`. `last`
     /// is the run before it, if an update has changed the timing.
-    fn before(first: &First, last: Option<PastRun>, not_before: Timestamp) -> Self {
+    fn before(first: &FirstRun, last: Option<PastRun>, not_before: Timestamp) -> Self {
         Self {
-            run: first.run_time.map(|time| Run { time, last }),
+            run: first.time.map(|time| Run { time, last }),
             ..Self::waiting_until(first.fire_at.max(not_before))
         }
     }
@@ -635,22 +628,22 @@ mod tests {
         })
     }
 
-    fn claim() -> Event {
-        Event::Claim {
+    fn claim() -> Transition {
+        Transition::Claim {
             until: seconds(NOW + 30),
             claim_id: "new".to_owned().into(),
         }
     }
 
-    fn fail() -> Event {
-        Event::Fail {
+    fn fail() -> Transition {
+        Transition::Fail {
             error: "status 503".into(),
             retry_at: seconds(NOW + 2),
         }
     }
 
-    fn reject() -> Event {
-        Event::Reject {
+    fn reject() -> Transition {
+        Transition::Reject {
             error: "status 400".into(),
         }
     }
@@ -671,10 +664,10 @@ mod tests {
         }
     }
 
-    /// The whole table: each state against each event, in the order claim,
+    /// The whole table: each state against each transition, in the order claim,
     /// accept, fail, reject, cancel, stop.
     #[test]
-    fn every_event_has_an_answer_in_every_state() {
+    fn every_transition_has_an_answer_in_every_state() {
         let now = seconds(NOW);
         let at = seconds(NOW - 1);
         let retry = State::Scheduled {
@@ -752,17 +745,17 @@ mod tests {
             ),
         ];
         for (schedule, answers) in table {
-            let events = [
+            let transitions = [
                 claim(),
-                Event::Accept,
+                Transition::Accept,
                 fail(),
                 reject(),
-                Event::Cancel,
-                Event::Stop,
+                Transition::Cancel,
+                Transition::Stop,
             ];
-            for (event, expected) in events.into_iter().zip(answers) {
-                let context = format!("{event:?} in {:?}", schedule.progress.state);
-                let actual = schedule.apply(event, now).map(|next| next.state);
+            for (transition, expected) in transitions.into_iter().zip(answers) {
+                let context = format!("{transition:?} in {:?}", schedule.progress.state);
+                let actual = schedule.apply(transition, now).map(|next| next.state);
                 assert_eq!(actual, expected, "{context}");
             }
         }
@@ -803,7 +796,9 @@ mod tests {
         let error = schedule.progress.last_error.as_deref();
         assert_eq!(error, Some("status 503"));
         schedule.progress = schedule.apply(claim(), seconds(NOW + 2)).unwrap();
-        let accepted = schedule.apply(Event::Accept, seconds(NOW + 3)).unwrap();
+        let accepted = schedule
+            .apply(Transition::Accept, seconds(NOW + 3))
+            .unwrap();
         assert_eq!(accepted.last_error, None);
     }
 
@@ -822,7 +817,7 @@ mod tests {
         let fail_until = |retry_at| {
             let error = "status 503".to_owned();
             schedule
-                .apply(Event::Fail { error, retry_at }, seconds(NOW))
+                .apply(Transition::Fail { error, retry_at }, seconds(NOW))
                 .unwrap()
                 .state
         };
@@ -883,9 +878,9 @@ mod tests {
         schedule
     }
 
-    fn after(schedule: &Schedule, event: Event, now: i64) -> Schedule {
+    fn after(schedule: &Schedule, transition: Transition, now: i64) -> Schedule {
         Schedule {
-            progress: schedule.apply(event, seconds(now)).unwrap(),
+            progress: schedule.apply(transition, seconds(now)).unwrap(),
             ..schedule.clone()
         }
     }
@@ -898,12 +893,12 @@ mod tests {
     #[test]
     fn a_run_is_followed_by_the_next() {
         let first = after(&recurring(), claim(), NOW + 5);
-        assert_eq!(first.run_id().as_str(), "event-s-1000000");
-        for (event, error) in [
-            (Event::Accept, None),
+        assert_eq!(first.event_id().as_str(), "id-s-1000000");
+        for (transition, error) in [
+            (Transition::Accept, None),
             (reject(), Some("status 400".to_owned())),
         ] {
-            let next = after(&first, event, NOW + 6);
+            let next = after(&first, transition, NOW + 6);
             let last = PastRun {
                 time: seconds(NOW),
                 attempts: 1,
@@ -916,7 +911,7 @@ mod tests {
                 (next.progress.attempts, next.fire_at()),
                 (0, seconds(NOW + 305))
             );
-            assert_eq!(next.run_id().as_str(), "event-s-1300000");
+            assert_eq!(next.event_id().as_str(), "id-s-1300000");
             assert!(!next.progress.is_retry());
         }
         let retry = after(&first, fail(), NOW + 1);
@@ -933,7 +928,7 @@ mod tests {
         );
         let fail_until = |retry_at| {
             let error = "status 503".to_owned();
-            after(&first, Event::Fail { error, retry_at }, NOW + 200)
+            after(&first, Transition::Fail { error, retry_at }, NOW + 200)
         };
         assert!(fail_until(first.deadline()).progress.is_retry());
         assert_eq!(run_of(&fail_until(seconds(NOW + 305))).0, NOW + 300);
@@ -974,8 +969,8 @@ mod tests {
     #[test]
     fn runs_that_are_left_out_are_counted() {
         let mut schedule = recurring();
-        let left_out = |schedule: &Schedule, event, now| {
-            schedule.left_out(&after(schedule, event, now).progress, seconds(now))
+        let left_out = |schedule: &Schedule, transition, now| {
+            schedule.left_out(&after(schedule, transition, now).progress, seconds(now))
         };
         // Those at 300 and 600, since the one at 900 is made up for.
         assert_eq!(left_out(&schedule, claim(), NOW + 1000), 2);
@@ -987,8 +982,8 @@ mod tests {
             MOST_LEFT_OUT
         );
         let first = after(&schedule, claim(), NOW + 5);
-        for event in [Event::Accept, fail(), reject()] {
-            assert_eq!(left_out(&first, event, NOW + 6), 0);
+        for transition in [Transition::Accept, fail(), reject()] {
+            assert_eq!(left_out(&first, transition, NOW + 6), 0);
         }
 
         // All that remain are too old, so the schedule ends without them.
@@ -1005,15 +1000,15 @@ mod tests {
     fn the_end_of_a_run_comes_with_its_own_error() {
         let mut schedule = recurring();
         let first = after(&schedule, claim(), NOW + 5);
-        let end = |before: &Schedule, event, now| {
-            let after = after(before, event, now).progress;
+        let end = |before: &Schedule, transition, now| {
+            let after = after(before, transition, now).progress;
             before
                 .end_of_run(&after)
                 .map(|end| end.map_err(str::to_owned))
         };
         assert_eq!(end(&schedule, claim(), NOW + 5), None);
         assert_eq!(end(&first, fail(), NOW + 6), None);
-        assert_eq!(end(&first, Event::Accept, NOW + 6), Some(Ok(())));
+        assert_eq!(end(&first, Transition::Accept, NOW + 6), Some(Ok(())));
         let rejected = Some(Err("status 400".to_owned()));
         assert_eq!(end(&first, reject(), NOW + 6), rejected);
 
@@ -1037,18 +1032,21 @@ mod tests {
         recurrence.end = Some(seconds(NOW + 299));
         let only = after(&schedule, claim(), NOW + 5);
         let at = seconds(NOW + 6);
-        let ends_in = |event| after(&only, event, NOW + 6).progress.state;
-        assert_eq!(ends_in(Event::Accept), State::Delivered { at });
+        let ends_in = |transition| after(&only, transition, NOW + 6).progress.state;
+        assert_eq!(ends_in(Transition::Accept), State::Delivered { at });
         assert_eq!(ends_in(reject()), State::Failed { at });
     }
 
     #[test]
     fn a_recurring_schedule_can_be_cancelled_during_a_run() {
         let running = after(&recurring(), claim(), NOW + 5);
-        let cancelled = after(&running, Event::Cancel, NOW + 6);
+        let cancelled = after(&running, Transition::Cancel, NOW + 6);
         let at = seconds(NOW + 6);
         assert_eq!(cancelled.progress.state, State::Cancelled { at });
-        assert_eq!(cancelled.apply(Event::Accept, at), Err(Refusal::Finished));
+        assert_eq!(
+            cancelled.apply(Transition::Accept, at),
+            Err(Refusal::Finished)
+        );
     }
 
     /// Older releases have to be able to read schedules that run once.
@@ -1091,7 +1089,7 @@ mod tests {
         assert!(retry.has_timing_of(&request));
         let updated = retry.with_request(request);
         assert_eq!(updated.progress, retry.progress);
-        assert_eq!(updated.run_id(), retry.run_id());
+        assert_eq!(updated.event_id(), retry.event_id());
 
         // It has had its only attempt.
         let next = after(&updated, claim(), NOW + 10);
@@ -1103,10 +1101,10 @@ mod tests {
     fn a_new_timing_waits_for_the_attempt_in_progress() {
         let mut schedule = recurring();
         schedule.progress = after(&schedule, claim(), NOW + 5).progress;
-        let first = First {
+        let first = FirstRun {
             fire_at: seconds(NOW + 10),
-            run_delay: Duration::ZERO,
-            run_time: Some(seconds(NOW + 10)),
+            delay: Duration::ZERO,
+            time: Some(seconds(NOW + 10)),
         };
         let mut request = schedule.request.clone();
         request.zone = crate::test_support::zone("Europe/Berlin");
@@ -1116,6 +1114,6 @@ mod tests {
         assert_eq!(updated.progress.attempts, 0);
         assert_eq!(updated.timing_since, seconds(NOW + 8));
         assert_eq!(updated.created_at, schedule.created_at);
-        assert_eq!(updated.event_id, schedule.event_id);
+        assert_eq!(updated.id, schedule.id);
     }
 }

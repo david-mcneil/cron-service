@@ -8,7 +8,7 @@ use kv::{Condition, Key, KvStore, MemoryStore};
 use super::encoding::schedule_key;
 use super::inputs::LARGE_INPUT;
 use super::{ScheduleStorage, StoredSchedule, table_schema};
-use crate::domain::{Event, Progress, Schedule};
+use crate::domain::{Progress, Schedule, Transition};
 use crate::test_support::{seconds, test_schedule};
 
 pub const RETENTION: Duration = Duration::from_secs(100);
@@ -34,7 +34,7 @@ pub async fn get(storage: &ScheduleStorage, name: &str, now: i64) -> Option<Stor
 
 pub fn cancelled(name: &str, at: i64) -> Progress {
     test_schedule(name)
-        .apply(Event::Cancel, seconds(at))
+        .apply(Transition::Cancel, seconds(at))
         .unwrap()
 }
 

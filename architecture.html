@@ -860,7 +860,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 </div>
 <p>
   The time for the calls to the table comes on top, so the real numbers are somewhat lower.
-  A tenant whose events all go to one host is held to these numbers too, so raise <code>max_in_flight_per_target</code> if that host can take more.
+  A tenant whose events all go to one host is held to these numbers too, so raise <code>delivery_slots_per_target</code> if that host can take more.
 </p>
 <p>Events that wait for a slot do not hold up other tenants:</p>
 <ul>
@@ -1277,7 +1277,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <tr>
         <td>Deliveries at once</td>
         <td>4,000 per server, of which 50 for one tenant, 10 for one target host of a tenant, and 1,000 for one host and all tenants together</td>
-        <td><code>max_in_flight</code>, <code>max_in_flight_per_tenant</code>, <code>max_in_flight_per_target</code>, <code>max_in_flight_per_host</code></td>
+        <td><code>delivery_slots</code>, <code>delivery_slots_per_tenant</code>, <code>delivery_slots_per_target</code>, <code>delivery_slots_per_host</code></td>
       </tr>
       <tr>
         <td>Connections</td>
@@ -1754,7 +1754,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>Large input, of more than 4 KB</td>
         <td><code>schedule#&lt;tenant>#&lt;name></code></td>
         <td>
-          <code>input#&lt;event ID></code>, or <code>input#&lt;event ID>#&lt;time></code> after an update
+          <code>input#&lt;schedule ID></code>, or <code>input#&lt;schedule ID>#&lt;time></code> after an update
         </td>
       </tr>
       <tr>

@@ -122,7 +122,7 @@ fn order_of(listed: &Listed, time: Timestamp) -> i64 {
 mod tests {
     use super::super::test_support::*;
     use super::*;
-    use crate::domain::{Event, Progress};
+    use crate::domain::{Progress, Transition};
     use crate::storage::attribute;
     use crate::test_support::{seconds, test_schedule};
 
@@ -216,17 +216,17 @@ mod tests {
         storage.create(&schedule, seconds(0)).await.unwrap();
         let steps = [
             (
-                Event::Claim {
+                Transition::Claim {
                     until: seconds(1030),
                     claim_id: "c".to_owned().into(),
                 },
                 0,
             ),
-            (Event::Reject { error: "no".into() }, 1),
+            (Transition::Reject { error: "no".into() }, 1),
         ];
-        for (event, listed) in steps {
+        for (transition, listed) in steps {
             let stored = get(&storage, "a", 1000).await.unwrap();
-            let next = stored.schedule.apply(event, seconds(1000)).unwrap();
+            let next = stored.schedule.apply(transition, seconds(1000)).unwrap();
             storage.update(&stored, next).await.unwrap();
             let page = storage
                 .list(&schedule.tenant, seconds(1000), &FAILED, 10, None)
@@ -337,7 +337,10 @@ mod tests {
         keys.add(&key).await.unwrap();
 
         let stored = get(&storage, "c", 10).await.unwrap();
-        let ended = stored.schedule.apply(Event::Cancel, seconds(20)).unwrap();
+        let ended = stored
+            .schedule
+            .apply(Transition::Cancel, seconds(20))
+            .unwrap();
         storage.update(&stored, ended).await.unwrap();
         for limit in [1, 2, 10] {
             let list = list_all(&storage, "acme", 30, limit).await;

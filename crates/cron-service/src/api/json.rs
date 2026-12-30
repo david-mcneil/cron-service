@@ -455,7 +455,7 @@ impl From<PastRun> for LastRunBody {
 
 impl From<Schedule> for ScheduleBody {
     fn from(schedule: Schedule) -> Self {
-        let (event_id, fire_time) = (schedule.run_id(), schedule.fire_at().to_string());
+        let (event_id, fire_time) = (schedule.event_id(), schedule.fire_at().to_string());
         let Request {
             timing,
             zone,
@@ -634,7 +634,7 @@ mod tests {
         ] {
             assert_eq!(returned[field], body[field]);
         }
-        assert_eq!(returned["EventId"], "event-a-300000");
+        assert_eq!(returned["EventId"], "id-a-300000");
         assert_eq!(returned["FireTime"], "1970-01-01T00:05:07.000Z");
         let last_run = json!({
             "ScheduleTime": "1970-01-01T00:00:00.000Z",

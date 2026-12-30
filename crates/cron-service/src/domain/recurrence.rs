@@ -40,13 +40,14 @@ enum Kind {
     Cron(Cron),
 }
 
-/// The first run of a schedule.
+/// How a schedule begins once its timing is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FirstRun {
-    /// The time that the rule gives.
-    pub time: Timestamp,
-    /// How long after its time each run fires.
+    pub fire_at: Timestamp,
+    /// How long after its time each run fires. Zero for a schedule that runs once.
     pub delay: Duration,
+    /// The time that the rule gives. `None` for a schedule that runs once.
+    pub time: Option<Timestamp>,
 }
 
 impl Rule {
@@ -153,9 +154,11 @@ impl Recurrence {
             .next_after(now.minus(Duration::from_millis(1)), now, zone)
             .ok_or(WindowError::NeverRuns)?;
         let window = Window::new(time, MINUTE * self.window_minutes)?;
+        let fire_at = window.fire_time(time, fraction);
         Ok(FirstRun {
-            time,
-            delay: window.fire_time(time, fraction).since(time),
+            fire_at,
+            delay: fire_at.since(time),
+            time: Some(time),
         })
     }
 }
@@ -239,8 +242,9 @@ mod tests {
         let mut hourly = recurrence("cron(0 * * * ? *)");
         let first = |recurrence: &Recurrence| recurrence.first_run(seconds(5), &Zone::UTC, 1.0);
         let run = |delay| FirstRun {
-            time: seconds(3600),
+            fire_at: seconds(3600 + delay as i64),
             delay: Duration::from_secs(delay),
+            time: Some(seconds(3600)),
         };
         assert_eq!(first(&hourly), Ok(run(0)));
         hourly.window_minutes = 10;

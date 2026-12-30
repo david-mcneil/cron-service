@@ -23,7 +23,7 @@ How the code has to be built. Each principle says what breaks without it, and wh
 | ID | Principle | Without it | Checked by |
 |---|---|---|---|
 | P-STR-1 | `domain` holds the rules. It does no I/O, reads no clock and picks no random number. | Rules can only be tested by running servers. | `check.py` |
-| P-STR-2 | One function changes the state of a schedule, and it has an answer for every event in every state. | States that nobody thought of. | `every_event_has_an_answer_in_every_state` |
+| P-STR-2 | One function changes the state of a schedule, and it has an answer for every transition in every state. | States that nobody thought of. | `every_transition_has_an_answer_in_every_state` |
 | P-STR-3 | Only `storage` knows the layout of the table. Errors of the store do not leave it. | A change of the layout reaches every module. | `check.py` |
 | P-STR-4 | The API and the dispatcher do not call each other. They meet in `storage`. | An event can be delivered only by the server that accepted it. | `check.py` |
 | P-STR-5 | The JSON of the API and the stored form are separate types. | Neither can change without the other. | Review |

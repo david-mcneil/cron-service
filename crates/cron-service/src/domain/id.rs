@@ -5,6 +5,22 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// Identifies a schedule. A name does not, since it can be used again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleId(String);
+
+impl From<String> for ScheduleId {
+    fn from(id: String) -> Self {
+        Self(id)
+    }
+}
+
+impl fmt::Display for ScheduleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Identifies an event to its receiver. It is the same for every attempt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventId(String);

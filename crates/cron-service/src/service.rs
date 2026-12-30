@@ -8,8 +8,8 @@ use thiserror::Error;
 
 use crate::clock::Clock;
 use crate::domain::{
-    Event, First, FirstRun, ListPosition, Listed, Name, Progress, Refusal, Request, Schedule,
-    SchedulePage, State, Timestamp, Timing, WindowError,
+    FirstRun, ListPosition, Listed, Name, Progress, Refusal, Request, Schedule, SchedulePage,
+    State, Timestamp, Timing, Transition, WindowError,
 };
 use crate::random::Random;
 use crate::storage::{CreateOutcome, ScheduleStorage, StorageError};
@@ -111,8 +111,8 @@ impl ScheduleService {
                 };
             }
         };
-        let event_id = self.random.id();
-        let schedule = Schedule::new(tenant, name, request, client_token, event_id, &first, now);
+        let id = self.random.id();
+        let schedule = Schedule::new(tenant, name, request, client_token, id, &first, now);
         match self.schedules.create(&schedule, now).await? {
             CreateOutcome::Created => Ok(schedule),
             CreateOutcome::Exists(existing) => match_repeat(
@@ -123,26 +123,18 @@ impl ScheduleService {
         }
     }
 
-    fn first_run(&self, request: &Request, now: Timestamp) -> Result<First, WindowError> {
+    fn first_run(&self, request: &Request, now: Timestamp) -> Result<FirstRun, WindowError> {
         let fraction = self.random.fraction();
         match &request.timing {
             Timing::Once(window) => {
                 window.check_open(now)?;
-                Ok(First {
+                Ok(FirstRun {
                     fire_at: window.fire_time(now, fraction),
-                    run_delay: Duration::ZERO,
-                    run_time: None,
+                    delay: Duration::ZERO,
+                    time: None,
                 })
             }
-            Timing::Recurring(recurrence) => {
-                let FirstRun { time, delay } =
-                    recurrence.first_run(now, &request.zone, fraction)?;
-                Ok(First {
-                    fire_at: time.plus(delay),
-                    run_delay: delay,
-                    run_time: Some(time),
-                })
-            }
+            Timing::Recurring(recurrence) => recurrence.first_run(now, &request.zone, fraction),
         }
     }
 
@@ -203,7 +195,7 @@ impl ScheduleService {
     /// One that runs once cannot be cancelled while it is being delivered. A
     /// recurring one can, and then the attempt in progress is its last.
     pub async fn cancel(&self, tenant: &Name, name: &Name) -> Result<Schedule, ServiceError> {
-        self.end(tenant, name, Event::Cancel).await
+        self.end(tenant, name, Transition::Cancel).await
     }
 
     /// Stops some of the schedules of a tenant, whatever they are doing: those
@@ -222,7 +214,7 @@ impl ScheduleService {
         for schedules in unfinished.chunks(STOPS_AT_ONCE) {
             let stops = schedules
                 .iter()
-                .map(|schedule| self.end(tenant, &schedule.name, Event::Stop));
+                .map(|schedule| self.end(tenant, &schedule.name, Transition::Stop));
             for stopped in join_all(stops).await {
                 match stopped {
                     Ok(_) => count += 1,
@@ -247,11 +239,11 @@ impl ScheduleService {
         &self,
         tenant: &Name,
         name: &Name,
-        event: Event,
+        transition: Transition,
     ) -> Result<Schedule, ServiceError> {
         self.change(tenant, name, |current, now| {
             let ended = current
-                .apply(event.clone(), now)
+                .apply(transition.clone(), now)
                 .map_err(ServiceError::CannotCancel)?;
             Ok(if ended == current.progress {
                 Change::Nothing
@@ -374,7 +366,7 @@ mod tests {
             self.service.cancel(&name("acme"), &name("a")).await
         }
 
-        async fn apply(&self, event: Event) {
+        async fn apply(&self, transition: Transition) {
             let now = self.clock.now();
             let stored = self
                 .schedules
@@ -382,7 +374,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            let next = stored.schedule.apply(event, now).unwrap();
+            let next = stored.schedule.apply(transition, now).unwrap();
             self.schedules.update(&stored, next).await.unwrap();
         }
     }
@@ -469,7 +461,7 @@ mod tests {
         fixture.clock.set(seconds(1100));
         let until = seconds(1200);
         fixture
-            .apply(Event::Claim {
+            .apply(Transition::Claim {
                 until,
                 claim_id: "claim".to_owned().into(),
             })
@@ -532,8 +524,8 @@ mod tests {
         }
     }
 
-    fn claim(until: i64) -> Event {
-        Event::Claim {
+    fn claim(until: i64) -> Transition {
+        Transition::Claim {
             until: seconds(until),
             claim_id: "claim".to_owned().into(),
         }
@@ -550,7 +542,7 @@ mod tests {
             assert_eq!(updated.request.target.input, input);
             assert_eq!(updated.progress, created.progress);
             assert_eq!(updated.first_fire_at, created.first_fire_at);
-            assert_eq!(updated.event_id, created.event_id);
+            assert_eq!(updated.id, created.id);
             assert_eq!(fixture.get().await, updated);
             // As if the answer was lost.
             assert_eq!(fixture.update(change).await, Ok(updated));
@@ -592,7 +584,7 @@ mod tests {
         let update = fixture.update(change).await;
         assert_eq!(update, refused(Refusal::DeliveryInProgress));
 
-        fixture.apply(Event::Accept).await;
+        fixture.apply(Transition::Accept).await;
         assert_eq!(fixture.update(change).await, refused(Refusal::Finished));
         // A repeat of an update whose event was delivered in the meantime.
         assert_eq!(fixture.update(|_| {}).await, Ok(fixture.get().await));

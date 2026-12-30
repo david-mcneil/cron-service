@@ -51,7 +51,7 @@ for text in code.values():
     # Tests inside `proptest!` have the same form, and are found as well.
 for name in ("behaviour.md", "principles.md", "proof.md", "limits.md"):
     for word in re.findall(r"`([a-z][a-z0-9]*(?:_[a-z0-9]+){2,}|conforms)`", documents[name]):
-        if word not in tests and word not in {"max_in_flight"}:
+        if word not in tests:
             problems.append(f"{name}: there is no test {word}")
 
 # Every limit has the value that the code or the example configuration has. The

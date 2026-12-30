@@ -16,7 +16,7 @@ mod window;
 mod zone;
 
 pub use api_key::{ApiKey, KeyHash};
-pub use id::{ClaimId, EventId, ServerId};
+pub use id::{ClaimId, EventId, ScheduleId, ServerId};
 pub use name::Name;
 pub use page::{ListPosition, Listed, SchedulePage};
 pub use recurrence::{FirstRun, Recurrence, Rule};
@@ -24,7 +24,7 @@ pub use retry::{RetryPolicy, retry_delay};
 #[cfg(test)]
 pub use schedule::Run;
 pub use schedule::{
-    Event, First, PastRun, Progress, Refusal, Request, Schedule, State, Target, Timing,
+    PastRun, Progress, Refusal, Request, Schedule, State, Target, Timing, Transition,
 };
 pub use time::Timestamp;
 pub use window::{END_MARGIN, Window, WindowError};

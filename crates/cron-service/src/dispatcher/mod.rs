@@ -54,7 +54,7 @@ use shards::{HeldShards, ShardLeases};
 use worker::Worker;
 
 /// Each delivery may need a thread, see [`Settings::blocking_threads`].
-const MOST_IN_FLIGHT: usize = 10_000;
+const MOST_DELIVERY_SLOTS: usize = 10_000;
 
 /// Every limit is fixed by configuration. None of them adapts to what the
 /// dispatcher observes, so its worst-case load on the store is known.
@@ -66,16 +66,16 @@ pub struct Settings {
     /// The most schedules one poll of one shard returns.
     pub poll_limit: usize,
     /// The most deliveries this server makes at once.
-    pub max_in_flight: usize,
+    pub delivery_slots: usize,
     /// The most deliveries this server makes at once for one tenant, so that
-    /// a tenant whose target is slow cannot use up all of `max_in_flight`.
-    pub max_in_flight_per_tenant: usize,
+    /// a tenant whose target is slow cannot use up all of them.
+    pub delivery_slots_per_tenant: usize,
     /// The most deliveries this server makes at once to one host for one
     /// tenant, so that a slow target leaves room for the tenant's others.
-    pub max_in_flight_per_target: usize,
+    pub delivery_slots_per_target: usize,
     /// The most deliveries this server makes at once to one host for all tenants
     /// together, so that a popular host that is down leaves room for others.
-    pub max_in_flight_per_host: usize,
+    pub delivery_slots_per_host: usize,
     /// How long a claim lasts. It has to cover the delivery and the store calls
     /// before and after it.
     #[serde(rename = "claim_ms", deserialize_with = "milliseconds")]
@@ -92,10 +92,10 @@ impl Default for Settings {
         Self {
             poll_interval: Duration::from_secs(1),
             poll_limit: 500,
-            max_in_flight: 4000,
-            max_in_flight_per_tenant: 50,
-            max_in_flight_per_target: 10,
-            max_in_flight_per_host: 1000,
+            delivery_slots: 4000,
+            delivery_slots_per_tenant: 50,
+            delivery_slots_per_target: 10,
+            delivery_slots_per_host: 1000,
             claim_length: Duration::from_secs(30),
             lease_length: Duration::from_secs(15),
             drain_timeout: Duration::from_secs(15),
@@ -107,42 +107,42 @@ impl Settings {
     /// Checks the rules between these settings. Those that involve other parts
     /// of the configuration are checked there.
     pub fn check(&self) -> Result<(), String> {
-        let (all, tenant) = (self.max_in_flight, self.max_in_flight_per_tenant);
-        let (target, host) = (self.max_in_flight_per_target, self.max_in_flight_per_host);
+        let (all, tenant) = (self.delivery_slots, self.delivery_slots_per_tenant);
+        let (target, host) = (self.delivery_slots_per_target, self.delivery_slots_per_host);
         require_positive(&[
             ("dispatcher.poll_interval_ms", !self.poll_interval.is_zero()),
             ("dispatcher.lease_ms", !self.lease_length.is_zero()),
-            ("dispatcher.max_in_flight", all > 0),
-            ("dispatcher.max_in_flight_per_tenant", tenant > 0),
-            ("dispatcher.max_in_flight_per_target", target > 0),
-            ("dispatcher.max_in_flight_per_host", host > 0),
+            ("dispatcher.delivery_slots", all > 0),
+            ("dispatcher.delivery_slots_per_tenant", tenant > 0),
+            ("dispatcher.delivery_slots_per_target", target > 0),
+            ("dispatcher.delivery_slots_per_host", host > 0),
         ])?;
-        require_at_most("dispatcher.max_in_flight", all, MOST_IN_FLIGHT)?;
+        require_at_most("dispatcher.delivery_slots", all, MOST_DELIVERY_SLOTS)?;
         require((1..=1000).contains(&self.poll_limit), || {
             "dispatcher.poll_limit must be between 1 and 1000".to_owned()
         })?;
         // Otherwise one tenant with a slow target could take every slot, and
         // hold up all the others.
         require(tenant < all, || {
-            "dispatcher.max_in_flight_per_tenant must be less than \
-             dispatcher.max_in_flight, so that one tenant cannot use all of it"
+            "dispatcher.delivery_slots_per_tenant must be less than \
+             dispatcher.delivery_slots, so that one tenant cannot use all of them"
                 .to_owned()
         })?;
         // Equal limits are fine for tenants that have one target each.
         require(target <= tenant, || {
-            "dispatcher.max_in_flight_per_target must not be greater than \
-             dispatcher.max_in_flight_per_tenant"
+            "dispatcher.delivery_slots_per_target must not be greater than \
+             dispatcher.delivery_slots_per_tenant"
                 .to_owned()
         })?;
         require(target <= host, || {
-            "dispatcher.max_in_flight_per_target must not be greater than \
-             dispatcher.max_in_flight_per_host"
+            "dispatcher.delivery_slots_per_target must not be greater than \
+             dispatcher.delivery_slots_per_host"
                 .to_owned()
         })?;
         // Many tenants can use the same host.
         require(host < all, || {
-            "dispatcher.max_in_flight_per_host must be less than \
-             dispatcher.max_in_flight, so that a host that is down cannot use all of it"
+            "dispatcher.delivery_slots_per_host must be less than \
+             dispatcher.delivery_slots, so that a host that is down cannot use all of them"
                 .to_owned()
         })
     }
@@ -151,7 +151,7 @@ impl Settings {
     /// lookups of host names. Each delivery makes one at most, so with this many
     /// no delivery ever waits for a lookup of another.
     pub fn blocking_threads(&self) -> usize {
-        self.max_in_flight
+        self.delivery_slots
     }
 }
 
@@ -212,11 +212,11 @@ impl Dispatcher {
             ),
             worker,
             backlog: Backlog::new(
-                settings.max_in_flight_per_tenant,
-                settings.max_in_flight_per_target,
-                settings.max_in_flight_per_host,
+                settings.delivery_slots_per_tenant,
+                settings.delivery_slots_per_target,
+                settings.delivery_slots_per_host,
             ),
-            delivery_slots: Arc::new(Semaphore::new(settings.max_in_flight)),
+            delivery_slots: Arc::new(Semaphore::new(settings.delivery_slots)),
             settings,
             clock,
             metrics,

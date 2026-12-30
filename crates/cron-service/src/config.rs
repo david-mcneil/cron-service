@@ -246,22 +246,22 @@ mod tests {
 
     #[test]
     fn one_tenant_cannot_have_every_slot() {
-        let message = error_after(|config| config.dispatcher.max_in_flight = 50);
-        assert!(message.contains("max_in_flight_per_tenant"), "{message}");
+        let message = error_after(|config| config.dispatcher.delivery_slots = 50);
+        assert!(message.contains("delivery_slots_per_tenant"), "{message}");
     }
 
     #[test]
     fn one_host_cannot_have_every_slot() {
-        let message = error_after(|config| config.dispatcher.max_in_flight = 1000);
-        assert!(message.contains("max_in_flight_per_host"), "{message}");
-        let message = error_after(|config| config.dispatcher.max_in_flight_per_host = 9);
-        assert!(message.contains("max_in_flight_per_host"), "{message}");
+        let message = error_after(|config| config.dispatcher.delivery_slots = 1000);
+        assert!(message.contains("delivery_slots_per_host"), "{message}");
+        let message = error_after(|config| config.dispatcher.delivery_slots_per_host = 9);
+        assert!(message.contains("delivery_slots_per_host"), "{message}");
     }
 
     #[test]
     fn a_target_cannot_have_more_than_its_tenant() {
-        let message = error_after(|config| config.dispatcher.max_in_flight_per_target = 51);
-        assert!(message.contains("max_in_flight_per_target"), "{message}");
+        let message = error_after(|config| config.dispatcher.delivery_slots_per_target = 51);
+        assert!(message.contains("delivery_slots_per_target"), "{message}");
     }
 
     fn error_after(change: impl FnOnce(&mut ConfigFile)) -> String {
@@ -330,8 +330,8 @@ mod tests {
 
     #[test]
     fn zero_limits_are_errors() {
-        let message = error_after(|config| config.dispatcher.max_in_flight = 0);
-        assert!(message.contains("max_in_flight"), "{message}");
+        let message = error_after(|config| config.dispatcher.delivery_slots = 0);
+        assert!(message.contains("delivery_slots"), "{message}");
         let message = error_after(|config| config.api.requests_per_second = f64::NAN);
         assert!(message.contains("requests_per_second"), "{message}");
     }
@@ -345,8 +345,8 @@ mod tests {
     #[test]
     fn enormous_limits_are_errors() {
         for (name, change) in [
-            ("max_in_flight", |file: &mut ConfigFile| {
-                file.dispatcher.max_in_flight = usize::MAX;
+            ("delivery_slots", |file: &mut ConfigFile| {
+                file.dispatcher.delivery_slots = usize::MAX;
             }),
             ("max_connections", |file: &mut ConfigFile| {
                 file.api.max_connections = usize::MAX;

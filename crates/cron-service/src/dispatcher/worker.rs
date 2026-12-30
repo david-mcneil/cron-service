@@ -7,7 +7,7 @@ use tokio::time::Instant;
 use super::backlog::Started;
 use crate::clock::Clock;
 use crate::delivery::{Deliver, DeliveryError, HeldSlots};
-use crate::domain::{ClaimId, Event, Progress, Schedule, State, Timestamp, retry_delay};
+use crate::domain::{ClaimId, Progress, Schedule, State, Timestamp, Transition, retry_delay};
 use crate::metrics::{AttemptOutcome, Metrics};
 use crate::random::Random;
 use crate::storage::{DueSchedule, ScheduleStorage, StorageError, StoredSchedule, pick_shard};
@@ -48,7 +48,7 @@ enum Outcome {
 
 /// An attempt whose end has to be stored.
 struct EndedAttempt {
-    event: Event,
+    transition: Transition,
     at: Timestamp,
     claimed_until: Timestamp,
 }
@@ -160,8 +160,8 @@ impl Worker {
         let now = self.clock.now().max(due.due_at);
         let until = now.plus(self.claim_length);
         let claim_id: ClaimId = self.random.id();
-        let event = Event::Claim { until, claim_id };
-        let Ok(next) = found.schedule.apply(event, now) else {
+        let transition = Transition::Claim { until, claim_id };
+        let Ok(next) = found.schedule.apply(transition, now) else {
             return Ok(None);
         };
         let claimed = match self.schedules.update(found, next.clone()).await {
@@ -191,7 +191,7 @@ impl Worker {
         tracing::warn!(
             tenant = %ended.tenant,
             schedule = %ended.name,
-            event_id = %ended.run_id(),
+            event_id = %ended.event_id(),
             error = result.err(),
             "gave up on an event"
         );
@@ -212,7 +212,7 @@ impl Worker {
     }
 
     fn observe_start(&self, expected: Timestamp, now: Timestamp) {
-        self.metrics.start_delay(now.since(expected));
+        self.metrics.lateness(now.since(expected));
     }
 
     /// Stores how an attempt went, which `took` this long.
@@ -227,14 +227,14 @@ impl Worker {
         let now = self.clock.now();
         let attempts = claimed.schedule.progress.attempts;
         let error = result.as_ref().err().map(ToString::to_string);
-        let event = self.event_of(result, attempts, now);
-        let Ok(next) = claimed.schedule.apply(event.clone(), now) else {
+        let transition = self.transition_of(result, attempts, now);
+        let Ok(next) = claimed.schedule.apply(transition.clone(), now) else {
             return Ok(());
         };
-        self.report_attempt(&claimed.schedule, &event, &next, error, took);
+        self.report_attempt(&claimed.schedule, &transition, &next, error, took);
         self.report_left_out(&claimed.schedule, &next, now);
         let ended = EndedAttempt {
-            event,
+            transition,
             at: now,
             claimed_until,
         };
@@ -242,11 +242,16 @@ impl Worker {
     }
 
     /// What the result of an attempt means for its schedule.
-    fn event_of(&self, result: Result<(), DeliveryError>, attempts: u32, now: Timestamp) -> Event {
+    fn transition_of(
+        &self,
+        result: Result<(), DeliveryError>,
+        attempts: u32,
+        now: Timestamp,
+    ) -> Transition {
         match result {
-            Ok(()) => Event::Accept,
-            Err(DeliveryError::Permanent(error)) => Event::Reject { error },
-            Err(DeliveryError::Temporary(error)) => Event::Fail {
+            Ok(()) => Transition::Accept,
+            Err(DeliveryError::Permanent(error)) => Transition::Reject { error },
+            Err(DeliveryError::Temporary(error)) => Transition::Fail {
                 error,
                 retry_at: now.plus(retry_delay(attempts, self.random.fraction())),
             },
@@ -256,12 +261,12 @@ impl Worker {
     fn report_attempt(
         &self,
         schedule: &Schedule,
-        event: &Event,
+        transition: &Transition,
         next: &Progress,
         error: Option<String>,
         took: Duration,
     ) {
-        let outcome = if *event == Event::Accept {
+        let outcome = if *transition == Transition::Accept {
             AttemptOutcome::Delivered
         } else if next.is_retry() {
             AttemptOutcome::Retried
@@ -272,7 +277,7 @@ impl Worker {
         tracing::info!(
             tenant = %schedule.tenant,
             schedule = %schedule.name,
-            event_id = %schedule.run_id(),
+            event_id = %schedule.event_id(),
             host = schedule.request.target.host(),
             attempt = schedule.progress.attempts,
             outcome = outcome.as_str(),
@@ -314,7 +319,7 @@ impl Worker {
                     // The caller has changed what later attempts are to do. The
                     // outcome of this one still counts.
                     Ok(Some(found)) if has_claim(&found.schedule, &current.schedule) => {
-                        let after = found.schedule.apply(ended.event.clone(), ended.at);
+                        let after = found.schedule.apply(ended.transition.clone(), ended.at);
                         let Ok(after) = after else {
                             return Ok(());
                         };

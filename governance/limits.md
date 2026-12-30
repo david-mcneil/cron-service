@@ -30,10 +30,10 @@ All of these hold for each server. The total of a fleet is the limit times the n
 | L-API-6 | Time for one request | `request_timeout_ms = 5000` | |
 | L-STO-1 | Time for one call to the store | `call_timeout_ms = 2000` | |
 | L-DEL-1 | Time for one attempt, with its connection | `timeout_ms = 10000` | A target that needs longer answers 202 and works afterwards |
-| L-DEL-2 | Deliveries in progress | `max_in_flight = 4000` | Each can need a thread and two open files |
-| L-DEL-3 | Deliveries in progress for one tenant | `max_in_flight_per_tenant = 50` | One tenant cannot use all of L-DEL-2 |
-| L-DEL-4 | Deliveries in progress for one host of a tenant | `max_in_flight_per_target = 10` | A slow target leaves room for the tenant's others |
-| L-DEL-5 | Deliveries in progress for one host, all tenants together | `max_in_flight_per_host = 1000` | A popular host that is down leaves room for others |
+| L-DEL-2 | Deliveries in progress | `delivery_slots = 4000` | Each can need a thread and two open files |
+| L-DEL-3 | Deliveries in progress for one tenant | `delivery_slots_per_tenant = 50` | One tenant cannot use all of L-DEL-2 |
+| L-DEL-4 | Deliveries in progress for one host of a tenant | `delivery_slots_per_target = 10` | A slow target leaves room for the tenant's others |
+| L-DEL-5 | Deliveries in progress for one host, all tenants together | `delivery_slots_per_host = 1000` | A popular host that is down leaves room for others |
 | L-DEL-6 | Index entries read by one poll of one shard | `poll_limit = 500` | |
 | L-DEL-7 | Time between polls of a shard | `poll_interval_ms = 1000` | |
 | L-DEL-8 | Length of a claim | `claim_ms = 30000` | Has to outlast L-DEL-1 and four calls of L-STO-1 |

@@ -49,14 +49,14 @@ tokio::task_local! {
 }
 
 /// Delivers events as HTTP POST requests. A 2xx answer accepts the event.
-pub struct HttpTarget {
+pub struct HttpDelivery {
     client: Client,
     policy: TargetPolicy,
     kept_hosts: KeptHosts,
     lookups: Arc<Lookups>,
 }
 
-impl HttpTarget {
+impl HttpDelivery {
     /// Keeps up to `max_idle` connections to each host for the next events. If
     /// that is less than the deliveries it gets at once, most are not reused.
     pub fn new(
@@ -105,7 +105,7 @@ impl HttpTarget {
 }
 
 #[async_trait]
-impl Deliver for HttpTarget {
+impl Deliver for HttpDelivery {
     async fn deliver(&self, schedule: &Schedule, slots: HeldSlots) -> Result<(), DeliveryError> {
         let target = &schedule.request.target;
         // The URL was checked when the schedule was created, but the policy
@@ -119,7 +119,7 @@ impl Deliver for HttpTarget {
             .client
             .post(target.url.clone())
             .header(CONTENT_TYPE, content_type(&target.input))
-            .header(IDEMPOTENCY_KEY, schedule.run_id().as_str())
+            .header(IDEMPOTENCY_KEY, schedule.event_id().as_str())
             .header(SCHEDULE_NAME, schedule.name.as_str())
             .header(SCHEDULE_TIME, schedule.time().to_string())
             .header(SCHEDULE_ATTEMPT, schedule.progress.attempts)
@@ -331,8 +331,8 @@ mod tests {
         Arc::new(Random::from_seed(1))
     }
 
-    fn local_target() -> HttpTarget {
-        HttpTarget::new(TargetPolicy::Any, Duration::from_secs(10), 10, random()).unwrap()
+    fn local_target() -> HttpDelivery {
+        HttpDelivery::new(TargetPolicy::Any, Duration::from_secs(10), 10, random()).unwrap()
     }
 
     #[tokio::test]
@@ -353,7 +353,7 @@ mod tests {
         let (headers, body) = received.recv().await.unwrap();
         assert_eq!(body, "{}");
         assert_eq!(headers["content-type"], "application/json");
-        assert_eq!(headers["idempotency-key"], "event-a");
+        assert_eq!(headers["idempotency-key"], "id-a");
         assert_eq!(headers["x-schedule-name"], "a");
         assert_eq!(headers["x-schedule-time"], "1970-01-01T00:16:40.000Z");
         assert_eq!(headers["x-schedule-attempt"], "2");
@@ -413,7 +413,7 @@ mod tests {
             post(async || tokio::time::sleep(Duration::from_secs(60)).await),
         );
         let impatient =
-            HttpTarget::new(TargetPolicy::Any, Duration::from_millis(100), 10, random()).unwrap();
+            HttpDelivery::new(TargetPolicy::Any, Duration::from_millis(100), 10, random()).unwrap();
         let slow = impatient
             .deliver(&schedule_to(&serve(router).await), no_slots())
             .await;
@@ -559,7 +559,7 @@ mod tests {
             }
             Err(io::ErrorKind::TimedOut.into())
         }
-        let target = HttpTarget::with_look_up(
+        let target = HttpDelivery::with_look_up(
             TargetPolicy::Any,
             Duration::from_secs(10),
             10,
@@ -584,7 +584,7 @@ mod tests {
     #[tokio::test]
     async fn the_policy_is_checked_again_at_delivery() {
         let target =
-            HttpTarget::new(TargetPolicy::Public, Duration::from_secs(1), 10, random()).unwrap();
+            HttpDelivery::new(TargetPolicy::Public, Duration::from_secs(1), 10, random()).unwrap();
         let result = target
             .deliver(&schedule_to("https://10.0.0.1/"), no_slots())
             .await;
@@ -601,7 +601,7 @@ mod tests {
         }
         let error_from = async |policy, url: &str| {
             let timeout = Duration::from_secs(5);
-            let target = HttpTarget::with_look_up(policy, timeout, 0, random(), local);
+            let target = HttpDelivery::with_look_up(policy, timeout, 0, random(), local);
             let (target, schedule) = (target.unwrap(), schedule_to(url));
             let result = target.deliver(&schedule, no_slots()).await;
             result.unwrap_err().to_string()
@@ -673,7 +673,7 @@ mod tests {
             LOOKUPS.fetch_add(1, SeqCst);
             Ok(vec![SocketAddr::from(([127, 0, 0, 1], 0))])
         }
-        let target = HttpTarget::with_look_up(
+        let target = HttpDelivery::with_look_up(
             TargetPolicy::Any,
             Duration::from_secs(5),
             0,

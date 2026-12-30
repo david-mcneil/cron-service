@@ -53,7 +53,7 @@ impl ScheduleStorage {
         schedule: &Schedule,
         now: Timestamp,
     ) -> Result<CreateOutcome, StorageError> {
-        let input_key = format!("input#{}", schedule.event_id);
+        let input_key = format!("input#{}", schedule.id);
         let input = self.inputs.store_if_large(schedule, input_key).await?;
         let input_key = input.as_ref().map(|input| input.key.sort.as_str());
         let attributes = encode(schedule, input_key, self.retention)?;
@@ -159,7 +159,7 @@ impl ScheduleStorage {
             // The old input stays until it expires, because a server may have
             // read the old schedule and be about to read its input.
             _ => {
-                let input_key = format!("input#{}#{}", updated.event_id, now.as_millis());
+                let input_key = format!("input#{}#{}", updated.id, now.as_millis());
                 self.inputs.store_if_large(updated, input_key).await?
             }
         };
@@ -278,7 +278,7 @@ mod tests {
     use super::super::inputs::LARGE_INPUT;
     use super::super::test_support::*;
     use super::*;
-    use crate::domain::{Event, PastRun, Recurrence, Run, State, Timing};
+    use crate::domain::{PastRun, Recurrence, Run, State, Timing, Transition};
     use crate::storage::{DueTarget, SHARD_COUNT};
     use crate::test_support::{seconds, test_schedule, zone};
 
@@ -318,7 +318,7 @@ mod tests {
         let (_, storage) = new_storage();
         let first = test_schedule("a");
         let second = Schedule {
-            event_id: "other".to_owned().into(),
+            id: "other".to_owned().into(),
             ..first.clone()
         };
         storage.create(&first, seconds(0)).await.unwrap();
@@ -408,14 +408,14 @@ mod tests {
         overwrite(&store, &schedule, attribute::LEASE_OWNER, "x".into()).await;
         let before = store.get(&key(&schedule)).await.unwrap().unwrap();
 
-        let claim = Event::Claim {
+        let claim = Transition::Claim {
             until: seconds(1030),
             claim_id: "c".to_owned().into(),
         };
-        let events = [(claim, 1000), (Event::Accept, 1001)];
-        for (event, now) in events {
+        let transitions = [(claim, 1000), (Transition::Accept, 1001)];
+        for (transition, now) in transitions {
             let stored = get(&storage, "a", now).await.unwrap();
-            let next = stored.schedule.apply(event, seconds(now)).unwrap();
+            let next = stored.schedule.apply(transition, seconds(now)).unwrap();
             let updated = storage.update(&stored, next).await.unwrap();
             let read = get(&storage, "a", now).await.unwrap();
             assert_eq!(read.schedule, updated.schedule);
@@ -492,7 +492,7 @@ mod tests {
         let first = with_large_input("a");
         storage.create(&first, seconds(0)).await.unwrap();
         let second = Schedule {
-            event_id: "other".to_owned().into(),
+            id: "other".to_owned().into(),
             ..first.clone()
         };
         let outcome = storage.create(&second, seconds(0)).await.unwrap();
@@ -516,7 +516,7 @@ mod tests {
                 "retry": { "max_retries": 2, "max_age_seconds": 3600 }
             },
             "client_token": "token",
-            "event_id": "event-a",
+            "id": "id-a",
             "created_at": 0,
             "fire_at": 1000000
         }"#;
@@ -621,7 +621,7 @@ mod tests {
         let mut schedule = recurring("a");
         schedule.request.target.input = "x".repeat(LARGE_INPUT + 1);
         storage.create(&schedule, seconds(0)).await.unwrap();
-        let input_key = Key::new(key(&schedule).partition, "input#event-a");
+        let input_key = Key::new(key(&schedule).partition, "input#id-a");
         let expiry = async || {
             let input = store.get(&input_key).await.unwrap().unwrap();
             input.attributes[attribute::EXPIRES_AT].as_integer()
@@ -643,7 +643,10 @@ mod tests {
         // Writing it for every run would cost as much as the runs themselves.
         assert!((4..=7).contains(&writes), "{writes}");
 
-        let ended = stored.schedule.apply(Event::Cancel, seconds(0)).unwrap();
+        let ended = stored
+            .schedule
+            .apply(Transition::Cancel, seconds(0))
+            .unwrap();
         storage.update(&stored, ended).await.unwrap();
         let schedule = get(&storage, "a", 0).await.unwrap().schedule;
         assert_eq!(schedule.request.target.input.len(), LARGE_INPUT + 1);
@@ -700,7 +703,7 @@ mod tests {
         let late = storage.replace(&old, &third, seconds(2)).await;
         assert_eq!(late, Err(StorageError::Conflict));
         assert_eq!(get(&storage, "a", 0).await.unwrap().schedule, second);
-        let unused = Key::new(key(&first).partition, "input#event-a#2000");
+        let unused = Key::new(key(&first).partition, "input#id-a#2000");
         assert_eq!(store.get(&unused).await, Ok(None));
 
         // An update that keeps the input does not write it again.

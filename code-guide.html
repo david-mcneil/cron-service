@@ -221,7 +221,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     </svg>
   </div>
   <figcaption>
-    The words on the arrows are the variants of <code>Event</code> in <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>.
+    The words on the arrows are the variants of <code>Transition</code> in <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>.
     Not drawn: a <code>Claim</code> on an event that is too old or out of attempts, which leads to <code>Failed</code>.
     A recurring schedule goes back to <code>Scheduled</code> for its next run where the drawing shows <code>Delivered</code> or <code>Failed</code>, as long as there is a next run.
     It can also be cancelled while it is <code>Delivering</code>.
@@ -237,8 +237,8 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 </p>
 
 <p>
-  In this file, <code>Event</code> means something that happens to a schedule.
-  Everywhere else an event is the message that a target receives.
+  A <code>Transition</code> is something that happens to a schedule.
+  An event is the message that a target receives, here and everywhere else.
 </p>
 
 <h2 id="create"><span class="no">Stage 4</span> Follow a request</h2>
@@ -291,7 +291,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     If several servers found the same schedule, only one of these writes succeeds.
     If the answer is lost, read the schedule to see whether the claim was stored.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · claim</code></a></span>
   </li>
-  <li>Send the request, once.<span class="where"><a href="crates/cron-service/src/delivery/http.rs"><code>delivery/http.rs · HttpTarget::deliver</code></a></span></li>
+  <li>Send the request, once.<span class="where"><a href="crates/cron-service/src/delivery/http.rs"><code>delivery/http.rs · HttpDelivery::deliver</code></a></span></li>
   <li>
     Store the outcome: delivered, failed, or due again later.
     If the caller has updated the schedule in the meantime, store it in the updated one.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · record</code></a></span>
@@ -937,7 +937,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <tr>
         <td>Rules, one function at a time</td>
         <td><code>mod tests</code> at the end of each file</td>
-        <td><a href="crates/cron-service/src/domain/schedule.rs"><code>every_event_has_an_answer_in_every_state</code></a> is the state machine as a table.</td>
+        <td><a href="crates/cron-service/src/domain/schedule.rs"><code>every_transition_has_an_answer_in_every_state</code></a> is the state machine as a table.</td>
       </tr>
       <tr>
         <td>Servers that crash, on a store that fails</td>

@@ -48,10 +48,10 @@ fn settings() -> Settings {
     Settings {
         poll_interval: Duration::from_secs(1),
         poll_limit: 10,
-        max_in_flight: 8,
-        max_in_flight_per_tenant: 5,
-        max_in_flight_per_target: 3,
-        max_in_flight_per_host: 7,
+        delivery_slots: 8,
+        delivery_slots_per_tenant: 5,
+        delivery_slots_per_target: 3,
+        delivery_slots_per_host: 7,
         claim_length: Duration::from_secs(30),
         lease_length: Duration::from_secs(15),
         drain_timeout: Duration::from_secs(5),
@@ -207,7 +207,7 @@ impl KvStore for FaultyStore {
 struct Attempt {
     tenant: Name,
     schedule: Name,
-    run_id: EventId,
+    event_id: EventId,
     input: String,
     fire_at: Timestamp,
     /// The last moment at which the attempt was allowed to start.
@@ -243,7 +243,7 @@ impl Deliver for RecordingTarget {
             attempts.push(Attempt {
                 tenant: schedule.tenant.clone(),
                 schedule: schedule.name.clone(),
-                run_id: schedule.run_id(),
+                event_id: schedule.event_id(),
                 input: schedule.request.target.input.clone(),
                 fire_at: schedule.fire_at(),
                 deadline: schedule.deadline(),
@@ -631,10 +631,10 @@ async fn events_stay_in_their_window_when_a_server_crashes() {
             .unwrap();
     }
     let everything = Settings {
-        max_in_flight: 100,
-        max_in_flight_per_tenant: 100,
-        max_in_flight_per_target: 100,
-        max_in_flight_per_host: 100,
+        delivery_slots: 100,
+        delivery_slots_per_tenant: 100,
+        delivery_slots_per_target: 100,
+        delivery_slots_per_host: 100,
         ..settings()
     };
     let (crashing, _) = world.start_server(everything.clone());
@@ -665,10 +665,10 @@ async fn events_stay_in_their_window_when_a_server_crashes() {
 fn large_server() -> Settings {
     Settings {
         poll_limit: 100,
-        max_in_flight: 200,
-        max_in_flight_per_tenant: 50,
-        max_in_flight_per_target: 50,
-        max_in_flight_per_host: 200,
+        delivery_slots: 200,
+        delivery_slots_per_tenant: 50,
+        delivery_slots_per_target: 50,
+        delivery_slots_per_host: 200,
         ..settings()
     }
 }
@@ -805,7 +805,7 @@ async fn work_left_behind_by_deliveries_counts_towards_the_limits() {
         others: Mutex::default(),
     });
     let settings = Settings {
-        max_in_flight_per_target: 50,
+        delivery_slots_per_target: 50,
         ..large_server()
     };
     let _server = world.start_server_with(target.clone(), settings);
@@ -831,7 +831,7 @@ async fn a_slot_that_is_freed_late_is_used_at_once() {
     });
     let one_at_a_time = Settings {
         poll_interval: Duration::from_secs(60),
-        max_in_flight_per_target: 1,
+        delivery_slots_per_target: 1,
         ..large_server()
     };
     sleep_until(&world, seconds(990)).await;
@@ -1238,9 +1238,9 @@ async fn a_tenant_with_a_backlog_does_not_block_others() {
         // Fewer than the backlog of each shard, so that the quiet tenant's
         // event is on a later page.
         poll_limit: 2,
-        max_in_flight: 20,
-        max_in_flight_per_tenant: 1,
-        max_in_flight_per_target: 1,
+        delivery_slots: 20,
+        delivery_slots_per_tenant: 1,
+        delivery_slots_per_target: 1,
         ..settings()
     };
     let (_server, _) = world.start_server(one_at_a_time);
@@ -1273,7 +1273,7 @@ async fn delays_beside_hanging_targets(hanging: usize, per_target: usize) -> Vec
     .await;
     sleep_until(&world, seconds(1000)).await;
     let _server = world.start_server(Settings {
-        max_in_flight_per_target: per_target,
+        delivery_slots_per_target: per_target,
         ..large_server()
     });
     sleep_until(&world, seconds(1130)).await;
@@ -1340,8 +1340,8 @@ async fn delays_beside_a_hanging_host(per_host: usize) -> Vec<Duration> {
         .await;
     }
     let _server = world.start_server(Settings {
-        max_in_flight: 80,
-        max_in_flight_per_host: per_host,
+        delivery_slots: 80,
+        delivery_slots_per_host: per_host,
         ..large_server()
     });
     sleep_until(&world, seconds(1200)).await;
@@ -1540,7 +1540,7 @@ fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Time
         let slack = settings().claim_length - DELIVERY_TIMEOUT;
         let latest = attempt.deadline.plus(slack);
         assert!(attempt.started <= latest, "too late: {context}");
-        let count = per_run.entry(attempt.run_id.as_str()).or_default();
+        let count = per_run.entry(attempt.event_id.as_str()).or_default();
         *count += 1;
         let allowed = schedule.request.retry.max_attempts();
         assert!(*count <= allowed, "too many: {context}");
@@ -1560,10 +1560,10 @@ fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Time
     let next = |time| recurrence.next_after(time, schedule.timing_since, &schedule.request.zone);
     let runs = std::iter::successors(next(calm.0), |time| next(*time));
     for time in runs.take_while(|time| *time < calm.1) {
-        let id = format!("{}-{}", schedule.event_id, time.as_millis());
+        let id = format!("{}-{}", schedule.id, time.as_millis());
         let first = attempts
             .iter()
-            .find(|attempt| attempt.run_id.as_str() == id);
+            .find(|attempt| attempt.event_id.as_str() == id);
         let Some(first) = first else {
             panic!("seed {seed}: {id} of {} never ran", schedule.name);
         };
@@ -1670,11 +1670,11 @@ async fn a_new_timing_does_not_overlap_with_the_attempt_in_progress() {
     let attempts = world.target.attempts.lock().unwrap().clone();
     assert_eq!(attempts.len(), 2, "{attempts:#?}");
     assert!(attempts[1].started >= attempts[0].claimed_until);
-    assert_eq!(attempts[1].run_id, updated.run_id());
+    assert_eq!(attempts[1].event_id, updated.event_id());
     // The new run had to wait, but the service was not late. The first one was,
     // because the index takes three seconds to list it.
     let metrics = world.metrics.render().unwrap();
-    let on_time = r#"cron_start_delay_seconds_bucket{le="5"} 2"#;
+    let on_time = r#"cron_lateness_seconds_bucket{le="5"} 2"#;
     assert!(metrics.contains(on_time), "{metrics}");
 }
 
@@ -1692,7 +1692,7 @@ async fn a_new_timing_within_the_same_second_starts_another_run() {
     request.timing = every("rate(2 days)", 0);
     let second = service.update(&tenant, &name, request).await.unwrap();
     assert_eq!(first.fire_at().as_seconds(), second.fire_at().as_seconds());
-    assert_ne!(first.run_id(), second.run_id());
+    assert_ne!(first.event_id(), second.event_id());
 }
 
 /// The due index lists the schedule with the same time before and after the
