@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kv::{Attributes, Condition, Key, KvError, KvStore, PartitionQuery, StoredItem, Version};
+use kv::{Attributes, Condition, Key, KvStore, PartitionQuery, StoredItem, Version};
 
-use super::{attribute, to_attributes};
+use super::{RepositoryError, attribute, to_attributes};
 use crate::domain::{ServerId, Timestamp};
 
 /// Everything that servers tell each other is in one partition, so that a
@@ -57,7 +57,7 @@ impl LeaseRepository {
         Self { store }
     }
 
-    pub async fn list(&self) -> Result<Leases, KvError> {
+    pub async fn list(&self) -> Result<Leases, RepositoryError> {
         let mut leases = Leases::default();
         let mut query = PartitionQuery {
             partition: PARTITION.to_owned(),
@@ -85,7 +85,7 @@ impl LeaseRepository {
         shard: u32,
         lease: &Lease,
         current: Option<&Version>,
-    ) -> Result<Version, KvError> {
+    ) -> Result<Version, RepositoryError> {
         let attributes = to_attributes([
             (attribute::LEASE_OWNER, lease.owner.as_str().into()),
             (attribute::LEASE_UNTIL, lease.until.as_millis().into()),
@@ -99,7 +99,7 @@ impl LeaseRepository {
         id: &ServerId,
         presence: &Presence,
         current: Option<&Version>,
-    ) -> Result<Version, KvError> {
+    ) -> Result<Version, RepositoryError> {
         let attributes = to_attributes([
             (attribute::RUNNING_SINCE, presence.since.as_millis().into()),
             (attribute::LEASE_UNTIL, presence.until.as_millis().into()),
@@ -112,22 +112,26 @@ impl LeaseRepository {
         key: &Key,
         attributes: Attributes,
         current: Option<&Version>,
-    ) -> Result<Version, KvError> {
+    ) -> Result<Version, RepositoryError> {
         let condition = match current {
             Some(version) => Condition::Unchanged(version.clone()),
             None => Condition::Absent,
         };
-        self.store.put(key, attributes, condition).await
+        Ok(self.store.put(key, attributes, condition).await?)
     }
 
     /// Gives up a shard, so that another server can take it at once.
-    pub async fn delete_shard(&self, shard: u32, version: &Version) -> Result<(), KvError> {
-        self.store.delete(&shard_key(shard), version).await
+    pub async fn delete_shard(&self, shard: u32, version: &Version) -> Result<(), RepositoryError> {
+        Ok(self.store.delete(&shard_key(shard), version).await?)
     }
 
     /// Removes the entry of a server that has stopped or crashed.
-    pub async fn delete_server(&self, id: &ServerId, version: &Version) -> Result<(), KvError> {
-        self.store.delete(&server_key(id), version).await
+    pub async fn delete_server(
+        &self,
+        id: &ServerId,
+        version: &Version,
+    ) -> Result<(), RepositoryError> {
+        Ok(self.store.delete(&server_key(id), version).await?)
     }
 }
 
@@ -221,7 +225,7 @@ mod tests {
         let first = repository.put_shard(3, &lease("a"), None).await.unwrap();
         assert_eq!(
             repository.put_shard(3, &lease("b"), None).await,
-            Err(KvError::Conflict)
+            Err(RepositoryError::Conflict)
         );
         let second = repository
             .put_shard(3, &lease("b"), Some(&first))
@@ -236,7 +240,7 @@ mod tests {
 
         assert_eq!(
             repository.delete_shard(3, &first).await,
-            Err(KvError::Conflict)
+            Err(RepositoryError::Conflict)
         );
         repository.delete_shard(3, &second).await.unwrap();
         assert_eq!(repository.list().await.unwrap(), Leases::default());

@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use kv::KvError;
 use tokio::sync::{Notify, OwnedSemaphorePermit};
 use tokio::time::Instant;
 
@@ -63,14 +62,14 @@ impl Worker {
             Ok(Outcome::Settled) => started.settled(),
             // After a conflict, another server or a caller has changed it. An
             // update by the caller can leave it due at the same time.
-            Ok(Outcome::Unchanged) | Err(RepositoryError::Store(KvError::Conflict)) => {}
+            Ok(Outcome::Unchanged) | Err(RepositoryError::Conflict) => {}
             Err(error @ RepositoryError::Unreadable { .. }) => {
                 tracing::error!(%error, "skipped a due schedule");
                 started.leave_alone_for(UNREADABLE_PAUSE);
             }
             // The schedule is still in the due index, or will be once the claim
             // runs out, so a later poll finds it again.
-            Err(error @ RepositoryError::Store(_)) => {
+            Err(error @ (RepositoryError::Unavailable(_) | RepositoryError::Invalid(_))) => {
                 tracing::warn!(%error, "could not handle a due schedule");
                 tokio::time::sleep(self.random.around(self.failure_pause)).await;
             }
@@ -161,14 +160,14 @@ impl Worker {
             return Ok(None);
         };
         let claimed = match self.schedules.update(found, next.clone()).await {
-            Err(RepositoryError::Store(KvError::Unavailable(reason))) => {
+            Err(RepositoryError::Unavailable(reason)) => {
                 // The claim may have been stored. Its ID tells it from those of
                 // other servers. Walking away from it would
                 // use up an attempt without calling the target.
                 let current = self.schedules.load_due(due).await?;
                 current
                     .filter(|current| current.schedule.progress == next)
-                    .ok_or(KvError::Unavailable(reason))?
+                    .ok_or(RepositoryError::Unavailable(reason))?
             }
             result => result?,
         };
@@ -276,7 +275,7 @@ impl Worker {
             let Err(mut error) = updated else {
                 return Ok(());
             };
-            if error == RepositoryError::Store(KvError::Conflict) {
+            if error == RepositoryError::Conflict {
                 match self.schedules.load_due(due).await {
                     // The caller has changed what later attempts are to do. The
                     // outcome of this one still counts.

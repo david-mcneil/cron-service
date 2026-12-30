@@ -6,13 +6,12 @@ use kv::{
     Attributes, Changes, Condition, Cursor, IndexEntry, IndexQuery, Key, KvError, KvStore,
     MAX_INTEGER, StoredItem, Version,
 };
-use thiserror::Error;
 
 use super::encoding::{
     decode_item, encode, encode_progress, failed_order, has_expired, schedule_key, text, to_due,
     to_list_position,
 };
-use super::{CREATED_INDEX, DUE_INDEX, FAILED_INDEX, attribute, to_attributes};
+use super::{CREATED_INDEX, DUE_INDEX, FAILED_INDEX, RepositoryError, attribute, to_attributes};
 use crate::domain::{
     ListPosition, Listed, Name, Progress, Schedule, SchedulePage, State, Timestamp,
 };
@@ -29,16 +28,6 @@ const INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// How many schedules a list call reads at the same time.
 const READS_AT_ONCE: usize = 10;
-
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum RepositoryError {
-    #[error(transparent)]
-    Store(#[from] KvError),
-    /// The stored data is damaged, or was written by a newer release. This
-    /// release never writes to such an item.
-    #[error("the stored item {key:?} cannot be read: {reason}")]
-    Unreadable { key: Key, reason: String },
-}
 
 pub struct ScheduleRepository {
     store: Arc<dyn KvStore>,
@@ -152,7 +141,9 @@ impl ScheduleRepository {
 
         let Some(item) = self.store.get(&key).await? else {
             // The item was deleted in between. The caller can simply retry.
-            return Err(KvError::Unavailable("the name was just released".to_owned()).into());
+            return Err(RepositoryError::Unavailable(
+                "the name was just released".to_owned(),
+            ));
         };
         if !has_expired(&item, now) {
             let existing = self.decode(&item).await?;
@@ -179,7 +170,7 @@ impl ScheduleRepository {
     }
 
     /// Records how far a delivery has got, provided nobody else has changed the
-    /// schedule since it was read. Fails with [`KvError::Conflict`] otherwise.
+    /// schedule since it was read. Fails with [`RepositoryError::Conflict`] otherwise.
     pub async fn update(
         &self,
         current: &StoredSchedule,
@@ -276,7 +267,7 @@ impl ScheduleRepository {
 
     /// Makes sure that an input outlasts a schedule that is due at `due_at`.
     ///
-    /// Never fails with [`KvError::Conflict`], which would tell the caller that
+    /// Never fails with [`RepositoryError::Conflict`], which would tell the caller that
     /// the schedule has changed. If the input has, it was given more time: by an
     /// earlier try of the same change, or by another server. Whether the
     /// schedule has changed is found out when it is written.
@@ -306,7 +297,7 @@ impl ScheduleRepository {
                     Ok(current)
                 } else {
                     let reason = "its input was changed at the same time".to_owned();
-                    Err(KvError::Unavailable(reason).into())
+                    Err(RepositoryError::Unavailable(reason))
                 }
             }
             Err(error) => Err(error.into()),
@@ -658,10 +649,7 @@ mod tests {
         let stored = get(&repository, "a", 0).await.unwrap();
         repository.update(&stored, cancelled("a", 1)).await.unwrap();
         let second = repository.update(&stored, cancelled("a", 2)).await;
-        assert_eq!(
-            second.unwrap_err(),
-            RepositoryError::Store(KvError::Conflict)
-        );
+        assert_eq!(second.unwrap_err(), RepositoryError::Conflict);
     }
 
     #[tokio::test]
@@ -1147,7 +1135,7 @@ mod tests {
 
         // Somebody who still has the old version of the schedule is told so.
         let late = repository.update(&current, progress.clone()).await;
-        assert_eq!(late.unwrap_err(), KvError::Conflict.into());
+        assert_eq!(late.unwrap_err(), RepositoryError::Conflict);
 
         let current = get(&repository, "a", 0).await.unwrap();
         let input = current.input.as_ref().unwrap();
@@ -1230,7 +1218,7 @@ mod tests {
         let mut third = first.clone();
         third.request.target.input = "z".repeat(LARGE_INPUT + 1);
         let late = repository.replace(&old, &third, seconds(2)).await;
-        assert_eq!(late, Err(KvError::Conflict.into()));
+        assert_eq!(late, Err(RepositoryError::Conflict));
         assert_eq!(get(&repository, "a", 0).await.unwrap().schedule, second);
         let unused = Key::new(key(&first).partition, "input#event-a#2000");
         assert_eq!(store.get(&unused).await, Ok(None));

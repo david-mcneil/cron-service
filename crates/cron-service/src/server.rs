@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use kv::{KvError, KvStore, MemoryStore};
+use kv::{KvStore, MemoryStore};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -38,9 +38,9 @@ pub enum StartError {
     #[error("the configuration is invalid")]
     Config(#[from] ConfigError),
     #[error("the store is not ready")]
-    Store(#[from] KvError),
+    Store(#[from] RepositoryError),
     #[error("cannot add the API key for development")]
-    DevelopmentKey(#[from] RepositoryError),
+    DevelopmentKey(#[source] RepositoryError),
     #[error("this build has no DynamoDB support; build it with --features dynamodb")]
     NoDynamoDb,
     #[error("cannot listen on {address}")]
@@ -95,7 +95,8 @@ impl Server {
         let keys = ApiKeyRepository::new(store.clone());
         let keys = Arc::new(ApiKeys::load(keys, clock.clone(), random.clone()).await?);
         if let Some((hash, tenant)) = extras.api_key {
-            keys.add(hash, tenant).await?;
+            let added = keys.add(hash, tenant).await;
+            added.map_err(StartError::DevelopmentKey)?;
         }
         let stop = CancellationToken::new();
         let schedules = Arc::new(ScheduleRepository::new(store.clone(), config.retention));
@@ -216,7 +217,8 @@ async fn open_store(config: &StoreConfig) -> Result<Arc<dyn KvStore>, StartError
             )
             .await;
             if *create_table {
-                store.create_table_if_missing().await?;
+                let created = store.create_table_if_missing().await;
+                created.map_err(RepositoryError::from)?;
             } else if store.expires_items().await != Ok(true) {
                 tracing::warn!(
                     table,

@@ -37,7 +37,7 @@ impl ApiKeyRepository {
     }
 
     /// Reads all keys in one part.
-    pub async fn list(&self, part: u8) -> Result<Vec<ApiKey>, KvError> {
+    pub async fn list(&self, part: u8) -> Result<Vec<ApiKey>, RepositoryError> {
         let mut keys = Vec::new();
         let mut query = PartitionQuery {
             partition: partition(part),
@@ -84,7 +84,7 @@ impl ApiKeyRepository {
             Some(existing) if existing.tenant == key.tenant => Ok(AddKeyOutcome::Stored(existing)),
             Some(_) => Ok(AddKeyOutcome::OtherTenant),
             // It was deleted in between. The caller can simply retry.
-            None => Err(KvError::Conflict.into()),
+            None => Err(RepositoryError::Conflict),
         }
     }
 

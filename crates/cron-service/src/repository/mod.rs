@@ -35,6 +35,7 @@
 
 mod api_keys;
 mod encoding;
+mod error;
 mod leases;
 mod schedules;
 
@@ -47,10 +48,10 @@ use kv::{
 
 pub use api_keys::{AddKeyOutcome, ApiKeyRepository, KEY_PARTS};
 pub use encoding::pick_shard;
+pub use error::RepositoryError;
 pub use leases::{Lease, LeaseRepository, Leases, Presence};
 pub use schedules::{
-    CreateOutcome, DuePage, DueSchedule, DueTarget, RepositoryError, ScheduleRepository,
-    StoredSchedule,
+    CreateOutcome, DuePage, DueSchedule, DueTarget, ScheduleRepository, StoredSchedule,
 };
 
 /// How many parts the due index is split into. Servers divide the shards
@@ -151,7 +152,7 @@ pub fn table_schema(table_name: &str) -> TableSchema {
 
 /// Tries every kind of access that the service needs and changes nothing, so
 /// that a wrong table name or a missing permission shows when a server starts.
-pub async fn check_access(store: &dyn KvStore) -> Result<(), KvError> {
+pub async fn check_access(store: &dyn KvStore) -> Result<(), RepositoryError> {
     let key = Key::new("access-check", "access-check");
     store.get(&key).await?;
     store
@@ -195,7 +196,7 @@ pub async fn check_access(store: &dyn KvStore) -> Result<(), KvError> {
     for result in writes {
         match result {
             Ok(()) | Err(KvError::Conflict) => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(())

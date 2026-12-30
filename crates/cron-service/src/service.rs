@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use kv::KvError;
 use thiserror::Error;
 
 use crate::clock::Clock;
@@ -55,10 +54,8 @@ pub enum ServiceError {
 impl From<RepositoryError> for ServiceError {
     fn from(error: RepositoryError) -> Self {
         match error {
-            RepositoryError::Store(KvError::Unavailable(_) | KvError::Conflict) => {
-                Self::Unavailable(error)
-            }
-            RepositoryError::Store(KvError::Invalid(_)) | RepositoryError::Unreadable { .. } => {
+            RepositoryError::Unavailable(_) | RepositoryError::Conflict => Self::Unavailable(error),
+            RepositoryError::Invalid(_) | RepositoryError::Unreadable { .. } => {
                 Self::Internal(error)
             }
         }
@@ -176,7 +173,7 @@ impl ScheduleService {
         name: &Name,
         request: Request,
     ) -> Result<Schedule, ServiceError> {
-        let mut conflict = RepositoryError::Store(KvError::Conflict);
+        let mut conflict = RepositoryError::Conflict;
         for _ in 0..CHANGE_ATTEMPTS {
             let stored = self
                 .repository
@@ -200,7 +197,7 @@ impl ScheduleService {
             };
             match self.repository.replace(&stored, &updated, now).await {
                 Ok(()) => return Ok(updated),
-                Err(error @ RepositoryError::Store(KvError::Conflict)) => conflict = error,
+                Err(error @ RepositoryError::Conflict) => conflict = error,
                 Err(error) => return Err(error.into()),
             }
         }
@@ -272,7 +269,7 @@ impl ScheduleService {
         name: &Name,
         event: Event,
     ) -> Result<Schedule, ServiceError> {
-        let mut conflict = RepositoryError::Store(KvError::Conflict);
+        let mut conflict = RepositoryError::Conflict;
         for _ in 0..CHANGE_ATTEMPTS {
             let stored = self
                 .repository
@@ -291,7 +288,7 @@ impl ScheduleService {
             }
             match self.repository.update(&stored, cancelled).await {
                 Ok(updated) => return Ok(updated.schedule),
-                Err(error @ RepositoryError::Store(KvError::Conflict)) => conflict = error,
+                Err(error @ RepositoryError::Conflict) => conflict = error,
                 Err(error) => return Err(error.into()),
             }
         }

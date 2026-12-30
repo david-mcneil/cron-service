@@ -10,7 +10,6 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use futures_util::future::try_join_all;
-use kv::KvError;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -46,7 +45,7 @@ impl ApiKeys {
         repository: ApiKeyRepository,
         clock: Arc<dyn Clock>,
         random: Arc<Random>,
-    ) -> Result<Self, KvError> {
+    ) -> Result<Self, RepositoryError> {
         let keys = Self {
             repository,
             parts: (0..KEY_PARTS).map(|_| Part::default()).collect(),
@@ -117,7 +116,7 @@ impl ApiKeys {
 
     /// Replaces a part with what the table has, or leaves it alone if not all
     /// of that can be read.
-    async fn refresh(&self, number: u8) -> Result<(), KvError> {
+    async fn refresh(&self, number: u8) -> Result<(), RepositoryError> {
         let part = &self.parts[usize::from(number)];
         let _changing = part.changing.lock().await;
         let keys = self.repository.list(number).await?;

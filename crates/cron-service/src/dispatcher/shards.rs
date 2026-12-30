@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{join, join_all, join3};
-use kv::{KvError, Version};
+use kv::Version;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use crate::clock::Clock;
 use crate::domain::{ServerId, Timestamp};
 use crate::random::Random;
-use crate::repository::{Lease, LeaseRepository, Leases, Presence, SHARD_COUNT};
+use crate::repository::{Lease, LeaseRepository, Leases, Presence, RepositoryError, SHARD_COUNT};
 
 /// How long after a server's entry has run out the others remove it. By then it
 /// has run out by every server's clock.
@@ -128,7 +128,7 @@ impl ShardLeases {
         }
     }
 
-    async fn refresh(&mut self, now: Timestamp) -> Result<(), KvError> {
+    async fn refresh(&mut self, now: Timestamp) -> Result<(), RepositoryError> {
         let stored = self.repository.list().await?;
         let wanted = self.choose(&stored, now);
         let entry = stored.servers.get(&self.id).map(|entry| &entry.version);
@@ -166,7 +166,7 @@ impl ShardLeases {
                     held.insert(shard, HeldLease { until, version });
                 }
                 // Another server was faster.
-                Err(KvError::Conflict) => {}
+                Err(RepositoryError::Conflict) => {}
                 Err(error) => {
                     tracing::warn!(shard, %error, "could not write a shard lease");
                     // An earlier lease on the shard still counts until it ends.
