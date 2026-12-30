@@ -48,6 +48,13 @@ enum Outcome {
     Unchanged,
 }
 
+/// An attempt whose end has to be stored.
+struct EndedAttempt {
+    event: Event,
+    at: Timestamp,
+    claimed_until: Timestamp,
+}
+
 impl Worker {
     /// Takes one due schedule through one delivery attempt. The slots stay in
     /// use until the end, and longer if the target needs them longer, see
@@ -220,23 +227,43 @@ impl Worker {
         took: Duration,
     ) -> Result<(), RepositoryError> {
         let now = self.clock.now();
-        let was_accepted = result.is_ok();
+        let attempts = claimed.schedule.progress.attempts;
         let error = result.as_ref().err().map(ToString::to_string);
-        let event = match result {
-            Ok(()) => Event::Accept,
-            Err(DeliveryError::Permanent(error)) => Event::Reject { error },
-            Err(DeliveryError::Temporary(error)) => {
-                let delay = retry_delay(claimed.schedule.progress.attempts, self.random.fraction());
-                Event::Fail {
-                    error,
-                    retry_at: now.plus(delay),
-                }
-            }
-        };
+        let event = self.event_of(result, attempts, now);
         let Ok(next) = claimed.schedule.apply(event.clone(), now) else {
             return Ok(());
         };
-        let outcome = if was_accepted {
+        self.report_attempt(&claimed.schedule, &event, &next, error, took);
+        self.report_left_out(&claimed.schedule, &next, now);
+        let ended = EndedAttempt {
+            event,
+            at: now,
+            claimed_until,
+        };
+        self.store_end(due, claimed, next, ended).await
+    }
+
+    /// What the result of an attempt means for its schedule.
+    fn event_of(&self, result: Result<(), DeliveryError>, attempts: u32, now: Timestamp) -> Event {
+        match result {
+            Ok(()) => Event::Accept,
+            Err(DeliveryError::Permanent(error)) => Event::Reject { error },
+            Err(DeliveryError::Temporary(error)) => Event::Fail {
+                error,
+                retry_at: now.plus(retry_delay(attempts, self.random.fraction())),
+            },
+        }
+    }
+
+    fn report_attempt(
+        &self,
+        schedule: &Schedule,
+        event: &Event,
+        next: &Progress,
+        error: Option<String>,
+        took: Duration,
+    ) {
+        let outcome = if *event == Event::Accept {
             AttemptOutcome::Delivered
         } else if next.is_retry() {
             AttemptOutcome::Retried
@@ -245,18 +272,27 @@ impl Worker {
         };
         self.metrics.attempt(outcome);
         tracing::info!(
-            tenant = %claimed.schedule.tenant,
-            schedule = %claimed.schedule.name,
-            event_id = %claimed.schedule.run_id(),
-            host = claimed.schedule.request.target.host(),
-            attempt = claimed.schedule.progress.attempts,
+            tenant = %schedule.tenant,
+            schedule = %schedule.name,
+            event_id = %schedule.run_id(),
+            host = schedule.request.target.host(),
+            attempt = schedule.progress.attempts,
             outcome = outcome.as_str(),
             duration_ms = took.as_millis() as u64,
             error,
             "attempted delivery"
         );
-        self.report_left_out(&claimed.schedule, &next, now);
+    }
 
+    /// Stores that `claimed` goes on to `next`. Tries again if that fails, for
+    /// as long as the claim lasts.
+    async fn store_end(
+        &self,
+        due: &DueSchedule,
+        claimed: StoredSchedule,
+        next: Progress,
+        ended: EndedAttempt,
+    ) -> Result<(), RepositoryError> {
         // A retry goes to a random shard, which another server probably polls.
         // Otherwise a server that cannot reach any target, for example because
         // of its network, would make all the attempts of its events and fail.
@@ -280,7 +316,8 @@ impl Worker {
                     // The caller has changed what later attempts are to do. The
                     // outcome of this one still counts.
                     Ok(Some(found)) if has_claim(&found.schedule, &current.schedule) => {
-                        let Ok(after) = found.schedule.apply(event.clone(), now) else {
+                        let after = found.schedule.apply(ended.event.clone(), ended.at);
+                        let Ok(after) = after else {
                             return Ok(());
                         };
                         (current, next) = (found, after);
@@ -291,7 +328,7 @@ impl Worker {
                     Err(reading) => error = reading,
                 }
             }
-            if attempt >= RECORD_ATTEMPTS || self.clock.now() >= claimed_until {
+            if attempt >= RECORD_ATTEMPTS || self.clock.now() >= ended.claimed_until {
                 return Err(error);
             }
             tokio::time::sleep(retry_delay(attempt, self.random.fraction())).await;
