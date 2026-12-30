@@ -40,6 +40,7 @@ All of these hold for each server. The total of a fleet is the limit times the n
 | L-DEL-9 | Length of a shard lease | `lease_ms = 15000` | Another server has to take over within L-FIX-9 |
 | L-DEL-10 | Time to finish deliveries when stopping | `drain_timeout_ms = 15000` | |
 | L-DEL-11 | How long a finished schedule can be read | `retention_days = 7` | |
+| L-DEL-12 | Events found and not started, in memory | `backlog_limit = 100000` | Three servers can hold 300,000, and L-LOAD-2 can bring 240,000 to one full minute. What does not fit is found again later. |
 
 ## Fixed in the code
 
@@ -67,7 +68,7 @@ All of these hold for each server. The total of a fleet is the limit times the n
 | L-FIX-20 | The same for each tenant | `CODES_PER_HOST_OF_TENANT_BURST: u32 = 5`, `CODES_PER_HOST_OF_TENANT_AND_MINUTE: f64 = 1.0` | One tenant alone cannot use up L-FIX-19 |
 | L-FIX-21 | Codes that a server sends for one tenant to all hosts, at once and then per minute | `CODES_PER_TENANT_BURST: u32 = 20`, `CODES_PER_TENANT_AND_MINUTE: f64 = 6.0` | Any number of host names can lead to one place |
 
-Limits that depend on each other are checked together when a server starts. `a_claim_has_to_outlast_a_delivery`, `a_lease_has_to_outlast_its_renewal`, `a_takeover_has_to_fit_in_the_margin_of_a_window` and `one_tenant_cannot_have_every_slot` test those checks.
+Limits that depend on each other are checked together when a server starts. `a_claim_has_to_outlast_a_delivery`, `a_lease_has_to_outlast_its_renewal`, `a_takeover_has_to_fit_in_the_margin_of_a_window` `one_tenant_cannot_have_every_slot` and `a_full_backlog_has_to_fill_every_slot` test those checks.
 
 ## Known ceilings
 

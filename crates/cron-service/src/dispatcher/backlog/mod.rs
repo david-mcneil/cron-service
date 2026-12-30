@@ -63,10 +63,16 @@ pub struct Backlog {
     /// last time that somebody asked for the next one are missing here, and
     /// their tenants are in `turns`.
     upcoming: BTreeSet<(Timestamp, DueTarget)>,
+    /// How many schedules each tenant has waiting, to find the one with the most.
+    by_length: BTreeSet<(usize, Name)>,
     /// For each shard, the targets of which it has schedules that could not be
     /// kept.
     cut_short: BTreeMap<u32, BTreeSet<DueTarget>>,
+    /// The shards that have schedules for which the backlog had no room.
+    left_over: BTreeSet<u32>,
     turns: Turns,
+    /// The most schedules of all tenants together.
+    limit: usize,
     max_per_tenant: usize,
     max_per_target: usize,
     tenants: Slots<Name>,
@@ -75,6 +81,16 @@ pub struct Backlog {
     hosts: Slots<String>,
     not_now: NotNow,
     next_cleanup: Instant,
+}
+
+/// What a [`Backlog`] may start and keep.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub slots_per_tenant: usize,
+    pub slots_per_target: usize,
+    pub slots_per_host: usize,
+    /// The most schedules that are kept for all tenants together.
+    pub waiting: usize,
 }
 
 /// The slots of a tenant, of its target, and of the host for all tenants.
@@ -91,13 +107,22 @@ pub struct Started {
 }
 
 impl Backlog {
-    pub fn new(slots_per_tenant: usize, slots_per_target: usize, slots_per_host: usize) -> Self {
+    pub fn new(limits: Limits) -> Self {
+        let Limits {
+            slots_per_tenant,
+            slots_per_target,
+            slots_per_host,
+            waiting,
+        } = limits;
         Self {
             waiting: BTreeMap::new(),
             len: 0,
             upcoming: BTreeSet::new(),
+            by_length: BTreeSet::new(),
             cut_short: BTreeMap::new(),
+            left_over: BTreeSet::new(),
             turns: Turns::default(),
+            limit: waiting,
             max_per_tenant: slots_per_tenant.saturating_mul(WAITING_PER_SLOT),
             max_per_target: slots_per_target.saturating_mul(WAITING_PER_SLOT),
             tenants: Slots::new(slots_per_tenant),
@@ -122,6 +147,9 @@ impl Backlog {
             }
             let target = due.target.clone();
             self.change(&target, |queue| queue.insert(due));
+            if self.len > self.limit {
+                self.make_room(&target.tenant);
+            }
             if let Some(target) = self.too_long(target) {
                 // This may be another one than `due`, and from another shard.
                 if let Some(dropped) = self.change(&target, |queue| queue.pop_last(&target)) {
@@ -129,6 +157,21 @@ impl Backlog {
                     cut_short.insert(target);
                 }
             }
+        }
+    }
+
+    /// Gives one up of the tenant that has the most waiting. Every tenant thereby
+    /// keeps something, however much the others have. If nobody has more than
+    /// `newest`, whose schedule was the last to come, that one gives way.
+    fn make_room(&mut self, newest: &Name) {
+        let of_newest = self.waiting.get(newest).map_or(0, TenantQueue::len);
+        let most = self.by_length.last().filter(|(len, _)| *len > of_newest);
+        let tenant = most.map_or(newest, |(_, tenant)| tenant);
+        let queue = self.waiting.get(tenant);
+        if let Some(target) = queue.and_then(TenantQueue::longest)
+            && let Some(dropped) = self.change(&target, |queue| queue.pop_last(&target))
+        {
+            self.left_over.insert(dropped.shard);
         }
     }
 
@@ -142,7 +185,13 @@ impl Backlog {
             self.waiting.remove(&target.tenant);
             self.turns.remove(&target.tenant);
         }
-        self.len = self.len - len + new_len;
+        if new_len != len {
+            self.len = self.len - len + new_len;
+            self.by_length.remove(&(len, target.tenant.clone()));
+            if new_len > 0 {
+                self.by_length.insert((new_len, target.tenant.clone()));
+            }
+        }
         if new_first_due != first_due {
             if let Some(due_at) = first_due {
                 self.upcoming.remove(&(due_at, target.clone()));
@@ -167,9 +216,13 @@ impl Backlog {
         }
     }
 
-    /// Whether a target has run out of waiting schedules although the shard has
-    /// more, so that slots may be idle until the next poll of it.
+    /// Whether slots may be idle until the next poll of the shard, although it
+    /// has more: either a target has run out of waiting schedules, or the backlog
+    /// had no room and is half empty by now.
     pub fn has_run_dry(&self, shard: u32) -> bool {
+        if self.left_over.contains(&shard) && self.len <= self.limit / 2 {
+            return true;
+        }
         self.cut_short
             .get(&shard)
             .into_iter()
@@ -191,6 +244,7 @@ impl Backlog {
     /// To be called before each poll of a shard, which answers what
     /// `has_run_dry` asked.
     pub fn prepare_for_poll(&mut self, shard: u32) {
+        self.left_over.remove(&shard);
         if let Some(mut cut_short) = self.cut_short.remove(&shard) {
             cut_short.retain(|target| self.has_waiting(target));
             if !cut_short.is_empty() {
@@ -334,9 +388,18 @@ mod tests {
     /// When everything in these tests is due, unless they say otherwise.
     const LATER: Timestamp = Timestamp::from_millis(i64::MAX);
 
+    fn limits(per_tenant: usize, per_target: usize, per_host: usize) -> Limits {
+        Limits {
+            slots_per_tenant: per_tenant,
+            slots_per_target: per_target,
+            slots_per_host: per_host,
+            waiting: usize::MAX,
+        }
+    }
+
     /// Without a limit for a host.
     fn backlog_with(per_tenant: usize, per_target: usize) -> Backlog {
-        Backlog::new(per_tenant, per_target, usize::MAX)
+        Backlog::new(limits(per_tenant, per_target, usize::MAX))
     }
 
     fn due(tenant: &str, id: u32) -> DueSchedule {
@@ -491,7 +554,7 @@ mod tests {
     /// Many tenants can use the same service, and it can be down.
     #[test]
     fn a_host_at_its_limit_does_not_hold_up_other_hosts() {
-        let mut backlog = Backlog::new(10, 10, 2);
+        let mut backlog = Backlog::new(limits(10, 10, 2));
         for tenant in ["a", "b", "c", "d"] {
             backlog.add([due_at_host(tenant, "bad", 1), due_at_host(tenant, "bad", 2)]);
         }
@@ -518,10 +581,60 @@ mod tests {
         assert!(!backlog.turns.has_blocked());
     }
 
+    #[test]
+    fn a_full_backlog_keeps_something_of_every_tenant() {
+        let mut backlog = Backlog::new(Limits {
+            waiting: 10,
+            ..limits(10, 10, usize::MAX)
+        });
+        backlog.add((0..30).map(|id| due("a", id)));
+        assert_eq!(backlog.len(), 10);
+        backlog.add((100..103).map(|id| due("b", id)));
+        backlog.add([due("c", 200)]);
+        let lens: Vec<_> = backlog.waiting.values().map(TenantQueue::len).collect();
+        assert_eq!(lens, [6, 3, 1]);
+        // Tenant "a" has kept its oldest.
+        let first = backlog.next_to_deliver(LATER).unwrap();
+        assert_eq!(first.due, due("a", 0));
+
+        // Nobody has more than the last one to come.
+        let mut backlog = Backlog::new(Limits {
+            waiting: 2,
+            ..limits(10, 10, usize::MAX)
+        });
+        backlog.add(all(&[("c", 1), ("b", 2), ("a", 3)]));
+        assert_eq!(
+            started(&start_all(&mut backlog)),
+            all(&[("b", 2), ("c", 1)])
+        );
+    }
+
+    #[test]
+    fn a_full_backlog_asks_for_more_once_it_is_half_empty() {
+        let mut backlog = Backlog::new(Limits {
+            waiting: 4,
+            ..limits(10, 10, usize::MAX)
+        });
+        backlog.add((0..5).map(|id| DueSchedule {
+            shard: id,
+            ..due(&format!("t{id}"), id)
+        }));
+        let mut running = Vec::new();
+        for left in [4, 3] {
+            assert_eq!((backlog.len(), backlog.has_run_dry(4)), (left, false));
+            running.push(backlog.next_to_deliver(LATER).unwrap());
+        }
+        assert!(backlog.has_run_dry(4));
+        // The others have nothing that is missing here.
+        assert!((0..4).all(|shard| !backlog.has_run_dry(shard)));
+        backlog.prepare_for_poll(4);
+        assert!(!backlog.has_run_dry(4));
+    }
+
     /// The next event is asked for thousands of times per second.
     #[test]
     fn tenants_that_have_to_wait_are_not_looked_at() {
-        let mut backlog = Backlog::new(2, 1, 1);
+        let mut backlog = Backlog::new(limits(2, 1, 1));
         for id in 0..100 {
             let tenant = format!("t{id}");
             backlog.add([
@@ -620,10 +733,14 @@ mod tests {
             per_host in 1usize..5,
             // How far the clock is behind what polls find.
             look_ahead in 0i64..60,
+            waiting in 1usize..30,
         ) {
             const PER_TENANT: usize = 3;
             const PER_TARGET: usize = 2;
-            let mut backlog = Backlog::new(PER_TENANT, PER_TARGET, per_host);
+            let mut backlog = Backlog::new(Limits {
+                waiting,
+                ..limits(PER_TENANT, PER_TARGET, per_host)
+            });
             let mut running: Vec<Started> = Vec::new();
             for (step, (tenant, host, ends, count)) in steps.into_iter().enumerate() {
                 let (tenant, host) = (["a", "b", "c"][tenant], ["w", "x", "y", "z"][host]);
@@ -653,6 +770,9 @@ mod tests {
                 }
                 let lens = backlog.waiting.values().map(TenantQueue::len);
                 prop_assert_eq!(backlog.len(), lens.sum::<usize>());
+                prop_assert!(backlog.len() <= waiting);
+                let lens = backlog.waiting.iter().map(|(tenant, queue)| (queue.len(), tenant.clone()));
+                prop_assert_eq!(&backlog.by_length, &lens.collect());
                 for (tenant, queue) in &backlog.waiting {
                     let lens = queue.targets().map(|target| queue.len_of(target));
                     prop_assert_eq!(queue.len(), lens.sum::<usize>());

@@ -54,7 +54,7 @@ use crate::random::Random;
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
 use crate::storage::{LeaseStorage, ScheduleStorage};
 
-use backlog::Backlog;
+use backlog::{Backlog, Limits};
 use polls::Polls;
 use shards::{HeldShards, ShardLeases};
 use worker::Worker;
@@ -82,6 +82,8 @@ pub struct Settings {
     /// The most deliveries this server makes at once to one host for all tenants
     /// together, so that a popular host that is down leaves room for others.
     pub delivery_slots_per_host: usize,
+    /// The most events that this server keeps in memory until they can start.
+    pub backlog_limit: usize,
     /// How long a claim lasts. It has to cover the delivery and the store calls
     /// before and after it.
     #[serde(rename = "claim_ms", deserialize_with = "milliseconds")]
@@ -102,6 +104,7 @@ impl Default for Settings {
             delivery_slots_per_tenant: 50,
             delivery_slots_per_target: 10,
             delivery_slots_per_host: 1000,
+            backlog_limit: 100_000,
             claim_length: Duration::from_secs(30),
             lease_length: Duration::from_secs(15),
             drain_timeout: Duration::from_secs(15),
@@ -150,6 +153,10 @@ impl Settings {
             "dispatcher.delivery_slots_per_host must be less than \
              dispatcher.delivery_slots, so that a host that is down cannot use all of them"
                 .to_owned()
+        })?;
+        // Otherwise a server could not fill its slots with what it has found.
+        require(self.backlog_limit >= all, || {
+            "dispatcher.backlog_limit must not be less than dispatcher.delivery_slots".to_owned()
         })
     }
 
@@ -217,11 +224,12 @@ impl Dispatcher {
                 metrics.clone(),
             ),
             worker,
-            backlog: Backlog::new(
-                settings.delivery_slots_per_tenant,
-                settings.delivery_slots_per_target,
-                settings.delivery_slots_per_host,
-            ),
+            backlog: Backlog::new(Limits {
+                slots_per_tenant: settings.delivery_slots_per_tenant,
+                slots_per_target: settings.delivery_slots_per_target,
+                slots_per_host: settings.delivery_slots_per_host,
+                waiting: settings.backlog_limit,
+            }),
             delivery_slots: Arc::new(Semaphore::new(settings.delivery_slots)),
             settings,
             clock,

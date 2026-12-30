@@ -9,7 +9,7 @@
 //! SIMULATION_SEED=17 cargo test -p cron-service simulation
 //! ```
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::UNIX_EPOCH;
@@ -52,6 +52,7 @@ fn settings() -> Settings {
         delivery_slots_per_tenant: 5,
         delivery_slots_per_target: 3,
         delivery_slots_per_host: 7,
+        backlog_limit: 12,
         claim_length: Duration::from_secs(30),
         lease_length: Duration::from_secs(15),
         drain_timeout: Duration::from_secs(5),
@@ -674,6 +675,7 @@ fn large_server() -> Settings {
         delivery_slots_per_tenant: 50,
         delivery_slots_per_target: 50,
         delivery_slots_per_host: 200,
+        backlog_limit: 10_000,
         ..settings()
     }
 }
@@ -708,6 +710,31 @@ fn progress(world: &World, tenant: &str, from: Timestamp) -> (Duration, usize) {
     let of_tenant = attempts.iter().filter(|a| a.tenant == name(tenant));
     let last = of_tenant.clone().map(|a| a.started).max().unwrap_or(from);
     (last.since(from), of_tenant.count())
+}
+
+/// More events are due than a server may keep, for one tenant with many and for
+/// many with one each.
+#[tokio::test(start_paused = true)]
+async fn a_full_backlog_loses_nothing_and_keeps_the_slots_busy() {
+    let world = World::with_target(1, true, Duration::from_millis(100));
+    create_many(&world, "large", 500, 1000).await;
+    for index in 0..3000 {
+        create_many(&world, &format!("small-{index}"), 1, 1000).await;
+    }
+    sleep_until(&world, seconds(990)).await;
+    let _server = world.start_server(Settings {
+        backlog_limit: 400,
+        ..large_server()
+    });
+    sleep_until(&world, seconds(1060)).await;
+    let attempts = world.target.attempts.lock().unwrap();
+    let events: HashSet<_> = attempts.iter().map(|a| a.event_id.as_str()).collect();
+    assert_eq!((attempts.len(), events.len()), (3500, 3500));
+    // The 200 slots could do this in about four seconds if every event was in
+    // memory.
+    let last = attempts.iter().map(|a| a.started).max().unwrap();
+    let took = last.since(seconds(1000));
+    assert!(took < Duration::from_secs(20), "{took:?}");
 }
 
 /// An event that a poll has found in advance starts when it is due, and not

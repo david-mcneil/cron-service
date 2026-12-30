@@ -52,6 +52,7 @@ delivery_slots = 4000 # Deliveries at once. Each can need a thread and two open 
 delivery_slots_per_tenant = 50 # Must be less than delivery_slots.
 delivery_slots_per_target = 10 # For each host that a tenant's events go to.
 delivery_slots_per_host = 1000 # For all tenants together. Must be less than delivery_slots.
+backlog_limit = 100000 # Events in memory that are due and wait for a slot. The others are found again later.
 claim_ms = 30000 # Must outlast a delivery and four store calls.
 lease_ms = 15000 # The longest time a shard goes unpolled after a crash, plus a third. At least six store calls.
 drain_timeout_ms = 15000

@@ -314,6 +314,12 @@ mod tests {
     }
 
     #[test]
+    fn a_full_backlog_has_to_fill_every_slot() {
+        let message = error_after(|config| config.dispatcher.backlog_limit = 3999);
+        assert!(message.contains("backlog_limit"), "{message}");
+    }
+
+    #[test]
     fn a_target_cannot_have_more_than_its_tenant() {
         let message = error_after(|config| config.dispatcher.delivery_slots_per_target = 51);
         assert!(message.contains("delivery_slots_per_target"), "{message}");

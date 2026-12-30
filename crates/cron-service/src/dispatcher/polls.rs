@@ -218,6 +218,7 @@ mod tests {
 
     use super::*;
     use crate::clock::TokioClock;
+    use crate::dispatcher::backlog::Limits;
     use crate::storage::{SHARD_COUNT, table_schema};
     use crate::test_support::{seconds, test_schedule};
 
@@ -237,7 +238,12 @@ mod tests {
             Arc::new(Random::from_seed(1)),
             metrics.clone(),
         );
-        let mut backlog = Backlog::new(1, 1, 1);
+        let mut backlog = Backlog::new(Limits {
+            slots_per_tenant: 1,
+            slots_per_target: 1,
+            slots_per_host: 1,
+            waiting: 1,
+        });
         let shows = |age: &str| {
             let line = format!("cron_oldest_due_seconds {age}\n");
             metrics.render().unwrap().contains(&line)

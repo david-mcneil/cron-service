@@ -283,6 +283,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   <li>
     Keep what was found in memory, and start a task for the next schedule whenever a slot is free.
     Tenants take turns, and each tenant, target and host has a limit.
+    So has the whole backlog, and what does not fit is found again by a later poll.
     Waiting changes nothing in the store.<span class="where"><a href="crates/cron-service/src/dispatcher/backlog/mod.rs"><code>dispatcher/backlog/mod.rs · add, next_to_deliver</code></a></span>
   </li>
   <li>Read the schedule again, because the index can be out of date.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · try_handle</code></a></span></li>
@@ -617,7 +618,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/dispatcher/backlog/turns.rs"><code>backlog/turns.rs</code></a></td>
-        <td>Whose turn it is. Tenants whose hosts are all busy are set aside until a slot for one of them is free.</td>
+        <td>Whose turn it is. Tenants with nothing due are not looked at, and those whose hosts are all busy are set aside until a slot for one of them is free.</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/dispatcher/backlog/tenant_queue.rs"><code>backlog/tenant_queue.rs</code></a></td>

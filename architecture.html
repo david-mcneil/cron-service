@@ -945,6 +945,8 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   </li>
   <li>
     What is kept in memory can be out of date, and can be lost.
+    A server keeps at most 100,000 events (<code>backlog_limit</code>).
+    When there are more, the tenant that has the most waiting gives one up, and a later poll finds it again.
     Before an event is claimed, its schedule is read again, and an event that never started is found by a later poll.
   </li>
   <li>
