@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -116,6 +116,7 @@ impl Dispatcher {
             delivery_timeout: settings.delivery_timeout,
             claim_length: settings.claim_length,
             failure_pause: settings.poll_interval,
+            slots_freed: Arc::new(Notify::new()),
         });
         Self {
             leases: ShardLeases::new(leases, settings.lease_length, clock.clone(), random.clone()),
@@ -184,6 +185,8 @@ impl Dispatcher {
                     Ok(()) = held_leases.changed() => {}
                     Some(found) = polls.next_finished() => backlog.add(found),
                     () = sleep_until(wake) => {}
+                    // This can be later than the end of the delivery.
+                    () = worker.slots_freed.notified() => {}
                     Some(result) = tasks.join_next() => log_panic(result),
                 }
             }

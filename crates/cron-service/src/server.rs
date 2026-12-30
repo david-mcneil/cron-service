@@ -80,7 +80,11 @@ impl Server {
         let schedules = Arc::new(ScheduleRepository::new(store.clone(), config.retention));
 
         let drain_timeout = config.dispatcher.drain_timeout;
-        let target = HttpTarget::new(config.api.target_policy, config.dispatcher.delivery_timeout)?;
+        let target = HttpTarget::new(
+            config.api.target_policy,
+            config.dispatcher.delivery_timeout,
+            config.dispatcher.max_in_flight_per_target,
+        )?;
         let dispatcher = Dispatcher::new(
             config.dispatcher,
             Dependencies {

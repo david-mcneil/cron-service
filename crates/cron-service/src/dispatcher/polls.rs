@@ -95,6 +95,7 @@ impl Polls {
         self.shards.retain(|shard, state| {
             held.contains(shard) || matches!(state.timing, Timing::InProgress)
         });
+        self.show_oldest_due();
         let now = Instant::now();
         for shard in held {
             let state = self.shards.entry(*shard).or_insert_with(|| Shard {
@@ -174,9 +175,15 @@ impl Polls {
         state.front_age = state
             .front
             .map_or(Duration::ZERO, |due_at| started.since(due_at));
+        self.show_oldest_due();
+        Some(found)
+    }
+
+    /// Also has to be called when shards leave. Otherwise a server that has
+    /// lost them all would show the age of an event for ever.
+    fn show_oldest_due(&self) {
         let oldest = self.shards.values().map(|state| state.front_age).max();
         self.metrics.oldest_due(oldest.unwrap_or_default());
-        Some(found)
     }
 }
 
@@ -194,5 +201,44 @@ impl Shard {
             }
             Timing::Waiting { usual, .. } => Some(usual),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kv::MemoryStore;
+
+    use super::*;
+    use crate::clock::TokioClock;
+    use crate::repository::table_schema;
+    use crate::test_support::{seconds, test_schedule};
+
+    #[tokio::test(start_paused = true)]
+    async fn the_oldest_event_is_forgotten_with_its_shard() {
+        let store = Arc::new(MemoryStore::new(table_schema("test")));
+        let schedules = Arc::new(ScheduleRepository::new(store, Duration::from_secs(60)));
+        let mut schedule = test_schedule("a");
+        schedule.progress = crate::domain::Progress::waiting_until(seconds(0));
+        schedules.create(&schedule, seconds(0)).await.unwrap();
+        let metrics = Metrics::new().unwrap();
+        let mut polls = Polls::new(
+            schedules,
+            Duration::from_secs(1),
+            10,
+            Arc::new(TokioClock::starting_at(seconds(60))),
+            Arc::new(Random::from_seed(1)),
+            metrics.clone(),
+        );
+        let mut backlog = Backlog::new(1, 1);
+        let shows = |age: &str| {
+            let line = format!("cron_oldest_due_seconds {age}\n");
+            metrics.render().unwrap().contains(&line)
+        };
+
+        polls.start_due(&(0..16).collect(), &mut backlog);
+        while polls.next_finished().await.is_some() {}
+        assert!(shows("60"));
+        polls.start_due(&BTreeSet::new(), &mut backlog);
+        assert!(shows("0"));
     }
 }

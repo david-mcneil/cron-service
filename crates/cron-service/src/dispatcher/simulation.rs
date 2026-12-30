@@ -735,6 +735,7 @@ async fn a_slow_shard_does_not_delay_the_others() {
 /// Fails at once, and for one tenant leaves something behind that goes on for
 /// a while, like the lookup of a name that does not resolve.
 struct LingeringTarget {
+    lingers: Duration,
     clock: Arc<dyn Clock>,
     lingering: Arc<AtomicU64>,
     most_lingering: AtomicU64,
@@ -752,9 +753,9 @@ impl Deliver for LingeringTarget {
         }
         let count = self.lingering.fetch_add(1, Relaxed) + 1;
         self.most_lingering.fetch_max(count, Relaxed);
-        let lingering = self.lingering.clone();
+        let (lingering, lingers) = (self.lingering.clone(), self.lingers);
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            tokio::time::sleep(lingers).await;
             lingering.fetch_sub(1, Relaxed);
             drop(slots);
         });
@@ -770,6 +771,7 @@ async fn work_left_behind_by_deliveries_counts_towards_the_limits() {
         create_many(&world, &format!("tenant-{time}"), 1, time).await;
     }
     let target = Arc::new(LingeringTarget {
+        lingers: Duration::from_secs(30),
         clock: world.clock.clone(),
         lingering: Arc::default(),
         most_lingering: AtomicU64::new(0),
@@ -780,9 +782,38 @@ async fn work_left_behind_by_deliveries_counts_towards_the_limits() {
         ..large_server()
     };
     let _server = world.start_server_with(target.clone(), settings);
+    sleep_until(&world, seconds(1010).plus(Duration::from_millis(500))).await;
+    // The deliveries have ended, and the metric shows why others wait.
+    assert_eq!(world.metrics.slots_in_use.get(), 50);
     sleep_until(&world, seconds(1070)).await;
     assert_eq!(target.most_lingering.load(Relaxed), 50);
     assert_eq!(target.others.lock().unwrap().len(), 60);
+}
+
+/// Otherwise the slot would stay idle until the next poll.
+#[tokio::test(start_paused = true)]
+async fn a_slot_that_is_freed_late_is_used_at_once() {
+    let world = World::new(1, true);
+    create_many(&world, "lingering", 10, 1000).await;
+    let target = Arc::new(LingeringTarget {
+        lingers: Duration::from_millis(200),
+        clock: world.clock.clone(),
+        lingering: Arc::default(),
+        most_lingering: AtomicU64::new(0),
+        others: Mutex::default(),
+    });
+    let one_at_a_time = Settings {
+        poll_interval: Duration::from_secs(60),
+        max_in_flight_per_target: 1,
+        ..large_server()
+    };
+    sleep_until(&world, seconds(990)).await;
+    let _server = world.start_server_with(target, one_at_a_time);
+    // Each takes at most 0.3 seconds with its store calls.
+    sleep_until(&world, seconds(1004)).await;
+    let text = world.metrics.render().unwrap();
+    let retried = "cron_attempts_total{outcome=\"retried\"} 10";
+    assert!(text.contains(retried), "{text}");
 }
 
 /// A clock that is set back once, by a tenth of a second.

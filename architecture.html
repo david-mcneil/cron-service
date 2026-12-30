@@ -374,7 +374,7 @@ ol.steps .where{display:block;font-size:.92rem}
   An event holds a slot from just before it is claimed until its outcome is stored.
   A slot is a count in the memory of the server.
   It is not a thread or a connection.
-  If a lookup of the target’s host name is still running when the event is done with, the slot stays in use until the lookup ends.
+  The slot stays in use for longer if a lookup of the target’s host name is still running, until the lookup ends, or if the target has not sent all of its answer, for up to a second.
   When no slot is free, due events wait.
 </p>
 <p>
@@ -1443,6 +1443,7 @@ ol.steps .where{display:block;font-size:.92rem}
           The tenant’s other targets and the other tenants keep their capacity.
           A free slot goes to the target of the tenant that has the fewest deliveries in progress, and targets with equally many take turns.
           Polls read past the waiting events, which are not written to and keep their due time.
+          A target that sends a status and never finishes its answer keeps its slot for one second.
           In a simulation with 3,000 events of one tenant and a target that took up to 9 seconds, another tenant’s event started less than 3 seconds late.
         </td>
         <td>

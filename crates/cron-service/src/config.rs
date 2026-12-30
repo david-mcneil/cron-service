@@ -10,6 +10,12 @@ use crate::delivery::TargetPolicy;
 use crate::dispatcher;
 use crate::domain::{END_MARGIN, Name};
 
+/// Each delivery may need a thread, see [`Config::blocking_threads`].
+const MOST_IN_FLIGHT: usize = 10_000;
+
+/// More than a process can have files open.
+const MOST_REQUESTS: usize = 1_000_000;
+
 /// For the lookups that the store's client makes, and for reading files.
 const OTHER_BLOCKING_THREADS: usize = 50;
 
@@ -276,6 +282,22 @@ impl ConfigFile {
         for (name, is_valid) in positive {
             require(is_valid, || format!("{name} must be greater than 0"))?;
         }
+        let at_most = [
+            (
+                "api.max_concurrent_requests",
+                api.max_concurrent_requests,
+                MOST_REQUESTS,
+            ),
+            ("api.max_connections", api.max_connections, MOST_REQUESTS),
+            (
+                "dispatcher.max_in_flight",
+                dispatcher.max_in_flight,
+                MOST_IN_FLIGHT,
+            ),
+        ];
+        for (name, value, most) in at_most {
+            require(value <= most, || format!("{name} must be at most {most}"))?;
+        }
         require((1..=1000).contains(&dispatcher.poll_limit), || {
             "dispatcher.poll_limit must be between 1 and 1000".to_owned()
         })?;
@@ -481,6 +503,25 @@ mod tests {
         assert!(message.contains("max_in_flight"), "{message}");
         let message = error_after(|config| config.api.requests_per_second = f64::NAN);
         assert!(message.contains("requests_per_second"), "{message}");
+    }
+
+    #[test]
+    fn enormous_limits_are_errors() {
+        for (name, change) in [
+            ("max_in_flight", |file: &mut ConfigFile| {
+                file.dispatcher.max_in_flight = usize::MAX;
+            }),
+            ("max_connections", |file: &mut ConfigFile| {
+                file.api.max_connections = usize::MAX;
+            }),
+            ("max_concurrent_requests", |file: &mut ConfigFile| {
+                file.api.max_concurrent_requests = usize::MAX;
+            }),
+        ] as [(&str, fn(&mut ConfigFile)); 3]
+        {
+            let message = error_after(change);
+            assert!(message.contains(name) && message.contains("at most"));
+        }
     }
 
     /// The largest numbers that the file can hold must not cause a panic.

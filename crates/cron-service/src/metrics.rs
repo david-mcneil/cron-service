@@ -19,7 +19,9 @@ pub struct Metrics {
     oldest_due: Gauge,
     /// Attempts by outcome.
     attempts: IntCounterVec,
-    pub in_flight: IntGauge,
+    /// Slots can stay in use after a delivery has ended, see
+    /// [`HeldSlots`](crate::delivery::HeldSlots).
+    pub slots_in_use: IntGauge,
     /// Added up over all servers, this is at least the number of shards while
     /// the service is healthy. Less means that nobody polls some of them.
     pub shards_held: IntGauge,
@@ -82,7 +84,7 @@ impl Metrics {
             Opts::new("cron_attempts_total", "Delivery attempts by outcome"),
             &["outcome"],
         )?;
-        let in_flight = IntGauge::new("cron_in_flight", "Schedules being worked on now")?;
+        let slots_in_use = IntGauge::new("cron_in_flight", "Delivery slots in use now")?;
         let shards_held = IntGauge::new("cron_shards_held", "Shards this server polls")?;
         let polls = IntCounterVec::new(
             Opts::new("cron_shard_polls_total", "Polls of a shard by result"),
@@ -95,7 +97,7 @@ impl Metrics {
         registry.register(Box::new(start_delay.clone()))?;
         registry.register(Box::new(oldest_due.clone()))?;
         registry.register(Box::new(attempts.clone()))?;
-        registry.register(Box::new(in_flight.clone()))?;
+        registry.register(Box::new(slots_in_use.clone()))?;
         registry.register(Box::new(shards_held.clone()))?;
         registry.register(Box::new(polls.clone()))?;
         registry.register(Box::new(requests.clone()))?;
@@ -104,7 +106,7 @@ impl Metrics {
             start_delay,
             oldest_due,
             attempts,
-            in_flight,
+            slots_in_use,
             shards_held,
             polls,
             requests,

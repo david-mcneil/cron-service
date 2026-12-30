@@ -1,13 +1,15 @@
+use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::{CONTENT_TYPE, HeaderName};
+use reqwest::header::{CONNECTION, CONTENT_TYPE, HeaderName};
 use reqwest::{Client, Response, StatusCode, redirect, retry};
 use serde::de::IgnoredAny;
+use tokio::time::Instant;
 
 use super::{Deliver, DeliveryError, HeldSlots, TargetPolicy};
 use crate::domain::Schedule;
@@ -26,12 +28,13 @@ const MAX_IGNORED_BODY_TIME: Duration = Duration::from_secs(1);
 /// not for the whole delivery timeout, and the event can go to another server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Idle connections kept per target host.
-const MAX_IDLE_CONNECTIONS: usize = 4;
-
 /// Many servers close a connection that has been idle for five seconds or
 /// more. An event sent at that moment would be lost, and use up an attempt.
 const MAX_IDLE_TIME: Duration = Duration::from_secs(4);
+
+/// How many hosts can have idle connections. Without a limit, events that all
+/// go to different hosts could use up the files that the process may have open.
+const MAX_KEPT_HOSTS: usize = 100;
 
 tokio::task_local! {
     /// The slots of the delivery that the current task is making. reqwest calls
@@ -44,16 +47,24 @@ tokio::task_local! {
 pub struct HttpTarget {
     client: Client,
     policy: TargetPolicy,
+    kept_hosts: KeptHosts,
 }
 
 impl HttpTarget {
-    pub fn new(policy: TargetPolicy, timeout: Duration) -> Result<Self, reqwest::Error> {
-        Self::with_look_up(policy, timeout, look_up)
+    /// Keeps up to `max_idle` connections to each host for the next events. If
+    /// that is less than the deliveries it gets at once, most are not reused.
+    pub fn new(
+        policy: TargetPolicy,
+        timeout: Duration,
+        max_idle: usize,
+    ) -> Result<Self, reqwest::Error> {
+        Self::with_look_up(policy, timeout, max_idle, look_up)
     }
 
     fn with_look_up(
         policy: TargetPolicy,
         timeout: Duration,
+        max_idle: usize,
         look_up: LookUp,
     ) -> Result<Self, reqwest::Error> {
         let client = Client::builder()
@@ -67,10 +78,14 @@ impl HttpTarget {
             // A proxy would look up names itself, which bypasses the policy.
             .no_proxy()
             .dns_resolver(Arc::new(PolicyResolver { policy, look_up }))
-            .pool_max_idle_per_host(MAX_IDLE_CONNECTIONS)
+            .pool_max_idle_per_host(max_idle)
             .pool_idle_timeout(MAX_IDLE_TIME)
             .build()?;
-        Ok(Self { client, policy })
+        Ok(Self {
+            client,
+            policy,
+            kept_hosts: KeptHosts::default(),
+        })
     }
 }
 
@@ -85,7 +100,7 @@ impl Deliver for HttpTarget {
             .check_url(&target.url)
             .map_err(|error| DeliveryError::Permanent(error.to_string()))?;
 
-        let request = self
+        let mut request = self
             .client
             .post(target.url.clone())
             .header(CONTENT_TYPE, content_type(&target.input))
@@ -93,17 +108,47 @@ impl Deliver for HttpTarget {
             .header(SCHEDULE_NAME, schedule.name.as_str())
             .header(SCHEDULE_ATTEMPT, schedule.progress.attempts)
             .body(target.input.clone());
+        if !self.kept_hosts.admit(target.host(), Instant::now()) {
+            request = request.header(CONNECTION, "close");
+        }
         let response = SLOTS
-            .scope(slots, request.send())
+            .scope(slots.clone(), request.send())
             .await
             .map_err(|error| describe(&error))?;
         let status = response.status();
         // Only the status matters, so the outcome does not wait for the body.
-        tokio::spawn(tokio::time::timeout(
-            MAX_IGNORED_BODY_TIME,
-            discard_body(response),
-        ));
+        // The slots do. Otherwise targets that never send all of it could use
+        // up the files that the process may have open.
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(MAX_IGNORED_BODY_TIME, discard_body(response)).await;
+            drop(slots);
+        });
         classify(status)
+    }
+}
+
+/// The hosts whose connections are kept for the next event, with the time of
+/// the last one.
+#[derive(Default)]
+struct KeptHosts(Mutex<HashMap<String, Instant>>);
+
+impl KeptHosts {
+    /// Whether to keep the connection of an event that is sent to `host` now.
+    /// If there is no room, the connection closes after its answer.
+    fn admit(&self, host: &str, now: Instant) -> bool {
+        let mut hosts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(last_used) = hosts.get_mut(host) {
+            *last_used = now;
+            return true;
+        }
+        if hosts.len() >= MAX_KEPT_HOSTS {
+            hosts.retain(|_, last_used| now.duration_since(*last_used) < MAX_IDLE_TIME);
+        }
+        if hosts.len() >= MAX_KEPT_HOSTS {
+            return false;
+        }
+        hosts.insert(host.to_owned(), now);
+        true
     }
 }
 
@@ -236,7 +281,7 @@ mod tests {
     }
 
     fn local_target() -> HttpTarget {
-        HttpTarget::new(TargetPolicy::Any, Duration::from_secs(10)).unwrap()
+        HttpTarget::new(TargetPolicy::Any, Duration::from_secs(10), 10).unwrap()
     }
 
     #[tokio::test]
@@ -315,7 +360,7 @@ mod tests {
             "/",
             post(async || tokio::time::sleep(Duration::from_secs(60)).await),
         );
-        let impatient = HttpTarget::new(TargetPolicy::Any, Duration::from_millis(100)).unwrap();
+        let impatient = HttpTarget::new(TargetPolicy::Any, Duration::from_millis(100), 10).unwrap();
         let slow = impatient
             .deliver(&schedule_to(&serve(router).await), no_slots())
             .await;
@@ -361,6 +406,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_some_hosts_keep_their_connections() {
+        let (sender, mut received) = mpsc::channel::<HeaderMap>(1);
+        let router = Router::new().route(
+            "/",
+            post(async move |headers: HeaderMap| sender.send(headers).await.unwrap()),
+        );
+        let schedule = schedule_to(&serve(router).await);
+        let target = local_target();
+        let now = Instant::now();
+        for number in 0..MAX_KEPT_HOSTS {
+            assert!(target.kept_hosts.admit(&format!("{number}.example"), now));
+        }
+        target.deliver(&schedule, no_slots()).await.unwrap();
+        assert_eq!(received.recv().await.unwrap()["connection"], "close");
+
+        // The others have not been used for a while and make room.
+        let later = now + MAX_IDLE_TIME;
+        assert!(target.kept_hosts.admit("0.example", later));
+        assert!(target.kept_hosts.admit("new.example", later));
+        assert_eq!(target.kept_hosts.0.lock().unwrap().len(), 2);
+        target.deliver(&schedule, no_slots()).await.unwrap();
+        assert!(!received.recv().await.unwrap().contains_key("connection"));
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_answer_keeps_its_slots_for_a_while() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 4096]).await.unwrap();
+            let start = b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\n";
+            stream.write_all(start).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let slots = no_slots();
+        let started = std::time::Instant::now();
+        let result = local_target()
+            .deliver(&schedule_to(&url), slots.clone())
+            .await;
+        assert_eq!(result, Ok(()));
+        assert!(started.elapsed() < MAX_IGNORED_BODY_TIME);
+        assert_eq!(Arc::strong_count(&slots), 2);
+        while Arc::strong_count(&slots) > 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(started.elapsed() >= MAX_IGNORED_BODY_TIME);
+    }
+
+    #[tokio::test]
+    async fn as_many_connections_as_deliveries_are_reused() {
+        use axum::extract::ConnectInfo;
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+        use tokio::sync::Barrier;
+
+        // Nobody gets an answer until all ten have asked, so each round needs
+        // ten connections.
+        let (seen, all_here) = (Arc::new(Mutex::new(HashSet::new())), Barrier::new(10));
+        let (connections, all_here) = (seen.clone(), Arc::new(all_here));
+        let router = Router::new().route(
+            "/",
+            post(async move |ConnectInfo(from): ConnectInfo<SocketAddr>| {
+                connections.lock().unwrap().insert(from);
+                all_here.wait().await;
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let service = router.into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, service).await });
+
+        let (target, schedule) = (local_target(), schedule_to(&url));
+        for _ in 0..5 {
+            let round = (0..10).map(|_| target.deliver(&schedule, no_slots()));
+            for result in futures_util::future::join_all(round).await {
+                result.unwrap();
+            }
+            // Until all connections are idle again.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(seen.lock().unwrap().len(), 10);
+    }
+
+    #[tokio::test]
     async fn a_lookup_keeps_its_slots_until_it_ends() {
         static MAY_END: AtomicBool = AtomicBool::new(false);
         fn hang(_: &str) -> io::Result<Vec<SocketAddr>> {
@@ -369,7 +501,7 @@ mod tests {
             }
             Err(io::ErrorKind::TimedOut.into())
         }
-        let target = HttpTarget::with_look_up(TargetPolicy::Any, Duration::from_secs(10), hang);
+        let target = HttpTarget::with_look_up(TargetPolicy::Any, Duration::from_secs(10), 10, hang);
         let (target, slots) = (target.unwrap(), no_slots());
         let schedule = schedule_to("http://hanging.example/");
         let delivery = target.deliver(&schedule, slots.clone());
@@ -387,7 +519,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_policy_is_checked_again_at_delivery() {
-        let target = HttpTarget::new(TargetPolicy::Public, Duration::from_secs(1)).unwrap();
+        let target = HttpTarget::new(TargetPolicy::Public, Duration::from_secs(1), 10).unwrap();
         let result = target
             .deliver(&schedule_to("https://10.0.0.1/"), no_slots())
             .await;

@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kv::KvError;
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::{Notify, OwnedSemaphorePermit};
 
 use super::backlog::Started;
 use crate::clock::Clock;
@@ -35,6 +35,8 @@ pub struct Worker {
     pub claim_length: Duration,
     /// How long a slot stays occupied after the store has failed.
     pub failure_pause: Duration,
+    /// Is told whenever slots have become free.
+    pub slots_freed: Arc<Notify>,
 }
 
 /// What became of an entry of the due index.
@@ -55,10 +57,7 @@ impl Worker {
     /// makes only a few calls per pause, so the load on a store in trouble does
     /// not depend on how much is due.
     pub async fn handle(&self, started: Started, server_slot: OwnedSemaphorePermit) {
-        let slots: HeldSlots = Arc::new((server_slot, started.slots()));
-        self.metrics.in_flight.inc();
-        // Also runs if the task is aborted or panics.
-        let _in_flight = OnDrop(|| self.metrics.in_flight.dec());
+        let slots = self.hold(server_slot, &started);
         match self.try_handle(&started.due, &slots).await {
             // After a conflict, another server or a caller has changed it.
             Ok(Outcome::Settled) | Err(RepositoryError::Store(KvError::Conflict)) => {
@@ -76,6 +75,20 @@ impl Worker {
                 tokio::time::sleep(self.random.around(self.failure_pause)).await;
             }
         }
+    }
+
+    /// Puts the slots of a delivery together, so that they are counted and
+    /// become free as one.
+    fn hold(&self, server_slot: OwnedSemaphorePermit, started: &Started) -> HeldSlots {
+        self.metrics.slots_in_use.inc();
+        let (slots_in_use, freed) = (self.metrics.slots_in_use.clone(), self.slots_freed.clone());
+        let when_free = OnDrop(move || {
+            slots_in_use.dec();
+            freed.notify_one();
+        });
+        // Rust drops these in order, so the slots are free before anybody is
+        // told.
+        Arc::new((server_slot, started.slots(), when_free))
     }
 
     async fn try_handle(
