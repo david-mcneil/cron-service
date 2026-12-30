@@ -314,10 +314,13 @@ impl ScheduleService {
                 }
                 Change::Everything(updated) => {
                     let replaced = self.schedules.replace(&stored, &updated, now).await;
-                    replaced.map(|()| {
+                    // Without an answer, the update may have been stored all the
+                    // same. A repeat of the call would then have nothing to
+                    // report. If it was not stored, a run can be counted twice.
+                    if matches!(replaced, Ok(()) | Err(StorageError::Unavailable(_))) {
                         self.report_left_out(&stored.schedule, &updated, now);
-                        *updated
-                    })
+                    }
+                    replaced.map(|()| *updated)
                 }
             };
             match result {
@@ -375,7 +378,7 @@ mod tests {
 
     use super::*;
     use crate::domain::{Recurrence, State};
-    use crate::storage::table_schema;
+    use crate::storage::{Trouble, TroubledStore, table_schema};
     use crate::test_support::{name, name as test_name, seconds, test_request};
 
     struct ManualClock(Mutex<Timestamp>);
@@ -394,6 +397,7 @@ mod tests {
 
     struct Fixture {
         clock: Arc<ManualClock>,
+        store: Arc<TroubledStore>,
         schedules: Arc<ScheduleStorage>,
         metrics: Metrics,
         service: ScheduleService,
@@ -402,14 +406,17 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let clock = Arc::new(ManualClock(Mutex::new(seconds(0))));
-            let store = Arc::new(MemoryStore::new(table_schema("test")).with_clock(|| UNIX_EPOCH));
-            let schedules = Arc::new(ScheduleStorage::new(store, Duration::from_secs(1000)));
+            let store = MemoryStore::new(table_schema("test")).with_clock(|| UNIX_EPOCH);
+            let store = Arc::new(TroubledStore::new(store));
+            let retention = Duration::from_secs(1000);
+            let schedules = Arc::new(ScheduleStorage::new(store.clone(), retention));
             let random = Arc::new(Random::from_seed(1));
             let metrics = Metrics::new().unwrap();
             let service =
                 ScheduleService::new(schedules.clone(), clock.clone(), random, metrics.clone());
             Self {
                 clock,
+                store,
                 schedules,
                 metrics,
                 service,
@@ -674,6 +681,37 @@ mod tests {
             let text = fixture.metrics.render().unwrap();
             assert!(text.contains(r#"cron_runs_left_out_total{reason="update"} 1"#));
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_an_update_leaves_out_is_counted_even_if_the_answer_is_lost() {
+        let fixture = Fixture::new();
+        let request = |minute: u32| {
+            let mut request = test_request(seconds(0));
+            request.timing = Timing::Recurring(Recurrence {
+                rule: format!("cron({minute} * * * ? *)").try_into().unwrap(),
+                start: None,
+                end: None,
+                window_minutes: 50,
+            });
+            request
+        };
+        let (tenant, name) = (test_name("acme"), test_name("a"));
+        let created = fixture
+            .service
+            .create(tenant.clone(), name.clone(), request(0), None);
+        created.await.unwrap();
+        fixture.clock.set(seconds(1));
+        let update = async || {
+            let updated = fixture.service.update(&tenant, &name, request(30));
+            updated.await.map(|schedule| schedule.time())
+        };
+        fixture.store.set(Trouble::UpdatesLoseTheirAnswers);
+        assert!(matches!(update().await, Err(ServiceError::Unavailable(_))));
+        fixture.store.set(Trouble::None);
+        assert_eq!(update().await, Ok(seconds(1800)));
+        let text = fixture.metrics.render().unwrap();
+        assert!(text.contains(r#"cron_runs_left_out_total{reason="update"} 1"#));
     }
 
     #[tokio::test]

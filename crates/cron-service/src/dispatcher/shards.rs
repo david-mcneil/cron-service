@@ -329,17 +329,11 @@ fn quotas<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-
-    use async_trait::async_trait;
-    use kv::{
-        Attributes, Changes, Condition, IndexPage, IndexQuery, Key, KvError, KvStore, MemoryStore,
-        Page, PartitionQuery, StoredItem,
-    };
+    use kv::MemoryStore;
 
     use super::*;
     use crate::clock::TokioClock;
-    use crate::storage::table_schema;
+    use crate::storage::{Trouble, TroubledStore, table_schema};
     use crate::test_support::seconds;
 
     const LEASE: Duration = Duration::from_secs(15);
@@ -513,59 +507,10 @@ mod tests {
         }
     }
 
-    /// Lets every write fail once `is_full` is set, as if the table was throttled.
-    struct Throttled {
-        store: Arc<MemoryStore>,
-        is_full: AtomicBool,
-    }
-
-    #[async_trait]
-    impl KvStore for Throttled {
-        async fn get(&self, key: &Key) -> Result<Option<StoredItem>, KvError> {
-            self.store.get(key).await
-        }
-
-        async fn query(&self, query: &PartitionQuery) -> Result<Page, KvError> {
-            self.store.query(query).await
-        }
-
-        async fn query_index(&self, query: &IndexQuery) -> Result<IndexPage, KvError> {
-            self.store.query_index(query).await
-        }
-
-        async fn put(
-            &self,
-            key: &Key,
-            attributes: Attributes,
-            condition: Condition,
-        ) -> Result<Version, KvError> {
-            if self.is_full.load(Relaxed) {
-                return Err(KvError::Unavailable("throttled".to_owned()));
-            }
-            self.store.put(key, attributes, condition).await
-        }
-
-        async fn update(
-            &self,
-            key: &Key,
-            changes: Changes,
-            version: &Version,
-        ) -> Result<Version, KvError> {
-            self.store.update(key, changes, version).await
-        }
-
-        async fn delete(&self, key: &Key, version: &Version) -> Result<(), KvError> {
-            self.store.delete(key, version).await
-        }
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_failed_renewal_does_not_count_as_a_change() {
         let fixture = Fixture::new();
-        let store = Arc::new(Throttled {
-            store: fixture.store.clone(),
-            is_full: AtomicBool::new(false),
-        });
+        let store = Arc::new(TroubledStore::new(fixture.store.clone()));
         let mut server = ShardLeases {
             storage: LeaseStorage::new(store.clone()),
             ..fixture.server()
@@ -573,7 +518,7 @@ mod tests {
         let now = fixture.clock.now();
         assert_eq!(server.refresh(now).await, Ok(true));
         assert_eq!(server.refresh(now).await, Ok(false));
-        store.is_full.store(true, Relaxed);
+        store.set(Trouble::PutsFail);
         assert_eq!(server.refresh(now).await, Ok(false));
         assert_eq!(held_now(&server).len(), 16);
     }

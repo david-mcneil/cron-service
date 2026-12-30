@@ -50,6 +50,8 @@ mod schedules;
 mod targets;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod troubled_store;
 
 use std::collections::BTreeMap;
 
@@ -66,6 +68,8 @@ pub use host_rules::HostRuleStorage;
 pub use leases::{Lease, LeaseStorage, Leases, Presence};
 pub use schedules::{CreateOutcome, ScheduleStorage, StoredSchedule};
 pub use targets::TargetStorage;
+#[cfg(test)]
+pub use troubled_store::{Trouble, TroubledStore};
 
 /// How many parts the due index is split into. Servers divide the shards
 /// between them, and a store's limits on one index key apply to each shard.

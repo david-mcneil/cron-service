@@ -308,7 +308,7 @@ target/release/cron-service serve --config config.toml
 | `cron_delivery_seconds` | histogram | How long targets took to answer an attempt, or until it was given up |
 | `cron_shards_held` | gauge | Shards that this server polls |
 | `cron_shard_polls_total` | counter by `result` | Polls that worked or failed |
-| `cron_api_requests_total` | counter by `status` | API requests |
+| `cron_api_requests_total` | counter by `status` | API requests, without those that have an unknown path or an unsupported method |
 | `cron_api_request_seconds` | histogram | How long API requests took |
 | `cron_log_lines_dropped_total` | counter | Log lines that were dropped because standard error was not read fast enough |
 | `cron_store_call_seconds` | histogram by `operation` and `result` | How long calls to the store took. The result `conflict` is normal: another server or request changed the item first |
@@ -319,7 +319,7 @@ If events start late, `cron_delivery_slots_in_use` at its limit points to slow t
 
 Logs go to standard error, as JSON from `serve` and as plain text from `dev`. `RUST_LOG` sets the level, for example `RUST_LOG=warn`. The default is `info`, which logs:
 
-- **`handled a request`** for each API request, with the tenant if the key was valid, the method, path, status and duration.
+- **`handled a request`** for each API request except those with an unknown path or an unsupported method, with the tenant if the key was valid, the method, path, status and duration.
 - **`attempted delivery`** for each attempt, with the tenant, schedule, event ID, host of the target, attempt number, outcome, duration and error. The event ID is also sent to the target, so one ID finds the event on both sides.
 - **`the shards of this server changed`**, with the shards that it now has.
 - **`an update left out runs that had not started`**, with the tenant, the schedule and how many.

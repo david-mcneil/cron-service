@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::join;
 use thiserror::Error;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
@@ -181,8 +182,6 @@ impl Targets {
             // The tenant has returned an earlier code since the list was read.
             return Ok(confirmed);
         }
-        // Whoever adds targets also clears up, so they cannot pile up.
-        self.storage.delete_expired(tenant, &expired).await;
         let message = Target {
             input: message(&url, &code),
             url,
@@ -192,7 +191,11 @@ impl Targets {
         let sending = self
             .delivery
             .send(tenant, &message, &id, Default::default(), slots);
-        let sent = tokio::time::timeout(CODE_TIMEOUT, sending).await;
+        let sending = tokio::time::timeout(CODE_TIMEOUT, sending);
+        // Whoever adds targets also clears up, so they cannot pile up. The code
+        // does not wait for that, because the caller has little time.
+        let clearing_up = self.storage.delete_expired(tenant, &expired);
+        let (sent, ()) = join(sending, clearing_up).await;
         let no_answer = || DeliveryError::Temporary("the target did not answer in time".to_owned());
         let sent = sent.unwrap_or_else(|_| Err(no_answer()));
         let host = message.host();
@@ -287,13 +290,14 @@ fn message(url: &Url, code: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use kv::MemoryStore;
+    use kv::{KvStore, MemoryStore};
+    use tokio::net::TcpListener;
 
     use super::*;
     use crate::clock::TokioClock;
     use crate::delivery::{AllowedAddresses, Dependencies, Settings};
     use crate::signing::Signer;
-    use crate::storage::table_schema;
+    use crate::storage::{Trouble, TroubledStore, table_schema};
     use crate::test_support::{name, seconds};
 
     fn new_targets() -> Targets {
@@ -301,6 +305,13 @@ mod tests {
     }
 
     fn new_targets_with(is_required: bool) -> Targets {
+        // The store deletes what has expired by its own clock.
+        let store = MemoryStore::new(table_schema("test"));
+        let store = store.with_clock(|| std::time::UNIX_EPOCH);
+        new_targets_in(Arc::new(store), is_required)
+    }
+
+    fn new_targets_in(store: Arc<dyn KvStore>, is_required: bool) -> Targets {
         let policy = TargetPolicy::with(AllowedAddresses::Any);
         let clock = Arc::new(TokioClock::starting_at(seconds(1000)));
         let random = Arc::new(Random::from_seed(1));
@@ -315,12 +326,8 @@ mod tests {
             random: random.clone(),
         };
         let delivery = HttpDelivery::new(&settings, dependencies).unwrap();
-        // The store deletes what has expired by its own clock.
-        let store = MemoryStore::new(table_schema("test"));
-        let store = store.with_clock(|| std::time::UNIX_EPOCH);
-        let storage = TargetStorage::new(Arc::new(store));
         Targets::new(
-            storage,
+            TargetStorage::new(store),
             Arc::new(delivery),
             policy,
             is_required,
@@ -383,6 +390,32 @@ mod tests {
         assert_eq!(expired, vec![]);
         assert_eq!(valid.len(), 1);
         assert_eq!(valid[0].url, url);
+    }
+
+    #[tokio::test]
+    async fn a_code_does_not_wait_for_the_deletion_of_expired_targets() {
+        let store = MemoryStore::new(table_schema("test"));
+        let store = TroubledStore::new(store.with_clock(|| std::time::UNIX_EPOCH));
+        store.set(Trouble::DeletesHang);
+        let (targets, tenant) = (new_targets_in(Arc::new(store), true), name("a"));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let url: Url = format!("http://{address}/new").parse().unwrap();
+        let expired = RegisteredTarget {
+            url: url.join("old").unwrap(),
+            created_at: seconds(0),
+            state: Registration::Pending {
+                code_hash: String::new(),
+                expires_at: seconds(1000),
+            },
+        };
+        let put = targets.storage.put_unless_confirmed(&tenant, &expired);
+        put.await.unwrap();
+        let arrival = tokio::time::timeout(Duration::from_secs(10), listener.accept());
+        tokio::select! {
+            arrived = arrival => assert!(arrived.is_ok(), "no code was sent"),
+            ended = targets.register(&tenant, url) => panic!("{ended:?}"),
+        }
     }
 
     /// Other paths and ports of the host make no difference, and neither do other
