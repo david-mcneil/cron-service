@@ -255,13 +255,20 @@ impl Dispatcher {
         let work = async {
             // Dropping the set aborts its tasks.
             let mut tasks = JoinSet::new();
+            let (mut leases_changed, mut first_lease_end) = (true, None);
             // Everything that calls the store or a target runs beside this loop,
             // so nothing slow can keep a due event from starting.
             while !stop.is_cancelled() {
                 let now = clock.now();
-                let held = held_leases.borrow_and_update().at(now);
-                metrics.shards_held.set(held.len() as i64);
-                polls.start_due(&held, &mut backlog);
+                if leases_changed || first_lease_end.is_some_and(|end| end <= now) {
+                    leases_changed = false;
+                    let leases = held_leases.borrow_and_update();
+                    first_lease_end = leases.next_end(now);
+                    let held = leases.at(now);
+                    metrics.shards_held.set(held.len() as i64);
+                    polls.hold(held);
+                }
+                polls.start_due(&mut backlog);
                 // This is the only place that starts deliveries, so none starts
                 // once the server has been told to stop.
                 while let Ok(server_slot) = delivery_slots.clone().try_acquire_owned()
@@ -284,7 +291,7 @@ impl Dispatcher {
                 tokio::select! {
                     biased;
                     () = stop.cancelled() => {}
-                    Ok(()) = held_leases.changed() => {}
+                    Ok(()) = held_leases.changed() => leases_changed = true,
                     Some(found) = polls.next_finished() => backlog.add(found),
                     () = sleep_until(wake) => {}
                     // This can be later than the end of the delivery.

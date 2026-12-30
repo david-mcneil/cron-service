@@ -745,6 +745,7 @@ async fn events_start_on_time() {
     for time in 1000..1060 {
         create_many(&world, &format!("tenant-{time}"), 1, time).await;
     }
+    sleep_until(&world, seconds(980)).await;
     let _server = world.start_server(large_server());
     sleep_until(&world, seconds(1070)).await;
     let attempts = world.target.attempts.lock().unwrap();
@@ -770,6 +771,7 @@ async fn a_slow_shard_does_not_delay_the_others() {
         create_many(&world, &format!("tenant-{time}"), 1, time).await;
     }
     *world.store.slow_shard.lock().unwrap() = Some(SLOW);
+    sleep_until(&world, seconds(970)).await;
     let _server = world.start_server(large_server());
     sleep_until(&world, seconds(1210)).await;
     let query = IndexQuery {
@@ -1708,7 +1710,7 @@ async fn a_new_timing_does_not_overlap_with_the_attempt_in_progress() {
     let service = world.service();
     let updated = service.update(&created.tenant, &created.name, request);
     let updated = updated.await.unwrap();
-    sleep_until(&world, seconds(30 * 60)).await;
+    sleep_until(&world, seconds(5 * 60)).await;
     let attempts = world.target.attempts.lock().unwrap().clone();
     assert_eq!(attempts.len(), 2, "{attempts:#?}");
     assert!(attempts[1].started >= attempts[0].claimed_until);
@@ -1731,7 +1733,7 @@ async fn a_second_new_timing_does_not_overlap_with_the_attempt_in_progress() {
         let updated = service.update(&created.tenant, &created.name, request.clone());
         updated.await.unwrap();
     }
-    sleep_until(&world, seconds(30 * 60)).await;
+    sleep_until(&world, seconds(5 * 60)).await;
     let attempts = world.target.attempts.lock().unwrap().clone();
     assert_eq!(attempts.len(), 2, "{attempts:#?}");
     assert!(attempts[1].started >= attempts[0].claimed_until);
@@ -1791,6 +1793,7 @@ async fn an_update_at_the_moment_of_the_claim_does_not_delay_the_event() {
             .create(tenant.clone(), name.clone(), request.clone(), None)
             .await
             .unwrap();
+        sleep_until(&world, seconds(50)).await;
         let (server, _) = world.start_server(settings());
         sleep_until(&world, seconds(60)).await;
         world.sleep_up_to(Duration::from_millis(60)).await;

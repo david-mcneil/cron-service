@@ -65,9 +65,9 @@ pub struct Backlog {
     upcoming: BTreeSet<(Timestamp, DueTarget)>,
     /// How many schedules each tenant has waiting, to find the one with the most.
     by_length: BTreeSet<(usize, Name)>,
-    /// For each shard, the targets of which it has schedules that could not be
-    /// kept.
-    cut_short: BTreeMap<u32, BTreeSet<DueTarget>>,
+    /// The targets of which not every schedule could be kept, each with the
+    /// shards that have the others.
+    cut_short: BTreeMap<DueTarget, BTreeSet<u32>>,
     /// The shards that have schedules for which the backlog had no room.
     left_over: BTreeSet<u32>,
     turns: Turns,
@@ -153,8 +153,8 @@ impl Backlog {
             if let Some(target) = self.too_long(target) {
                 // This may be another one than `due`, and from another shard.
                 if let Some(dropped) = self.change(&target, |queue| queue.pop_last(&target)) {
-                    let cut_short = self.cut_short.entry(dropped.shard).or_default();
-                    cut_short.insert(target);
+                    let shards = self.cut_short.entry(target).or_default();
+                    shards.insert(dropped.shard);
                 }
             }
         }
@@ -216,41 +216,38 @@ impl Backlog {
         }
     }
 
-    /// Whether slots may be idle until the next poll of the shard, although it
-    /// has more: either a target has run out of waiting schedules, or the backlog
-    /// had no room and is half empty by now.
-    pub fn has_run_dry(&self, shard: u32) -> bool {
-        if self.left_over.contains(&shard) && self.len <= self.limit / 2 {
-            return true;
-        }
-        self.cut_short
-            .get(&shard)
-            .into_iter()
-            .flatten()
-            .any(|target| {
-                !self.has_waiting(target)
-                    && self.tenants.has_free(&target.tenant)
-                    && self.targets.has_free(target)
-                    && self.hosts.has_free(&target.host)
-            })
+    /// The shards that have more, although slots may be idle until the next poll
+    /// of them: either a target has run out of waiting schedules, or the backlog
+    /// had no room and is half empty by now. Some shards can come twice.
+    pub fn dry_shards(&self) -> impl Iterator<Item = u32> {
+        let has_room = self.len <= self.limit / 2;
+        let left_over = self.left_over.iter().filter(move |_| has_room);
+        let cut_short = self.cut_short.iter();
+        let run_dry = cut_short.filter(|(target, _)| self.has_run_dry(target));
+        run_dry
+            .flat_map(|(_, shards)| shards)
+            .chain(left_over)
+            .copied()
     }
 
-    fn has_waiting(&self, target: &DueTarget) -> bool {
-        self.waiting
-            .get(&target.tenant)
-            .is_some_and(|queue| queue.len_of(target) > 0)
+    fn has_run_dry(&self, target: &DueTarget) -> bool {
+        !has_waiting(&self.waiting, target)
+            && self.tenants.has_free(&target.tenant)
+            && self.targets.has_free(target)
+            && self.hosts.has_free(&target.host)
     }
 
-    /// To be called before each poll of a shard, which answers what
-    /// `has_run_dry` asked.
+    /// To be called before each poll of a shard, which finds what
+    /// [`dry_shards`](Self::dry_shards) asked for.
     pub fn prepare_for_poll(&mut self, shard: u32) {
         self.left_over.remove(&shard);
-        if let Some(mut cut_short) = self.cut_short.remove(&shard) {
-            cut_short.retain(|target| self.has_waiting(target));
-            if !cut_short.is_empty() {
-                self.cut_short.insert(shard, cut_short);
+        let waiting = &self.waiting;
+        self.cut_short.retain(|target, shards| {
+            if !has_waiting(waiting, target) {
+                shards.remove(&shard);
             }
-        }
+            !shards.is_empty()
+        });
         // Going through all of them for every shard would be wasteful.
         let now = Instant::now();
         if now >= self.next_cleanup {
@@ -351,6 +348,11 @@ impl Backlog {
     }
 }
 
+fn has_waiting(waiting: &BTreeMap<Name, TenantQueue>, target: &DueTarget) -> bool {
+    let queue = waiting.get(&target.tenant);
+    queue.is_some_and(|queue| queue.len_of(target) > 0)
+}
+
 impl Started {
     /// A share of the slots, for work that may go on after this has ended.
     pub fn slots(&self) -> Arc<DeliverySlots> {
@@ -418,6 +420,10 @@ mod tests {
         let mut due = due(tenant, id);
         due.target.host = host.to_owned();
         due
+    }
+
+    fn has_run_dry(backlog: &Backlog, shard: u32) -> bool {
+        backlog.dry_shards().any(|dry| dry == shard)
     }
 
     fn all(found: &[(&str, u32)]) -> Vec<DueSchedule> {
@@ -529,13 +535,13 @@ mod tests {
         backlog.add((0..30).rev().map(|id| due("a", id)));
         assert_eq!(backlog.waiting[&name("a")].len(), WAITING_PER_SLOT);
         for id in 0..WAITING_PER_SLOT as u32 {
-            assert!(!backlog.has_run_dry(0));
+            assert!(!has_run_dry(&backlog, 0));
             assert_eq!(backlog.next_to_deliver(LATER).unwrap().due, due("a", id));
         }
-        assert!(backlog.has_run_dry(0));
+        assert!(has_run_dry(&backlog, 0));
         // If the poll finds nothing more, there is no reason for another.
         backlog.prepare_for_poll(0);
-        assert!(!backlog.has_run_dry(0));
+        assert!(!has_run_dry(&backlog, 0));
     }
 
     #[test]
@@ -621,14 +627,14 @@ mod tests {
         }));
         let mut running = Vec::new();
         for left in [4, 3] {
-            assert_eq!((backlog.len(), backlog.has_run_dry(4)), (left, false));
+            assert_eq!((backlog.len(), has_run_dry(&backlog, 4)), (left, false));
             running.push(backlog.next_to_deliver(LATER).unwrap());
         }
-        assert!(backlog.has_run_dry(4));
+        assert!(has_run_dry(&backlog, 4));
         // The others have nothing that is missing here.
-        assert!((0..4).all(|shard| !backlog.has_run_dry(shard)));
+        assert!((0..4).all(|shard| !has_run_dry(&backlog, shard)));
         backlog.prepare_for_poll(4);
-        assert!(!backlog.has_run_dry(4));
+        assert!(!has_run_dry(&backlog, 4));
     }
 
     /// The next event is asked for thousands of times per second.
@@ -690,12 +696,12 @@ mod tests {
         found.reverse();
         backlog.add(found);
         while backlog.next_to_deliver(LATER).is_some() {}
-        assert!(!backlog.has_run_dry(0));
-        assert!(backlog.has_run_dry(1));
+        assert!(!has_run_dry(&backlog, 0));
+        assert!(has_run_dry(&backlog, 1));
         backlog.prepare_for_poll(0);
-        assert!(backlog.has_run_dry(1));
+        assert!(has_run_dry(&backlog, 1));
         backlog.prepare_for_poll(1);
-        assert!(!backlog.has_run_dry(1));
+        assert!(!has_run_dry(&backlog, 1));
     }
 
     #[test]
@@ -719,9 +725,9 @@ mod tests {
             backlog.next_to_deliver(LATER).unwrap();
         }
         let last = backlog.next_to_deliver(LATER).unwrap();
-        assert!(!backlog.has_run_dry(0));
+        assert!(!has_run_dry(&backlog, 0));
         drop(last);
-        assert!(backlog.has_run_dry(0));
+        assert!(has_run_dry(&backlog, 0));
     }
 
     proptest! {

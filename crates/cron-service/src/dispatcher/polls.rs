@@ -35,6 +35,9 @@ const LOOK_AHEAD: u32 = 2;
 ///
 /// Each shard has its own timing, and at most one poll in progress. One that
 /// is slow or fails therefore holds up nothing in the others.
+///
+/// A server asks what to poll next thousands of times per second and can hold
+/// hundreds of shards, so the answer does not go through all of them.
 pub struct Polls {
     schedules: Arc<ScheduleStorage>,
     interval: Duration,
@@ -42,7 +45,11 @@ pub struct Polls {
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
     metrics: Metrics,
+    held: BTreeSet<u32>,
+    /// Those that are held, and those that were and whose poll is in progress.
     shards: BTreeMap<u32, Shard>,
+    /// When the next poll starts of each shard that has none in progress.
+    starts: BTreeSet<(Instant, u32)>,
     in_progress: FuturesUnordered<BoxFuture<'static, Finished>>,
 }
 
@@ -61,10 +68,13 @@ struct Shard {
 
 enum Timing {
     InProgress,
-    /// The next poll comes at `usual`, or at `sooner` if there is more to find.
     Waiting {
-        usual: Instant,
-        sooner: Instant,
+        /// When the next poll starts.
+        next: Instant,
+        /// When it can start if the backlog needs more before that. Whether the
+        /// work on what was found succeeds makes no difference, so failures
+        /// never lead to more polls.
+        earliest: Instant,
     },
 }
 
@@ -90,57 +100,91 @@ impl Polls {
             clock,
             random,
             metrics,
+            held: BTreeSet::new(),
             shards: BTreeMap::new(),
+            starts: BTreeSet::new(),
             in_progress: FuturesUnordered::new(),
         }
     }
 
-    /// Starts the polls whose time has come. A shard that is new in `held` is
-    /// polled at once, and one that has left it no more.
-    pub fn start_due(&mut self, held: &BTreeSet<u32>, backlog: &mut Backlog) {
+    /// Says which shards this server holds from now on. One that is new is polled
+    /// at once, and one that is missing no more.
+    pub fn hold(&mut self, held: BTreeSet<u32>) {
+        self.held = held;
         // One whose poll is in progress stays until that has finished, so that
         // a shard that comes back meanwhile does not get a second one.
         self.shards.retain(|shard, state| {
-            held.contains(shard) || matches!(state.timing, Timing::InProgress)
+            self.held.contains(shard) || matches!(state.timing, Timing::InProgress)
         });
-        self.show_oldest_due();
+        self.starts.retain(|(_, shard)| self.held.contains(shard));
         let now = Instant::now();
-        for shard in held {
-            let state = self.shards.entry(*shard).or_insert_with(|| Shard {
-                next: None,
-                front: None,
-                front_age: Duration::ZERO,
-                timing: Timing::Waiting {
-                    usual: now,
-                    sooner: now,
-                },
-            });
-            if state.next_poll(*shard, backlog).is_none_or(|at| at > now) {
-                continue;
-            }
-            state.timing = Timing::InProgress;
-            backlog.prepare_for_poll(*shard);
-
-            let (shard, limit, cursor) = (*shard, self.limit, state.next.clone());
-            let schedules = self.schedules.clone();
-            let started = self.clock.now();
-            let look_ahead = started.plus(self.interval * LOOK_AHEAD);
-            self.in_progress.push(Box::pin(async move {
-                Finished {
-                    shard,
-                    started,
-                    result: schedules.find_due(shard, look_ahead, limit, cursor).await,
+        for shard in &self.held {
+            self.shards.entry(*shard).or_insert_with(|| {
+                self.starts.insert((now, *shard));
+                Shard {
+                    next: None,
+                    front: None,
+                    front_age: Duration::ZERO,
+                    timing: Timing::Waiting {
+                        next: now,
+                        earliest: now,
+                    },
                 }
-            }));
+            });
         }
+        self.show_oldest_due();
+    }
+
+    /// Starts the polls whose time has come.
+    pub fn start_due(&mut self, backlog: &mut Backlog) {
+        let now = Instant::now();
+        let usual = self.starts.iter().copied();
+        let mut due: BTreeSet<_> = usual.take_while(|(at, _)| *at <= now).collect();
+        due.extend(self.starts_if_dry(backlog).filter(|(at, _)| *at <= now));
+        for (_, shard) in due {
+            self.start(shard, backlog);
+        }
+    }
+
+    fn start(&mut self, shard: u32, backlog: &mut Backlog) {
+        let Some(state) = self.shards.get_mut(&shard) else {
+            return;
+        };
+        let Timing::Waiting { next, .. } = state.timing else {
+            return;
+        };
+        self.starts.remove(&(next, shard));
+        state.timing = Timing::InProgress;
+        backlog.prepare_for_poll(shard);
+
+        let (limit, cursor) = (self.limit, state.next.clone());
+        let schedules = self.schedules.clone();
+        let started = self.clock.now();
+        let look_ahead = started.plus(self.interval * LOOK_AHEAD);
+        self.in_progress.push(Box::pin(async move {
+            Finished {
+                shard,
+                started,
+                result: schedules.find_due(shard, look_ahead, limit, cursor).await,
+            }
+        }));
     }
 
     /// When the next poll has to start, unless `backlog` changes.
     pub fn next_start(&self, backlog: &Backlog) -> Option<Instant> {
-        self.shards
-            .iter()
-            .filter_map(|(shard, state)| state.next_poll(*shard, backlog))
-            .min()
+        let usual = self.starts.first().map(|(at, _)| *at);
+        let sooner = self.starts_if_dry(backlog).map(|(at, _)| at);
+        sooner.chain(usual).min()
+    }
+
+    /// When the shards can be polled again of which the backlog has run dry.
+    /// Usually there are none.
+    fn starts_if_dry(&self, backlog: &Backlog) -> impl Iterator<Item = (Instant, u32)> {
+        let dry = backlog.dry_shards();
+        dry.filter_map(|shard| match self.shards.get(&shard)?.timing {
+            Timing::InProgress => None,
+            Timing::Waiting { earliest, .. } => Some((earliest, shard)),
+        })
     }
 
     /// Waits for a poll to finish and returns what it found. Returns `None` if
@@ -153,36 +197,35 @@ impl Polls {
         } = self.in_progress.next().await?;
         let pause = self.random.around(self.interval);
         let now = Instant::now();
-        let usual = now + pause;
+        let (usual, sooner) = (now + pause, now + pause / CATCH_UP_FACTOR);
         let state = self.shards.get_mut(&shard)?;
-        let found = match result {
+        let (found, next, earliest) = match result {
             Ok(page) => {
                 self.metrics.poll(PollResult::Ok);
                 if state.next.is_none() {
                     state.front = page.schedules.first().map(|due| due.due_at);
                 }
                 state.next = page.next;
-                state.timing = Timing::Waiting {
-                    usual,
-                    sooner: now + pause / CATCH_UP_FACTOR,
-                };
-                page.schedules
+                let next = if state.next.is_some() { sooner } else { usual };
+                (page.schedules, next, sooner)
             }
             Err(error) => {
                 self.metrics.poll(PollResult::Error);
                 tracing::warn!(shard, %error, "could not poll a shard");
                 // A store in trouble does not get more polls than usual.
-                state.timing = Timing::Waiting {
-                    usual,
-                    sooner: usual,
-                };
-                Vec::new()
+                (Vec::new(), usual, usual)
             }
         };
+        state.timing = Timing::Waiting { next, earliest };
         // If a poll fails, what it found last time keeps getting older.
         state.front_age = state
             .front
             .map_or(Duration::ZERO, |due_at| started.since(due_at));
+        if self.held.contains(&shard) {
+            self.starts.insert((next, shard));
+        } else {
+            self.shards.remove(&shard);
+        }
         self.show_oldest_due();
         Some(found)
     }
@@ -192,23 +235,6 @@ impl Polls {
     fn show_oldest_due(&self) {
         let oldest = self.shards.values().map(|state| state.front_age).max();
         self.metrics.oldest_due(oldest.unwrap_or_default());
-    }
-}
-
-impl Shard {
-    /// `None` while a poll is in progress.
-    ///
-    /// The next poll comes sooner if there is more to find. Whether the work on
-    /// what was found succeeds makes no difference, so failures never lead to
-    /// more polls.
-    fn next_poll(&self, shard: u32, backlog: &Backlog) -> Option<Instant> {
-        match self.timing {
-            Timing::InProgress => None,
-            Timing::Waiting { sooner, .. } if self.next.is_some() || backlog.has_run_dry(shard) => {
-                Some(sooner)
-            }
-            Timing::Waiting { usual, .. } => Some(usual),
-        }
     }
 }
 
@@ -249,10 +275,11 @@ mod tests {
             metrics.render().unwrap().contains(&line)
         };
 
-        polls.start_due(&(0..SHARD_COUNT).collect(), &mut backlog);
+        polls.hold((0..SHARD_COUNT).collect());
+        polls.start_due(&mut backlog);
         while polls.next_finished().await.is_some() {}
         assert!(shows("60"));
-        polls.start_due(&BTreeSet::new(), &mut backlog);
+        polls.hold(BTreeSet::new());
         assert!(shows("0"));
     }
 }

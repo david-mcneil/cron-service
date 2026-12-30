@@ -72,6 +72,11 @@ impl HeldShards {
             .map(|(shard, _)| *shard)
             .collect()
     }
+
+    /// When the first of those leases runs out.
+    pub fn next_end(&self, now: Timestamp) -> Option<Timestamp> {
+        self.0.values().filter(|until| now < **until).min().copied()
+    }
 }
 
 #[derive(Clone)]
