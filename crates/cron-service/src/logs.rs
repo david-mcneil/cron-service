@@ -4,10 +4,17 @@
 //! that serve requests and deliver events wrote to it themselves, all of them
 //! would soon be stuck. They only put lines in a queue here, and a thread of its
 //! own writes them out. Once the queue is full, lines are dropped and counted.
+//!
+//! Nothing else in this program writes to standard error once logging has
+//! started.
 
+use std::backtrace::{Backtrace, BacktraceStatus};
 use std::io;
-use std::sync::OnceLock;
+use std::panic::{self, PanicHookInfo};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{OnceLock, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use tracing_appender::non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuilder, WorkerGuard};
 use tracing_subscriber::EnvFilter;
@@ -15,6 +22,9 @@ use tracing_subscriber::EnvFilter;
 /// At some hundred bytes each, these take a few megabytes. They cover several
 /// seconds at the highest load of a server.
 const MOST_QUEUED_LINES: usize = 20_000;
+
+/// How long the end of the process may wait for the last lines to be written.
+const MAX_LAST_WRITE: Duration = Duration::from_secs(2);
 
 /// The log belongs to the process and not to one server in it, and so do these.
 static DROPPED: OnceLock<ErrorCounter> = OnceLock::new();
@@ -28,14 +38,27 @@ pub enum Format {
     Text,
 }
 
-/// Writes out what is in the queue when it is dropped, for about a second at
-/// most.
+/// Writes out what is in the queue when it is dropped, or gives up after
+/// [`MAX_LAST_WRITE`].
 #[must_use]
 pub struct Logs {
-    _writer: WorkerGuard,
+    writer: Option<WorkerGuard>,
 }
 
-/// Starts logging. The variable `RUST_LOG` sets the level.
+impl Drop for Logs {
+    fn drop(&mut self) {
+        // If the queue is full, the library prints a message, which can wait for
+        // a reader as well. The process must end all the same.
+        let (writer, (ended, has_ended)) = (self.writer.take(), mpsc::channel::<()>());
+        thread::spawn(move || {
+            drop(writer);
+            drop(ended);
+        });
+        let _ = has_ended.recv_timeout(MAX_LAST_WRITE);
+    }
+}
+
+/// Starts logging, also of panics. The variable `RUST_LOG` sets the level.
 pub fn start(format: Format) -> Logs {
     let (queue, writer) = queue(io::stderr(), MOST_QUEUED_LINES);
     let _ = DROPPED.set(queue.error_counter());
@@ -47,7 +70,25 @@ pub fn start(format: Format) -> Logs {
         Format::Json => logs.json().init(),
         Format::Text => logs.init(),
     }
-    Logs { _writer: writer }
+    panic::set_hook(Box::new(log_panic));
+    Logs {
+        writer: Some(writer),
+    }
+}
+
+/// Without this, a panic is written to standard error directly. The task that
+/// panicked could then wait there for ever, and nobody would notice that it has
+/// ended.
+fn log_panic(panic: &PanicHookInfo<'_>) {
+    // Is empty unless the variable `RUST_BACKTRACE` asks for it.
+    let backtrace = Backtrace::capture();
+    let has_backtrace = backtrace.status() == BacktraceStatus::Captured;
+    tracing::error!(
+        reason = panic.payload_as_str(),
+        location = panic.location().map(ToString::to_string),
+        backtrace = has_backtrace.then(|| backtrace.to_string()),
+        "a panic, which is a bug in this program"
+    );
 }
 
 fn queue(output: impl io::Write + Send + 'static, most: usize) -> (NonBlocking, WorkerGuard) {

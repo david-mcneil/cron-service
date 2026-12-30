@@ -12,8 +12,8 @@
 //!    due again and the next poll finds it, exactly as if it were new.
 //!
 //! A server keeps what it found in memory and starts the next schedule whenever
-//! it has room. Tenants take turns, and each tenant and each of its targets has
-//! a limit, see [`Backlog`]. Polls read on through the index, past schedules
+//! it has room. Tenants take turns, and each tenant, each of its targets and each
+//! host has a limit, see [`Backlog`]. Polls read on through the index, past schedules
 //! that have to wait, so what waits hides nothing and never has to be written
 //! to.
 //!
@@ -66,6 +66,9 @@ pub struct Settings {
     /// The most deliveries this server makes at once to one host for one
     /// tenant, so that a slow target leaves room for the tenant's others.
     pub max_in_flight_per_target: usize,
+    /// The most deliveries this server makes at once to one host for all tenants
+    /// together, so that a popular host that is down leaves room for others.
+    pub max_in_flight_per_host: usize,
     pub delivery_timeout: Duration,
     /// How long a claim lasts. It has to cover the delivery and the store calls
     /// before and after it.
@@ -131,6 +134,7 @@ impl Dispatcher {
             backlog: Backlog::new(
                 settings.max_in_flight_per_tenant,
                 settings.max_in_flight_per_target,
+                settings.max_in_flight_per_host,
             ),
             delivery_slots: Arc::new(Semaphore::new(settings.max_in_flight)),
             settings,

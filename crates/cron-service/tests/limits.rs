@@ -152,6 +152,28 @@ async fn a_full_server_sheds_load_and_stays_healthy() {
     assert_eq!(get(url).await, StatusCode::NOT_FOUND);
 }
 
+/// Tests against it can make many requests at once, all for the same tenant.
+#[tokio::test]
+async fn development_mode_takes_many_requests_at_once() {
+    use tokio::io::AsyncWriteExt;
+
+    let server = cron_service::dev::start(0).await.unwrap();
+    let mut unfinished = Vec::new();
+    for _ in 0..300 {
+        let stream = tokio::net::TcpStream::connect(server.address()).await;
+        let mut stream = stream.unwrap();
+        let head = "POST /schedules/a HTTP/1.1\r\nhost: x\r\nauthorization: Bearer dev\r\n\
+                    content-length: 10\r\n\r\n";
+        stream.write_all(head.as_bytes()).await.unwrap();
+        unfinished.push(stream);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://{}/schedules/a", server.address());
+    let answer = client.get(url).bearer_auth("dev").send().await.unwrap();
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+}
+
 /// Clients and load balancers use a connection again. One that closes without
 /// notice makes the next request on it fail, whoever sent it.
 #[tokio::test]

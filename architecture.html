@@ -237,7 +237,7 @@ ol.steps .where{display:block;font-size:.92rem}
       <rect class="task" x="660" y="54" width="200" height="42" rx="21.0"/>
       <text class="h" x="760.0" y="80.0" text-anchor="middle">Deliveries</text>
       <text class="d" x="760" y="118" text-anchor="middle">one per due event</text>
-      <text class="d" x="760" y="136" text-anchor="middle">at most 1,000</text>
+      <text class="d" x="760" y="136" text-anchor="middle">at most 4,000</text>
       <path class="w" d="M640 75H658" marker-end="url(#arrow3)"/>
       <text class="h" x="220" y="178" text-anchor="start">Kept in memory</text>
       <rect class="task" x="220" y="194" width="142" height="84" rx="6" style="stroke-dasharray:4 3"/>
@@ -309,8 +309,8 @@ ol.steps .where{display:block;font-size:.92rem}
       </tr>
       <tr>
         <td>Deliveries at once</td>
-        <td>1,000 per server, of which 50 for one tenant and 10 for one target host of a tenant</td>
-        <td><code>max_in_flight</code>, <code>max_in_flight_per_tenant</code>, <code>max_in_flight_per_target</code></td>
+        <td>4,000 per server, of which 50 for one tenant, 10 for one target host of a tenant, and 1,000 for one host and all tenants together</td>
+        <td><code>max_in_flight</code>, <code>max_in_flight_per_tenant</code>, <code>max_in_flight_per_target</code>, <code>max_in_flight_per_host</code></td>
       </tr>
       <tr>
         <td>Connections</td>
@@ -380,10 +380,11 @@ ol.steps .where{display:block;font-size:.92rem}
   When no slot is free, due events wait.
 </p>
 <p>
-  An event has to fit within three limits.
-  The total of 1,000 keeps a server from taking on more than it can handle.
+  An event has to fit within four limits.
+  The total of 4,000 keeps a server from taking on more than it can handle.
   The limit of 50 for each tenant leaves slots for the others when one tenant has a lot to deliver.
   The limit of 10 for each target host of a tenant leaves slots for its other targets when one is slow or does not answer.
+  The limit of 1,000 for each host, whichever tenants its events belong to, leaves slots for other hosts when one that many tenants use is down.
 </p>
 <p>
   The slots also limit how fast events are delivered: at most the number of slots divided by the time that one delivery takes.
@@ -1001,7 +1002,7 @@ ol.steps .where{display:block;font-size:.92rem}
 <p>
   Rules count in minutes, so many schedules tend to fire at second 0 of a minute.
   The delivery slots then decide how long the last of them waits.
-  Measured with three servers, 1,000 slots each, targets that answer within 0.2 seconds and the in-memory store with delays added to every call:
+  Measured with three servers of 1,000 slots each, a quarter of the default, targets that answer within 0.2 seconds and the in-memory store with delays added to every call:
 </p>
 <div class="scroll">
   <table style="max-width:46rem">
@@ -1582,12 +1583,12 @@ ol.steps .where{display:block;font-size:.92rem}
           Its slot stays in use until the operating system gives up, which can take 30 seconds.
         </td>
         <td>
-          The slots limit how many lookups run at once, for each target, each tenant and the server.
+          The slots limit how many lookups run at once, for each target, each tenant, each host and the server.
           Other tenants keep their capacity.
         </td>
         <td>
           Five such targets can use all 50 slots of their tenant, whose other targets then wait for up to 30 seconds.
-          Twenty such tenants can use all 1,000 slots of a server.
+          Eighty such tenants can use all 4,000 slots of a server.
         </td>
       </tr>
       <tr>
@@ -1604,6 +1605,18 @@ ol.steps .where{display:block;font-size:.92rem}
           Five slow targets can use all 50 slots of their tenant.
           Another target of the tenant then waits until one delivery ends, which takes 10 seconds at most.
           With more than 50 such targets, every target of the tenant gets only an equal share of the attempts.
+        </td>
+      </tr>
+      <tr>
+        <td>A host that many tenants use is down, and does not answer</td>
+        <td>Events for that host wait, and their attempts fail and are made again later.</td>
+        <td>
+          Deliveries to one host can use 1,000 of the 4,000 slots of a server, so events for other hosts still start on time.
+          In a simulation of one server with 1,333 events per second, half of them for one host that hung, the others started less than 0.2 seconds late.
+        </td>
+        <td>
+          Four or more such hosts at the same time can use all the slots.
+          In the same simulation with six of them, half of the other events started more than 9 seconds late.
         </td>
       </tr>
       <tr>
@@ -1929,7 +1942,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td><a href="https://david-mcneil.github.io/reliable-services/#095-bulkheads">Bulkheads</a></td>
         <td class="st">◐ Partly</td>
         <td>
-          Deliveries are limited for each tenant and for each of its target hosts.
+          Deliveries are limited for each tenant, for each of its target hosts, and for each host over all tenants.
           API requests in progress are limited for each tenant.
           Several tenants together can still use all that a server takes.
         </td>

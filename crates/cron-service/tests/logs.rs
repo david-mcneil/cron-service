@@ -2,11 +2,14 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
+use std::net::TcpListener;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
 use std::time::Duration;
 
-use reqwest::{Client, StatusCode};
+use cron_service::logs;
+use reqwest::{Client, Method, StatusCode};
 
 struct Process(Child);
 
@@ -80,4 +83,103 @@ async fn a_server_goes_on_when_the_reader_of_its_logs_dies() {
     drop(process.0.stderr.take());
     deliver(&client(), &url).await;
     assert!(process.0.try_wait().unwrap().is_none());
+}
+
+/// A pipe that takes nothing more. It stays full until the reader is dropped.
+fn full_pipe() -> (PipeReader, PipeWriter) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut filler = writer.try_clone().unwrap();
+    thread::spawn(move || while filler.write_all(&[b'x'; 1024]).is_ok() {});
+    thread::sleep(Duration::from_millis(300));
+    (reader, writer)
+}
+
+/// Fails if the process does not end.
+fn wait(mut process: Process) -> ExitStatus {
+    for _ in 0..100 {
+        if let Some(status) = process.0.try_wait().unwrap() {
+            return status;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the process does not end");
+}
+
+/// Otherwise a server that cannot go on would never be replaced.
+#[test]
+fn an_error_ends_the_program_even_if_nobody_reads_it() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cron-service"));
+    command.args(["dev", "--port", &port]).stdout(Stdio::null());
+
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("cannot listen on"), "{text}");
+
+    let (_reader, writer) = full_pipe();
+    let process = Process(command.stderr(writer).spawn().unwrap());
+    assert_eq!(wait(process).code(), Some(1));
+}
+
+/// Panics in a thread while logging as a server does.
+#[test]
+#[ignore = "is started by the test below, in a process of its own"]
+fn panics_in_a_thread() {
+    let _logs = logs::start(logs::Format::Json);
+    let thread = thread::spawn(|| panic!("a test of panics"));
+    assert!(thread.join().is_err());
+}
+
+#[test]
+fn a_panic_is_logged_and_waits_for_nobody() {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", "panics_in_a_thread", "--ignored", "--nocapture"])
+        .env("RUST_LOG", "info")
+        .stdout(Stdio::null());
+
+    let output = command.output().unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stderr).unwrap();
+    let line: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+    assert_eq!(line["level"], "ERROR");
+    assert_eq!(line["fields"]["reason"], "a test of panics");
+
+    let (_reader, writer) = full_pipe();
+    let process = Process(command.stderr(writer).spawn().unwrap());
+    assert!(wait(process).success());
+}
+
+/// The lines wait in memory, and no key is needed to cause one.
+#[tokio::test]
+async fn no_request_makes_a_long_line() {
+    let (mut process, url) = start();
+    let long = "a".repeat(60_000);
+    for (method, path) in [
+        (Method::GET, format!("/schedules/{long}")),
+        (Method::GET, format!("/{long}")),
+        (
+            Method::from_bytes(long.as_bytes()).unwrap(),
+            "/schedules/a".to_owned(),
+        ),
+        (
+            Method::from_bytes(long.as_bytes()).unwrap(),
+            "/admin/keys/a".to_owned(),
+        ),
+    ] {
+        let _ = client()
+            .request(method, format!("{url}{path}"))
+            .send()
+            .await;
+    }
+    thread::sleep(Duration::from_millis(300));
+    process.0.kill().unwrap();
+    let mut text = String::new();
+    let mut output = process.0.stderr.take().unwrap();
+    output.read_to_string(&mut text).unwrap();
+    assert!(text.contains("handled a request"), "{text}");
+    let longest = text.lines().map(str::len).max().unwrap();
+    assert!(longest < 1000, "{longest}");
 }

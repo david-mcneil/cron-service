@@ -29,16 +29,17 @@ requests_per_second = 50.0 # For each tenant.
 burst = 100
 
 [delivery]
-timeout_ms = 10000
+timeout_ms = 10000 # How long a target may take to answer, including the connection.
 allow_any_address = false # For development: allows http:// and private addresses.
 retention_days = 7 # How long a finished schedule can be read.
 
 [dispatcher]
 poll_interval_ms = 1000
 poll_limit = 500 # Index entries read per shard and poll, at most 1000.
-max_in_flight = 1000
+max_in_flight = 4000 # Deliveries at once. Each can need a thread and two open files.
 max_in_flight_per_tenant = 50 # Must be less than max_in_flight.
 max_in_flight_per_target = 10 # For each host that a tenant's events go to.
+max_in_flight_per_host = 1000 # For all tenants together. Must be less than max_in_flight.
 claim_ms = 30000 # Must outlast a delivery and four store calls.
 lease_ms = 15000 # The longest time a shard goes unpolled after a crash, plus a third. At least six store calls.
 drain_timeout_ms = 15000

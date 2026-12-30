@@ -48,6 +48,7 @@ fn settings() -> Settings {
         max_in_flight: 8,
         max_in_flight_per_tenant: 5,
         max_in_flight_per_target: 3,
+        max_in_flight_per_host: 7,
         delivery_timeout: Duration::from_secs(10),
         claim_length: Duration::from_secs(30),
         lease_length: Duration::from_secs(15),
@@ -630,6 +631,7 @@ async fn events_stay_in_their_window_when_a_server_crashes() {
         max_in_flight: 100,
         max_in_flight_per_tenant: 100,
         max_in_flight_per_target: 100,
+        max_in_flight_per_host: 100,
         ..settings()
     };
     let (crashing, _) = world.start_server(everything.clone());
@@ -663,6 +665,7 @@ fn large_server() -> Settings {
         max_in_flight: 200,
         max_in_flight_per_tenant: 50,
         max_in_flight_per_target: 50,
+        max_in_flight_per_host: 200,
         ..settings()
     }
 }
@@ -1311,6 +1314,50 @@ async fn many_hanging_targets_delay_the_others_by_one_timeout() {
 async fn more_hanging_targets_than_slots_leave_the_others_their_share() {
     let delays = delays_beside_hanging_targets(100, 10).await;
     assert!(delays.len() >= 4, "only {} events", delays.len());
+}
+
+/// How late events of many tenants start, in the order of their delays, while a
+/// fifth of the events go to one host that hangs.
+async fn delays_beside_a_hanging_host(per_host: usize) -> Vec<Duration> {
+    let world = World::with_target(1, true, Duration::from_millis(100));
+    let service = world.service();
+    for time in 1000..1040 {
+        join_all((0..50).map(async |index| {
+            let mut request = test_request(seconds(time));
+            request.timing = at_once(time);
+            let (host, kind) = match index % 5 {
+                0 => (format!("{HANGING}.example"), "bad"),
+                _ => (format!("good-{index}.example"), "good"),
+            };
+            request.target.url.set_host(Some(&host)).unwrap();
+            let tenant = name(&format!("tenant-{index}-{time}"));
+            let created = service.create(tenant, name(kind), request, None);
+            created.await.unwrap();
+        }))
+        .await;
+    }
+    let _server = world.start_server(Settings {
+        max_in_flight: 80,
+        max_in_flight_per_host: per_host,
+        ..large_server()
+    });
+    sleep_until(&world, seconds(1200)).await;
+    let attempts = world.target.attempts.lock().unwrap();
+    let good = attempts.iter().filter(|a| a.schedule == name("good"));
+    let mut delays: Vec<_> = good.map(|a| a.started.since(a.fire_at)).collect();
+    delays.sort();
+    delays
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_popular_host_that_hangs_does_not_delay_events_for_others() {
+    let delays = delays_beside_a_hanging_host(20).await;
+    assert_eq!(delays.len(), 1600);
+    let longest = delays.last().unwrap();
+    assert!(*longest < Duration::from_millis(200), "{longest:?}");
+    // Without a limit for a host, it takes all the slots.
+    let delays = delays_beside_a_hanging_host(80).await;
+    assert!(delays[800] > Duration::from_secs(5), "{:?}", delays[800]);
 }
 
 /// The claim was stored, so the event has to be sent under it. Otherwise an

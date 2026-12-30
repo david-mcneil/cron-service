@@ -114,6 +114,7 @@ struct DispatcherSection {
     max_in_flight: usize,
     max_in_flight_per_tenant: usize,
     max_in_flight_per_target: usize,
+    max_in_flight_per_host: usize,
     #[serde(rename = "claim_ms", deserialize_with = "milliseconds")]
     claim: Duration,
     #[serde(rename = "lease_ms", deserialize_with = "milliseconds")]
@@ -150,9 +151,10 @@ impl Default for DispatcherSection {
         Self {
             poll_interval: Duration::from_secs(1),
             poll_limit: 500,
-            max_in_flight: 1000,
+            max_in_flight: 4000,
             max_in_flight_per_tenant: 50,
             max_in_flight_per_target: 10,
+            max_in_flight_per_host: 1000,
             claim: Duration::from_secs(30),
             lease: Duration::from_secs(15),
             drain_timeout: Duration::from_secs(15),
@@ -231,6 +233,7 @@ impl TryFrom<ConfigFile> for Config {
                 max_in_flight: dispatcher.max_in_flight,
                 max_in_flight_per_tenant: dispatcher.max_in_flight_per_tenant,
                 max_in_flight_per_target: dispatcher.max_in_flight_per_target,
+                max_in_flight_per_host: dispatcher.max_in_flight_per_host,
                 delivery_timeout: delivery.timeout,
                 claim_length: dispatcher.claim,
                 lease_length: dispatcher.lease,
@@ -273,6 +276,10 @@ impl ConfigFile {
             (
                 "dispatcher.max_in_flight_per_target",
                 dispatcher.max_in_flight_per_target > 0,
+            ),
+            (
+                "dispatcher.max_in_flight_per_host",
+                dispatcher.max_in_flight_per_host > 0,
             ),
             (
                 "store.call_timeout_ms",
@@ -320,6 +327,19 @@ impl ConfigFile {
         require(has_effect, || {
             "dispatcher.max_in_flight_per_target must not be greater than \
              dispatcher.max_in_flight_per_tenant"
+                .to_owned()
+        })?;
+        let has_effect = dispatcher.max_in_flight_per_target <= dispatcher.max_in_flight_per_host;
+        require(has_effect, || {
+            "dispatcher.max_in_flight_per_target must not be greater than \
+             dispatcher.max_in_flight_per_host"
+                .to_owned()
+        })?;
+        // Many tenants can use the same host.
+        let leaves_room = dispatcher.max_in_flight_per_host < dispatcher.max_in_flight;
+        require(leaves_room, || {
+            "dispatcher.max_in_flight_per_host must be less than \
+             dispatcher.max_in_flight, so that a host that is down cannot use all of it"
                 .to_owned()
         })
     }
@@ -417,6 +437,14 @@ mod tests {
     fn one_tenant_cannot_have_every_slot() {
         let message = error_after(|config| config.dispatcher.max_in_flight = 50);
         assert!(message.contains("max_in_flight_per_tenant"), "{message}");
+    }
+
+    #[test]
+    fn one_host_cannot_have_every_slot() {
+        let message = error_after(|config| config.dispatcher.max_in_flight = 1000);
+        assert!(message.contains("max_in_flight_per_host"), "{message}");
+        let message = error_after(|config| config.dispatcher.max_in_flight_per_host = 9);
+        assert!(message.contains("max_in_flight_per_host"), "{message}");
     }
 
     #[test]

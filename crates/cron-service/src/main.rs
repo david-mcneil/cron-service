@@ -34,10 +34,16 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    match run(Arguments::parse().command) {
+    let command = Arguments::parse().command;
+    // Is dropped last, so that the final lines are written.
+    let _logs = logs::start(match &command {
+        Command::Serve { .. } => logs::Format::Json,
+        Command::Dev { .. } => logs::Format::Text,
+    });
+    match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: {}", with_causes(error.as_ref()));
+            tracing::error!("{}", with_causes(error.as_ref()));
             ExitCode::FAILURE
         }
     }
@@ -59,11 +65,6 @@ fn run(command: Command) -> Result<(), Error> {
         }
         Command::Dev { port } => dev::config(*port)?,
     };
-    // Is dropped last, so that the final lines are written.
-    let _logs = logs::start(match &command {
-        Command::Serve { .. } => logs::Format::Json,
-        Command::Dev { .. } => logs::Format::Text,
-    });
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .max_blocking_threads(config.blocking_threads())

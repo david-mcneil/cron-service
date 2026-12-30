@@ -49,6 +49,11 @@ const READS_PER_REQUEST: usize = 10;
 /// escaped it, which can turn one byte into six, and for the other fields.
 const MAX_BODY_BYTES: usize = 6 * MAX_INPUT_BYTES + 16 * 1024;
 
+/// How many characters of a path are logged, which is enough for every path that
+/// exists. The rest could take up a lot of memory while it waits to be written,
+/// and whoever sends it needs no key for that.
+const MAX_LOGGED_PATH: usize = 300;
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub request_timeout: Duration,
@@ -157,7 +162,8 @@ async fn admit(
     next: Next,
 ) -> Response {
     let started = Instant::now();
-    let (method, path) = (request.method().clone(), request.uri().path().to_owned());
+    let method = request.method().clone();
+    let path: String = request.uri().path().chars().take(MAX_LOGGED_PATH).collect();
     let mut tenant = None;
     let response = match api.check(access, request, &mut tenant) {
         Ok((request, _slots)) => {

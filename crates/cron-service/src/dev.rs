@@ -52,15 +52,21 @@ pub async fn start(port: u16) -> Result<Server, StartError> {
 /// The configuration of a development server.
 pub fn config(port: u16) -> Result<Config, ConfigError> {
     let admin_key = KeyHash::of(ADMIN_KEY);
-    // Tests may create schedules as fast as they can.
+    // Tests may create schedules as fast as they can. There is only one tenant,
+    // and it can have a request on each of the 2,000 connections.
     Config::parse(&format!(
         r#"
         listen = "127.0.0.1:{port}"
         store = {{ kind = "memory" }}
         admin_keys = ["{admin_key}"]
-        api = {{ requests_per_second = 100000.0, burst = 100000 }}
         delivery = {{ allow_any_address = true }}
         dispatcher = {{ poll_interval_ms = 50 }}
+        [api]
+        requests_per_second = 100000.0
+        burst = 100000
+        max_connections = 2000
+        max_concurrent_requests = 2001
+        max_concurrent_requests_per_tenant = 2000
         "#
     ))
 }
