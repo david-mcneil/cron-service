@@ -4,13 +4,17 @@
 
 use std::sync::Arc;
 
-use kv::{Condition, Key, KvStore, PartitionQuery, StoredItem, Version};
+use futures_util::future::join_all;
+use kv::{Condition, Key, KvError, KvStore, PartitionQuery, StoredItem, Version};
 use url::Url;
 
 use super::encoding::unreadable;
 use super::keys::{hash_of, partition};
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{Name, RegisteredTarget, Registration, Timestamp};
+
+/// How many expired targets one call deletes at most, so that it ends in time.
+const DELETED_PER_CALL: usize = 20;
 
 /// Stores the targets that tenants have registered.
 ///
@@ -38,7 +42,18 @@ impl TargetStorage {
         tenant: &Name,
         now: Timestamp,
     ) -> Result<Vec<RegisteredTarget>, StorageError> {
-        let mut targets = Vec::new();
+        let (valid, _) = self.list_with_expired(tenant, now).await?;
+        Ok(valid)
+    }
+
+    /// The targets of a tenant, and separately those whose code has run out and
+    /// that the store has not deleted yet.
+    pub async fn list_with_expired(
+        &self,
+        tenant: &Name,
+        now: Timestamp,
+    ) -> Result<(Vec<RegisteredTarget>, Vec<StoredTarget>), StorageError> {
+        let (mut valid, mut expired) = (Vec::new(), Vec::new());
         let mut query = PartitionQuery {
             partition: partition_of(tenant),
             limit: 1000,
@@ -48,7 +63,8 @@ impl TargetStorage {
             let page = self.store.query(&query).await?;
             for item in page.items {
                 match decode(item) {
-                    Ok(stored) => targets.push(stored.target),
+                    Ok(stored) if is_valid(&stored.target, now) => valid.push(stored.target),
+                    Ok(stored) => expired.push(stored),
                     // The others still count.
                     Err(error) => tracing::error!(%error, "left out a target"),
                 }
@@ -58,8 +74,25 @@ impl TargetStorage {
                 None => break,
             }
         }
-        targets.retain(|target| is_valid(target, now));
-        Ok(targets)
+        Ok((valid, expired))
+    }
+
+    /// Deletes some of the `expired` targets. The store does so by itself, but
+    /// can take days, and until then every list has to read them.
+    ///
+    /// One that has a new code since it was read stays. If the store fails, the
+    /// next call tries again.
+    pub async fn delete_expired(&self, tenant: &Name, expired: &[StoredTarget]) {
+        let deletions = expired.iter().take(DELETED_PER_CALL).map(async |stored| {
+            let key = key_of(tenant, &stored.target.url);
+            self.store.delete(&key, &stored.version).await
+        });
+        for deleted in join_all(deletions).await {
+            match deleted {
+                Ok(()) | Err(KvError::Conflict) => {}
+                Err(error) => tracing::warn!(%error, "could not delete an expired target"),
+            }
+        }
     }
 
     pub async fn get(
@@ -202,6 +235,48 @@ mod tests {
     use super::*;
     use crate::storage::table_schema;
     use crate::test_support::{name, seconds};
+
+    #[tokio::test]
+    async fn an_expired_target_is_deleted_unless_it_has_a_new_code() {
+        let store = MemoryStore::new(table_schema("test")).with_clock(|| UNIX_EPOCH);
+        let storage = TargetStorage::new(Arc::new(store));
+        let tenant = name("acme");
+        let put = async |path: usize, expires_at: i64| {
+            let target = RegisteredTarget {
+                url: format!("https://example.com/{path}").parse().unwrap(),
+                created_at: seconds(1),
+                state: Registration::Pending {
+                    code_hash: "ab".to_owned(),
+                    expires_at: seconds(expires_at),
+                },
+            };
+            let put = storage.put_unless_confirmed(&tenant, &target).await;
+            assert_eq!(put, Ok(None));
+        };
+        let count = async || {
+            let targets = storage.list_with_expired(&tenant, seconds(10)).await;
+            let (valid, expired) = targets.unwrap();
+            (valid.len(), expired.len())
+        };
+        for path in 0..DELETED_PER_CALL + 2 {
+            put(path, 10).await;
+        }
+        put(100, 11).await;
+        let targets = storage.list_with_expired(&tenant, seconds(10)).await;
+        let (_, mut expired) = targets.unwrap();
+        // The first one is among those that the call would delete.
+        expired.sort_by_key(|stored| stored.target.url.path() != "/0");
+        put(0, 11).await;
+        assert_eq!(count().await, (2, DELETED_PER_CALL + 1));
+        storage.delete_expired(&tenant, &expired).await;
+        assert_eq!(count().await, (2, 2));
+        let (_, expired) = storage
+            .list_with_expired(&tenant, seconds(10))
+            .await
+            .unwrap();
+        storage.delete_expired(&tenant, &expired).await;
+        assert_eq!(count().await, (2, 0));
+    }
 
     #[tokio::test]
     async fn a_pending_target_runs_out_and_a_confirmed_one_does_not() {

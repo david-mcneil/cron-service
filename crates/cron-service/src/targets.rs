@@ -154,7 +154,8 @@ impl Targets {
         let slot = self.slots.clone().try_acquire_owned();
         let slot = slot.map_err(|_| TargetError::ServerBusy)?;
 
-        let targets = self.list(tenant).await?;
+        let targets = self.storage.list_with_expired(tenant, self.clock.now());
+        let (targets, expired) = targets.await?;
         let existing = targets.iter().find(|target| target.url == url);
         if let Some(confirmed) = existing.filter(|target| target.is_confirmed()) {
             return Ok(confirmed.clone());
@@ -180,6 +181,8 @@ impl Targets {
             // The tenant has returned an earlier code since the list was read.
             return Ok(confirmed);
         }
+        // Whoever adds targets also clears up, so they cannot pile up.
+        self.storage.delete_expired(tenant, &expired).await;
         let message = Target {
             input: message(&url, &code),
             url,
@@ -354,6 +357,32 @@ mod tests {
         // A new code for one that exists.
         let again = targets.register(&tenant, url).await;
         assert!(matches!(again, Err(TargetError::NotAccepted(_))));
+    }
+
+    #[tokio::test]
+    async fn registering_a_target_deletes_those_that_nobody_confirmed() {
+        let (targets, tenant) = (new_targets(), name("a"));
+        let url = closed("0");
+        for path in ["0", "1", "2"] {
+            let target = RegisteredTarget {
+                url: url.join(path).unwrap(),
+                created_at: seconds(0),
+                state: Registration::Pending {
+                    code_hash: String::new(),
+                    expires_at: seconds(1000),
+                },
+            };
+            let put = targets.storage.put_unless_confirmed(&tenant, &target);
+            put.await.unwrap();
+        }
+        // One of them gets a new code, and stays.
+        let again = targets.register(&tenant, url.clone()).await;
+        assert!(matches!(again, Err(TargetError::NotAccepted(_))));
+        let left = targets.storage.list_with_expired(&tenant, seconds(1001));
+        let (valid, expired) = left.await.unwrap();
+        assert_eq!(expired, vec![]);
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].url, url);
     }
 
     /// Other paths and ports of the host make no difference, and neither do other
