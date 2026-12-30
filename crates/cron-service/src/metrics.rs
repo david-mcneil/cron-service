@@ -1,8 +1,13 @@
 use std::time::Duration;
 
 use prometheus::{
-    Encoder, Gauge, Histogram, HistogramOpts, IntCounterVec, IntGauge, Opts, Registry, TextEncoder,
+    Encoder, Gauge, Histogram, HistogramOpts, HistogramVec, IntCounterVec, IntGauge, Opts,
+    Registry, TextEncoder,
 };
+
+/// Upper bounds in seconds for how long calls take. The last one is the default
+/// time limit of a delivery.
+const CALL_BUCKETS: [f64; 10] = [0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0];
 
 /// The numbers that show whether the service is doing its job. They carry no
 /// tenant names, so the number of series stays fixed.
@@ -19,6 +24,11 @@ pub struct Metrics {
     oldest_due: Gauge,
     /// Attempts by outcome.
     attempts: IntCounterVec,
+    /// How long targets took to answer, or until an attempt was given up.
+    deliveries: Histogram,
+    /// Events that this server has found and not started: those that are due
+    /// and wait for a slot, and those that come due soon.
+    pub waiting: IntGauge,
     /// Slots can stay in use after a delivery has ended, see
     /// [`HeldSlots`](crate::delivery::HeldSlots).
     pub slots_in_use: IntGauge,
@@ -30,6 +40,10 @@ pub struct Metrics {
     polls: IntCounterVec,
     /// API requests by status code.
     requests: IntCounterVec,
+    request_times: Histogram,
+    /// Calls to the store by operation and result. A conflict is normal: it
+    /// means that somebody else was faster.
+    store_calls: HistogramVec,
 }
 
 /// What became of an attempt.
@@ -73,7 +87,7 @@ impl Metrics {
                 "Time from an event's fire time to its first attempt or its expiry",
             )
             .buckets(vec![
-                0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 1800.0,
+                0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 1800.0,
             ]),
         )?;
         let oldest_due = Gauge::new(
@@ -94,6 +108,33 @@ impl Metrics {
             Opts::new("cron_api_requests_total", "API requests by status code"),
             &["status"],
         )?;
+        let deliveries = Histogram::with_opts(
+            HistogramOpts::new(
+                "cron_delivery_seconds",
+                "Time that targets took to answer an attempt",
+            )
+            .buckets(CALL_BUCKETS.to_vec()),
+        )?;
+        let waiting = IntGauge::new(
+            "cron_waiting",
+            "Schedules in memory that are due and wait for a slot, or are due soon",
+        )?;
+        let request_times = Histogram::with_opts(
+            HistogramOpts::new("cron_api_request_seconds", "Time taken by API requests")
+                .buckets(CALL_BUCKETS.to_vec()),
+        )?;
+        let store_calls = HistogramVec::new(
+            HistogramOpts::new(
+                "cron_store_call_seconds",
+                "Time taken by calls to the store, by operation and result",
+            )
+            .buckets(CALL_BUCKETS.to_vec()),
+            &["operation", "result"],
+        )?;
+        registry.register(Box::new(deliveries.clone()))?;
+        registry.register(Box::new(waiting.clone()))?;
+        registry.register(Box::new(request_times.clone()))?;
+        registry.register(Box::new(store_calls.clone()))?;
         registry.register(Box::new(start_delay.clone()))?;
         registry.register(Box::new(oldest_due.clone()))?;
         registry.register(Box::new(attempts.clone()))?;
@@ -110,6 +151,10 @@ impl Metrics {
             shards_held,
             polls,
             requests,
+            deliveries,
+            waiting,
+            request_times,
+            store_calls,
         })
     }
 
@@ -125,7 +170,18 @@ impl Metrics {
         self.polls.with_label_values(&[label]).inc();
     }
 
-    pub fn request(&self, status: u16) {
+    pub fn delivery(&self, took: Duration) {
+        self.deliveries.observe(took.as_secs_f64());
+    }
+
+    pub fn store_call(&self, operation: &str, result: &str, took: Duration) {
+        self.store_calls
+            .with_label_values(&[operation, result])
+            .observe(took.as_secs_f64());
+    }
+
+    pub fn request(&self, status: u16, took: Duration) {
+        self.request_times.observe(took.as_secs_f64());
         self.requests
             .with_label_values(&[&status.to_string()])
             .inc();

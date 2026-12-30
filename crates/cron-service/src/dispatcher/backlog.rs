@@ -136,6 +136,11 @@ impl Backlog {
         }
     }
 
+    /// The number of schedules that have not started.
+    pub fn len(&self) -> usize {
+        self.waiting.values().map(|queue| queue.len).sum()
+    }
+
     /// Adds what a poll found.
     pub fn add(&mut self, found: impl IntoIterator<Item = DueSchedule>) {
         let now = Instant::now();

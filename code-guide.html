@@ -440,6 +440,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
           A <code>Config</code> can only be made by passing those checks.
           <a href="crates/cron-service/src/dev.rs"><code>dev.rs</code></a> is development mode with its inbox.
           <a href="crates/cron-service/src/clock.rs"><code>clock.rs</code></a>, <a href="crates/cron-service/src/random.rs"><code>random.rs</code></a> and <a href="crates/cron-service/src/metrics.rs"><code>metrics.rs</code></a> are used throughout.
+          <a href="crates/cron-service/src/metered_store.rs"><code>metered_store.rs</code></a> is a <code>KvStore</code> that measures each call and passes it on to the real store.
         </td>
         <td>
           Time and randomness each have a single source, so tests can control them.
@@ -688,7 +689,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
       </tr>
       <tr>
         <td><code>prometheus</code></td>
-        <td>The counters, gauges and histogram at <code>/metrics</code>.</td>
+        <td>The counters, gauges and histograms at <code>/metrics</code>.</td>
         <td><a href="crates/cron-service/src/metrics.rs"><code>metrics.rs</code></a></td>
       </tr>
       <tr>

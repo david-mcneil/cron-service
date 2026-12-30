@@ -18,6 +18,7 @@ use crate::config::{Config, ConfigError, StoreConfig};
 use crate::connections;
 use crate::delivery::HttpTarget;
 use crate::dispatcher::{Dependencies, Dispatcher};
+use crate::metered_store::MeteredStore;
 use crate::metrics::Metrics;
 use crate::random::Random;
 use crate::repository::{LeaseRepository, ScheduleRepository, check_access, table_schema};
@@ -69,13 +70,14 @@ impl Server {
         config: Config,
         extra_routes: Router,
     ) -> Result<Self, StartError> {
+        let metrics = Metrics::new()?;
         let store = open_store(&config.store).await?;
+        let store: Arc<dyn KvStore> = Arc::new(MeteredStore::new(store, metrics.clone()));
         // Without this, a server that cannot use the store would look healthy,
         // and a deployment could replace every working server with one.
         check_access(store.as_ref()).await?;
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let random = Arc::new(Random::from_system());
-        let metrics = Metrics::new()?;
         let stop = CancellationToken::new();
         let schedules = Arc::new(ScheduleRepository::new(store.clone(), config.retention));
 
@@ -112,6 +114,8 @@ impl Server {
             .await
             .map_err(listen_error)?;
         let address = listener.local_addr().map_err(listen_error)?;
+        let version = env!("CARGO_PKG_VERSION");
+        tracing::info!(%address, version, "started");
         let api = tokio::spawn(connections::serve(
             listener,
             router,

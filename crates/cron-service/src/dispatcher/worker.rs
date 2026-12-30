@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use kv::KvError;
 use tokio::sync::{Notify, OwnedSemaphorePermit};
+use tokio::time::Instant;
 
 use super::backlog::Started;
 use crate::clock::Clock;
@@ -118,6 +119,7 @@ impl Worker {
         if claimed.schedule.progress.attempts == 1 {
             self.observe_start(&claimed.schedule, now);
         }
+        let started = Instant::now();
         let result = tokio::time::timeout(
             self.delivery_timeout,
             self.target.deliver(&claimed.schedule, slots.clone()),
@@ -127,7 +129,9 @@ impl Worker {
             let message = "the target did not answer in time".to_owned();
             Err(DeliveryError::Temporary(message))
         });
-        self.record(claimed, claimed_until, result).await?;
+        let took = started.elapsed();
+        self.metrics.delivery(took);
+        self.record(claimed, claimed_until, result, took).await?;
         Ok(Outcome::Settled)
     }
 
@@ -170,6 +174,7 @@ impl Worker {
             tracing::warn!(
                 tenant = %schedule.tenant,
                 schedule = %schedule.name,
+                event_id = %schedule.event_id,
                 error = schedule.progress.last_error,
                 "gave up on an event"
             );
@@ -182,12 +187,13 @@ impl Worker {
         self.metrics.start_delay(now.since(schedule.fire_at));
     }
 
-    /// Stores how an attempt went.
+    /// Stores how an attempt went, which `took` this long.
     async fn record(
         &self,
         claimed: StoredSchedule,
         claimed_until: Timestamp,
         result: Result<(), DeliveryError>,
+        took: Duration,
     ) -> Result<(), RepositoryError> {
         let now = self.clock.now();
         let event = match result {
@@ -214,8 +220,10 @@ impl Worker {
             tenant = %claimed.schedule.tenant,
             schedule = %claimed.schedule.name,
             event_id = %claimed.schedule.event_id,
+            host = claimed.schedule.request.target.host(),
             attempt = next.attempts,
             outcome = outcome.as_str(),
+            duration_ms = took.as_millis() as u64,
             error = next.last_error,
             "attempted delivery"
         );

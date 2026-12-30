@@ -138,6 +138,37 @@ target/release/cron-service serve --config config.toml
 - **Limit of the due index:** about 4,000 events per second for the whole service, however many servers there are. This is calculated and not measured. DynamoDB allows 1,000 writes per second to one partition of an index, there are 16 shards, and an event takes four index writes: one when it is created, two when it is claimed and one when it finishes. A retry adds four. Beyond that, DynamoDB also refuses writes to the table, so create calls fail with status 503. More shards raise the limit, and each adds a query per poll interval.
 - **Limit of failures:** about 1,000 per second for one tenant, by the same calculation, because the index of failed schedules has one partition for each tenant. Beyond that, some outcomes of this tenant are not stored, and those events may be sent again.
 
+### Metrics
+
+`GET /metrics` returns these in the Prometheus text format. Each server reports only its own numbers. No metric has a label for the tenant, because the number of time series would grow with the number of tenants. The logs name the tenant.
+
+| Metric | Type | What it shows |
+|---|---|---|
+| `cron_start_delay_seconds` | histogram | How long after its fire time the first attempt of an event started |
+| `cron_oldest_due_seconds` | gauge | How long the longest waiting event has been due |
+| `cron_waiting` | gauge | Events in memory that wait for a slot or come due within about two poll intervals. A backlog in the store can be larger |
+| `cron_in_flight` | gauge | Delivery slots in use, out of `max_in_flight` |
+| `cron_attempts_total` | counter by `outcome` | Attempts to deliver, by how they ended |
+| `cron_delivery_seconds` | histogram | How long targets took to answer an attempt, or until it was given up |
+| `cron_shards_held` | gauge | Shards that this server polls |
+| `cron_shard_polls_total` | counter by `result` | Polls that worked or failed |
+| `cron_api_requests_total` | counter by `status` | API requests |
+| `cron_api_request_seconds` | histogram | How long API requests took |
+| `cron_store_call_seconds` | histogram by `operation` and `result` | How long calls to the store took. The result `conflict` is normal: another server or request changed the item first |
+
+If events start late, `cron_in_flight` at its limit points to slow targets or too few slots, and long or failed store calls point to the store.
+
+### Logs
+
+Logs go to standard error, as JSON from `serve` and as plain text from `dev`. `RUST_LOG` sets the level, for example `RUST_LOG=warn`. The default is `info`, which logs:
+
+- **`handled a request`** for each API request, with the tenant if the key was valid, the method, path, status and duration.
+- **`attempted delivery`** for each attempt, with the tenant, schedule, event ID, host of the target, attempt number, outcome, duration and error. The event ID is also sent to the target, so one ID finds the event on both sides.
+- **`the shards of this server changed`**, with the shards that it now has.
+- **`started`** and **`stopping`**.
+
+Warnings are problems that the service handles itself, such as a store call that failed. Errors need somebody to look at them. API keys and the inputs of events are not logged.
+
 ### Upgrades that change the stored form
 
 The item of a schedule has two JSON attributes: `schedule`, which holds what was accepted and never changes, and `progress`, which holds how far the delivery has got. A server changes `progress` and the attributes that follow from it, and leaves the rest of the item as it is.

@@ -176,6 +176,14 @@ impl ShardLeases {
                 }
             }
         }
+        if !held.keys().eq(self.held.keys()) {
+            let shards: Vec<_> = held.keys().collect();
+            tracing::info!(
+                ?shards,
+                count = shards.len(),
+                "the shards of this server changed"
+            );
+        }
         self.held = held;
         Ok(())
     }

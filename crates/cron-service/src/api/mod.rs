@@ -97,7 +97,8 @@ pub fn router(
 async fn admit(State(api): State<Arc<Api>>, request: Request, next: Next) -> Response {
     let started = Instant::now();
     let (method, path) = (request.method().clone(), request.uri().path().to_owned());
-    let response = match api.check(request) {
+    let mut tenant = None;
+    let response = match api.check(request, &mut tenant) {
         Ok((request, _slot)) => {
             match tokio::time::timeout(api.settings.request_timeout, next.run(request)).await {
                 Ok(response) => response,
@@ -107,32 +108,37 @@ async fn admit(State(api): State<Arc<Api>>, request: Request, next: Next) -> Res
         Err(error) => error.into_response(),
     };
     let status = response.status().as_u16();
-    api.metrics.request(status);
+    let took = started.elapsed();
+    api.metrics.request(status, took);
     tracing::info!(
+        tenant = tenant.as_ref().map(Name::as_str),
         %method,
         path,
         status,
-        duration_ms = started.elapsed().as_millis() as u64,
+        duration_ms = took.as_millis() as u64,
         "handled a request"
     );
     response
 }
 
 impl Api {
+    /// Fills in `tenant` as soon as it is known, so that a refusal can be logged
+    /// with it.
     fn check(
         &self,
         mut request: Request,
+        tenant: &mut Option<Name>,
     ) -> Result<(Request, tokio::sync::SemaphorePermit<'_>), ApiError> {
         let slot = self.slots.try_acquire().map_err(|_| ApiError::Overloaded)?;
-        let tenant = self
+        let known = self
             .keys
             .tenant_of(request.headers())
-            .ok_or(ApiError::Unauthorized)?
-            .clone();
-        if !self.rate_limits.try_take(&tenant, Instant::now()) {
+            .ok_or(ApiError::Unauthorized)?;
+        *tenant = Some(known.clone());
+        if !self.rate_limits.try_take(known, Instant::now()) {
             return Err(ApiError::RateLimited);
         }
-        request.extensions_mut().insert(tenant);
+        request.extensions_mut().insert(known.clone());
         Ok((request, slot))
     }
 }

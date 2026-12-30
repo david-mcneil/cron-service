@@ -174,6 +174,8 @@ impl Dispatcher {
                     tasks.spawn(async move { worker.handle(started, server_slot).await });
                 }
 
+                metrics.waiting.set(backlog.len() as i64);
+
                 let next_due = backlog
                     .next_due(now)
                     .map(|due_at| Instant::now() + due_at.since(now));

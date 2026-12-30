@@ -22,6 +22,7 @@ mod delivery;
 pub mod dev;
 mod dispatcher;
 mod domain;
+mod metered_store;
 mod metrics;
 mod random;
 mod repository;
