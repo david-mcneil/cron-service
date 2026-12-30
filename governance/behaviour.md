@@ -34,6 +34,7 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 | B-REC-2 | A crash or a failed run never ends the series. | `recurring_schedules_run_every_time_despite_faults`, `a_run_is_followed_by_the_next` |
 | B-REC-3 | After an outage, only the latest missed run is made up for. The others are counted and logged. | `only_the_latest_missed_run_is_made_up_for`, `runs_that_an_outage_leaves_out_are_counted` |
 | B-REC-4 | An update does not lose the outcome of an attempt in progress. | `an_update_does_not_lose_the_outcome_of_the_attempt_in_progress` |
+| B-REC-5 | An update that changes only the end keeps the present run. A run that any other update leaves out is counted and logged. | `only_an_update_of_other_times_than_the_end_leaves_out_a_run`, `a_new_end_leaves_the_run_as_it_is_unless_it_is_before_the_run`, `runs_that_an_update_leaves_out_are_counted` |
 
 ## Between tenants
 
