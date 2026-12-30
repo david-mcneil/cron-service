@@ -1,14 +1,17 @@
 //! The public HTTP API.
 //!
 //! A request passes these checks, cheapest first, before any work is done:
-//! room on this server, a valid API key, and the tenant's rate limit.
+//! room on this server, a valid API key, and the tenant's rate limit. The
+//! routes under `/admin` take other keys and have no rate limit.
 
+mod admin;
 mod auth;
 mod error;
 mod json;
 mod rate_limit;
 mod request_body;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,18 +21,17 @@ use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
+use crate::api_keys::ApiKeys;
 use crate::delivery::TargetPolicy;
-use crate::domain::Name;
+use crate::domain::{KeyHash, Name};
 use crate::metrics::Metrics;
 use crate::service::ScheduleService;
 
-use auth::ApiKeys;
-pub use auth::{ApiKey, hash_key};
 use error::ApiError;
 use json::{
     CreateScheduleBody, ListSchedulesBody, ListSchedulesQuery, MAX_INPUT_BYTES, ScheduleBody,
@@ -47,11 +49,13 @@ pub struct Settings {
     pub requests_per_second: f64,
     pub burst: u32,
     pub target_policy: TargetPolicy,
+    /// The keys for the routes under `/admin`.
+    pub admin_keys: HashSet<KeyHash>,
 }
 
 struct Api {
     service: ScheduleService,
-    keys: ApiKeys,
+    keys: Arc<ApiKeys>,
     rate_limits: RateLimits,
     slots: Semaphore,
     metrics: Metrics,
@@ -60,19 +64,28 @@ struct Api {
 
 pub fn router(
     service: ScheduleService,
-    keys: Vec<ApiKey>,
+    keys: Arc<ApiKeys>,
     metrics: Metrics,
     settings: Settings,
 ) -> Router {
-    let tenants = keys.iter().map(|key| key.tenant.clone());
     let api = Arc::new(Api {
-        rate_limits: RateLimits::new(tenants, settings.requests_per_second, settings.burst),
-        keys: ApiKeys::new(keys),
+        rate_limits: RateLimits::new(settings.requests_per_second, settings.burst),
+        keys,
         service,
         slots: Semaphore::new(settings.max_concurrent_requests),
         metrics,
         settings,
     });
+    let admit = |access| middleware::from_fn_with_state((api.clone(), access), admit);
+    let admin = Router::new()
+        .route(
+            "/admin/keys/{sha256}",
+            put(admin::add_key)
+                .get(admin::get_key)
+                .delete(admin::remove_key),
+        )
+        .layer(DefaultBodyLimit::max(admin::MAX_BODY_BYTES))
+        .layer(admit(Access::Admin));
     Router::new()
         .route("/schedules", get(list_schedules))
         .route(
@@ -82,7 +95,8 @@ pub fn router(
                 .delete(cancel_schedule),
         )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .layer(middleware::from_fn_with_state(api.clone(), admit))
+        .layer(admit(Access::Tenant))
+        .merge(admin)
         // The health check has no limits of its own. A busy server that fails
         // it would be taken away, which leaves more work for the others.
         .route("/health", get(health))
@@ -93,12 +107,25 @@ pub fn router(
         .with_state(api)
 }
 
+/// Who may use a route.
+#[derive(Debug, Clone, Copy)]
+enum Access {
+    /// Whoever has a key of a tenant. The handler gets the tenant.
+    Tenant,
+    /// Whoever has a key that the configuration names.
+    Admin,
+}
+
 /// Decides whether a request is handled at all, and bounds how long it takes.
-async fn admit(State(api): State<Arc<Api>>, request: Request, next: Next) -> Response {
+async fn admit(
+    State((api, access)): State<(Arc<Api>, Access)>,
+    request: Request,
+    next: Next,
+) -> Response {
     let started = Instant::now();
     let (method, path) = (request.method().clone(), request.uri().path().to_owned());
     let mut tenant = None;
-    let response = match api.check(request, &mut tenant) {
+    let response = match api.check(access, request, &mut tenant) {
         Ok((request, _slot)) => {
             match tokio::time::timeout(api.settings.request_timeout, next.run(request)).await {
                 Ok(response) => response,
@@ -126,19 +153,27 @@ impl Api {
     /// with it.
     fn check(
         &self,
+        access: Access,
         mut request: Request,
         tenant: &mut Option<Name>,
     ) -> Result<(Request, tokio::sync::SemaphorePermit<'_>), ApiError> {
         let slot = self.slots.try_acquire().map_err(|_| ApiError::Overloaded)?;
-        let known = self
-            .keys
-            .tenant_of(request.headers())
-            .ok_or(ApiError::Unauthorized)?;
-        *tenant = Some(known.clone());
-        if !self.rate_limits.try_take(known, Instant::now()) {
-            return Err(ApiError::RateLimited);
+        let key = auth::key_of(request.headers()).ok_or(ApiError::Unauthorized)?;
+        match access {
+            Access::Admin => {
+                if !self.settings.admin_keys.contains(&key) {
+                    return Err(ApiError::Unauthorized);
+                }
+            }
+            Access::Tenant => {
+                let known = self.keys.tenant_of(&key).ok_or(ApiError::Unauthorized)?;
+                *tenant = Some(known.clone());
+                if !self.rate_limits.try_take(&known, Instant::now()) {
+                    return Err(ApiError::RateLimited);
+                }
+                request.extensions_mut().insert(known);
+            }
         }
-        request.extensions_mut().insert(known.clone());
         Ok((request, slot))
     }
 }
@@ -154,12 +189,8 @@ async fn create_schedule(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
-    let body = body.map_err(|rejection| match rejection.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => ApiError::TooLarge,
-        _ => ApiError::Validation("the request body could not be read".to_owned()),
-    })?;
     let (request, client_token) =
-        CreateScheduleBody::parse(&body)?.into_request(api.settings.target_policy)?;
+        CreateScheduleBody::parse(&read_body(body)?)?.into_request(api.settings.target_policy)?;
     let schedule = api
         .service
         .create(tenant, name, request, client_token)
@@ -210,6 +241,13 @@ async fn render_metrics(State(api): State<Arc<Api>>) -> Result<String, ApiError>
     api.metrics
         .render()
         .map_err(|error| ApiError::Internal(error.to_string()))
+}
+
+fn read_body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
+    body.map_err(|rejection| match rejection.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => ApiError::TooLarge,
+        _ => ApiError::Validation("the request body could not be read".to_owned()),
+    })
 }
 
 fn parse_name(name: ScheduleName) -> Result<Name, ApiError> {

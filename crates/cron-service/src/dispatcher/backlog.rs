@@ -37,6 +37,8 @@ const MAX_REMEMBERED: usize = 50_000;
 pub struct Backlog {
     /// No tenant has an empty queue.
     waiting: BTreeMap<Name, TenantQueue>,
+    /// The number of schedules in all queues together.
+    len: usize,
     /// For each shard, the targets of which it has schedules that could not be
     /// kept.
     cut_short: BTreeMap<u32, BTreeSet<DueTarget>>,
@@ -76,9 +78,12 @@ pub struct Started {
 }
 
 impl TenantQueue {
-    fn insert(&mut self, due: DueSchedule) {
+    /// Returns whether it was not there yet.
+    fn insert(&mut self, due: DueSchedule) -> bool {
         let queue = self.by_target.entry(due.target.clone()).or_default();
-        self.len += usize::from(queue.insert(due));
+        let is_new = queue.insert(due);
+        self.len += usize::from(is_new);
+        is_new
     }
 
     fn pop_first(&mut self, target: &DueTarget) -> Option<DueSchedule> {
@@ -125,6 +130,7 @@ impl Backlog {
     pub fn new(slots_per_tenant: usize, slots_per_target: usize) -> Self {
         Self {
             waiting: BTreeMap::new(),
+            len: 0,
             cut_short: BTreeMap::new(),
             last_served: None,
             max_per_tenant: slots_per_tenant.saturating_mul(WAITING_PER_SLOT),
@@ -138,7 +144,7 @@ impl Backlog {
 
     /// The number of schedules that have not started.
     pub fn len(&self) -> usize {
-        self.waiting.values().map(|queue| queue.len).sum()
+        self.len
     }
 
     /// Adds what a poll found.
@@ -150,7 +156,7 @@ impl Backlog {
             }
             let target = due.target.clone();
             let queue = self.waiting.entry(target.tenant.clone()).or_default();
-            queue.insert(due);
+            self.len += usize::from(queue.insert(due));
             let too_long = if queue.len_of(&target) > self.max_per_target {
                 Some(target)
             } else if queue.len > self.max_per_tenant {
@@ -162,6 +168,7 @@ impl Backlog {
             if let Some(target) = too_long {
                 // This may be another one than `due`, and from another shard.
                 if let Some(dropped) = queue.pop_last(&target) {
+                    self.len -= 1;
                     let cut_short = self.cut_short.entry(dropped.shard).or_default();
                     cut_short.insert(target);
                 }
@@ -206,7 +213,8 @@ impl Backlog {
         }
     }
 
-    /// When the next schedule comes due that is not due at `now`.
+    /// When the next schedule comes due that is not due at `now`. Goes through
+    /// all tenants.
     pub fn next_due(&self, now: Timestamp) -> Option<Timestamp> {
         // A target whose first one is already due waits for a slot, and what
         // it has behind that one does not matter yet.
@@ -240,6 +248,7 @@ impl Backlog {
 
         let queue = self.waiting.get_mut(&target.tenant)?;
         let due = queue.pop_first(&target)?;
+        self.len -= 1;
         queue.last_served = Some(target.clone());
         if queue.len == 0 {
             self.waiting.remove(&target.tenant);
@@ -373,6 +382,22 @@ mod tests {
             started(&start_all(&mut backlog)),
             all(&[("a", 1), ("b", 4), ("a", 2), ("a", 3)])
         );
+    }
+
+    #[test]
+    fn the_length_counts_what_is_waiting() {
+        let mut backlog = Backlog::new(1, 1);
+        let found: Vec<_> = (1..=30).map(|id| due("a", id)).collect();
+        backlog.add(found.clone());
+        // The rest did not fit.
+        assert_eq!(backlog.len(), WAITING_PER_SLOT);
+        backlog.add(found[..5].to_vec());
+        assert_eq!(backlog.len(), WAITING_PER_SLOT);
+        backlog.add(all(&[("b", 1)]));
+        assert_eq!(backlog.len(), WAITING_PER_SLOT + 1);
+        let running = start_all(&mut backlog);
+        assert_eq!(running.len(), 2);
+        assert_eq!(backlog.len(), WAITING_PER_SLOT - 1);
     }
 
     #[test]
@@ -570,6 +595,8 @@ mod tests {
                     prop_assert!(of_tenant(&started.due.target.tenant) <= PER_TENANT);
                     prop_assert!(of_target(&started.due.target) <= PER_TARGET);
                 }
+                let lens = backlog.waiting.values().map(|queue| queue.len);
+                prop_assert_eq!(backlog.len(), lens.sum::<usize>());
                 for (tenant, queue) in &backlog.waiting {
                     let lens = queue.by_target.values().map(BTreeSet::len);
                     prop_assert_eq!(queue.len, lens.sum::<usize>());

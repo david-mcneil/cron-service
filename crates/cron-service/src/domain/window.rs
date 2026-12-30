@@ -36,6 +36,8 @@ pub enum WindowError {
     Closed,
     #[error("the scheduled time is more than 366 days ahead")]
     TooFarAhead,
+    #[error("the schedule would never run")]
+    NeverRuns,
 }
 
 impl Window {
@@ -61,7 +63,13 @@ impl Window {
     pub fn check_open(&self, now: Timestamp) -> Result<(), WindowError> {
         if now > self.end.plus(LATE_REQUEST_GRACE) {
             Err(WindowError::Closed)
-        } else if self.start > now.plus(MAX_AHEAD) {
+        } else {
+            self.check_not_too_far(now)
+        }
+    }
+
+    pub fn check_not_too_far(&self, now: Timestamp) -> Result<(), WindowError> {
+        if self.start > now.plus(MAX_AHEAD) {
             Err(WindowError::TooFarAhead)
         } else {
             Ok(())

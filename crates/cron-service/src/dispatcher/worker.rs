@@ -165,26 +165,35 @@ impl Worker {
             }
             result => result?,
         };
-        let schedule = &claimed.schedule;
-        if let State::Failed { .. } = schedule.progress.state {
-            self.metrics.attempt(AttemptOutcome::Expired);
-            if schedule.progress.attempts == 0 {
-                self.observe_start(schedule, now);
-            }
-            tracing::warn!(
-                tenant = %schedule.tenant,
-                schedule = %schedule.name,
-                event_id = %schedule.event_id,
-                error = schedule.progress.last_error,
-                "gave up on an event"
-            );
-            return Ok(None);
+        if claimed.schedule.run_id() != found.schedule.run_id()
+            || matches!(claimed.schedule.progress.state, State::Failed { .. })
+        {
+            self.report_end_without_attempt(&found.schedule, &claimed.schedule, now);
         }
-        Ok(Some((claimed, until)))
+        // A recurring schedule may have a later run that has fired as well.
+        // The claim is then for that one.
+        let is_claimed = matches!(claimed.schedule.progress.state, State::Delivering { .. });
+        Ok(is_claimed.then_some((claimed, until)))
+    }
+
+    /// `ended` is the schedule with the run that was given up, and `after` is
+    /// what became of it.
+    fn report_end_without_attempt(&self, ended: &Schedule, after: &Schedule, now: Timestamp) {
+        self.metrics.attempt(AttemptOutcome::Expired);
+        if ended.progress.attempts == 0 {
+            self.observe_start(ended, now);
+        }
+        tracing::warn!(
+            tenant = %ended.tenant,
+            schedule = %ended.name,
+            event_id = %ended.run_id(),
+            error = after.progress.last_run_error().or(after.progress.last_error.as_deref()),
+            "gave up on an event"
+        );
     }
 
     fn observe_start(&self, schedule: &Schedule, now: Timestamp) {
-        self.metrics.start_delay(now.since(schedule.fire_at));
+        self.metrics.start_delay(now.since(schedule.fire_at()));
     }
 
     /// Stores how an attempt went, which `took` this long.
@@ -196,6 +205,8 @@ impl Worker {
         took: Duration,
     ) -> Result<(), RepositoryError> {
         let now = self.clock.now();
+        let was_accepted = result.is_ok();
+        let error = result.as_ref().err().map(ToString::to_string);
         let event = match result {
             Ok(()) => Event::Accept,
             Err(DeliveryError::Permanent(error)) => Event::Reject { error },
@@ -210,29 +221,30 @@ impl Worker {
         let Ok(next) = claimed.schedule.apply(event, now) else {
             return Ok(());
         };
-        let outcome = match next.state {
-            State::Delivered { .. } => AttemptOutcome::Delivered,
-            State::Scheduled { .. } => AttemptOutcome::Retried,
-            _ => AttemptOutcome::Failed,
+        let outcome = if was_accepted {
+            AttemptOutcome::Delivered
+        } else if next.is_retry() {
+            AttemptOutcome::Retried
+        } else {
+            AttemptOutcome::Failed
         };
         self.metrics.attempt(outcome);
         tracing::info!(
             tenant = %claimed.schedule.tenant,
             schedule = %claimed.schedule.name,
-            event_id = %claimed.schedule.event_id,
+            event_id = %claimed.schedule.run_id(),
             host = claimed.schedule.request.target.host(),
-            attempt = next.attempts,
+            attempt = claimed.schedule.progress.attempts,
             outcome = outcome.as_str(),
             duration_ms = took.as_millis() as u64,
-            error = next.last_error,
+            error,
             "attempted delivery"
         );
 
         // A retry goes to a random shard, which another server probably polls.
         // Otherwise a server that cannot reach any target, for example because
         // of its network, would make all the attempts of its events and fail.
-        let retry_shard = matches!(next.state, State::Scheduled { .. })
-            .then(|| pick_shard(self.random.fraction()));
+        let retry_shard = next.is_retry().then(|| pick_shard(self.random.fraction()));
         let mut attempt = 1;
         loop {
             let updated = match retry_shard {

@@ -15,6 +15,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 mod api;
+mod api_keys;
 mod clock;
 mod config;
 mod connections;

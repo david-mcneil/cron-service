@@ -13,15 +13,20 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::api;
+use crate::api_keys::ApiKeys;
 use crate::clock::{Clock, SystemClock};
 use crate::config::{Config, ConfigError, StoreConfig};
 use crate::connections;
 use crate::delivery::HttpTarget;
 use crate::dispatcher::{Dependencies, Dispatcher};
+use crate::domain::{KeyHash, Name};
 use crate::metered_store::MeteredStore;
 use crate::metrics::Metrics;
 use crate::random::Random;
-use crate::repository::{LeaseRepository, ScheduleRepository, check_access, table_schema};
+use crate::repository::{
+    ApiKeyRepository, LeaseRepository, RepositoryError, ScheduleRepository, check_access,
+    table_schema,
+};
 use crate::service::ScheduleService;
 
 const MEMORY_TABLE: &str = "schedules";
@@ -34,6 +39,8 @@ pub enum StartError {
     Config(#[from] ConfigError),
     #[error("the store is not ready")]
     Store(#[from] KvError),
+    #[error("cannot add the API key for development")]
+    DevelopmentKey(#[from] RepositoryError),
     #[error("this build has no DynamoDB support; build it with --features dynamodb")]
     NoDynamoDb,
     #[error("cannot listen on {address}")]
@@ -57,19 +64,26 @@ pub struct Server {
     stop: DropGuard,
     api: JoinHandle<()>,
     dispatcher: JoinHandle<()>,
+    /// Keeps the API keys up to date.
+    keys: JoinHandle<()>,
     drain_timeout: Duration,
+}
+
+/// What development mode adds to a server.
+#[derive(Default)]
+pub(crate) struct Extras {
+    pub routes: Router,
+    /// A key that is valid from the start, and its tenant.
+    pub api_key: Option<(KeyHash, Name)>,
 }
 
 impl Server {
     pub async fn start(config: Config) -> Result<Self, StartError> {
-        Self::start_with(config, Router::new()).await
+        Self::start_with(config, Extras::default()).await
     }
 
-    /// Also serves `extra_routes`, which development mode uses.
-    pub(crate) async fn start_with(
-        config: Config,
-        extra_routes: Router,
-    ) -> Result<Self, StartError> {
+    /// Also provides what development mode adds.
+    pub(crate) async fn start_with(config: Config, extras: Extras) -> Result<Self, StartError> {
         let metrics = Metrics::new()?;
         let store = open_store(&config.store).await?;
         let store: Arc<dyn KvStore> = Arc::new(MeteredStore::new(store, metrics.clone()));
@@ -78,6 +92,11 @@ impl Server {
         check_access(store.as_ref()).await?;
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let random = Arc::new(Random::from_system());
+        let keys = ApiKeyRepository::new(store.clone());
+        let keys = Arc::new(ApiKeys::load(keys, clock.clone(), random.clone()).await?);
+        if let Some((hash, tenant)) = extras.api_key {
+            keys.add(hash, tenant).await?;
+        }
         let stop = CancellationToken::new();
         let schedules = Arc::new(ScheduleRepository::new(store.clone(), config.retention));
 
@@ -100,11 +119,11 @@ impl Server {
         );
         let router = api::router(
             ScheduleService::new(schedules, clock, random),
-            config.api_keys,
+            keys.clone(),
             metrics,
             config.api,
         )
-        .merge(extra_routes);
+        .merge(extras.routes);
 
         let listen_error = |source| StartError::Listen {
             address: config.listen,
@@ -130,6 +149,7 @@ impl Server {
             address,
             api,
             dispatcher: tokio::spawn(dispatcher.run(stop.clone())),
+            keys: tokio::spawn(keys.run(stop.clone())),
             stop: stop.drop_guard(),
             drain_timeout,
         })
@@ -147,6 +167,7 @@ impl Server {
         tokio::select! {
             result = &mut self.api => tracing::error!(?result, "the API stopped"),
             result = &mut self.dispatcher => tracing::error!(?result, "the dispatcher stopped"),
+            result = &mut self.keys => tracing::error!(?result, "reading the API keys stopped"),
         }
     }
 

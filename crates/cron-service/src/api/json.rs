@@ -14,8 +14,8 @@ use url::Url;
 use super::error::ApiError;
 use crate::delivery::TargetPolicy;
 use crate::domain::{
-    EventId, FailedPage, FailedPosition, Name, Request, RetryPolicy, Schedule, State, Target,
-    Timestamp, Window,
+    EventId, FailedPage, FailedPosition, Name, PastRun, Recurrence, Request, RetryPolicy, Rule,
+    Schedule, State, Target, Timestamp, Timing, Window,
 };
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -25,7 +25,9 @@ const MAX_TOKEN_LENGTH: usize = 64;
 const MAX_RESULTS: std::ops::RangeInclusive<usize> = 1..=100;
 const DEFAULT_RESULTS: usize = 20;
 
-const DEFAULT_RETRIES: u32 = 4;
+/// About 7 to 14 minutes of waiting, so that an event survives the restart of
+/// its target.
+const DEFAULT_RETRIES: u32 = 10;
 const MAX_RETRIES: u32 = 20;
 const DEFAULT_MAX_AGE_SECONDS: u32 = 60 * 60;
 const MAX_AGE_SECONDS: std::ops::RangeInclusive<u32> = 60..=24 * 60 * 60;
@@ -35,6 +37,8 @@ const MAX_AGE_SECONDS: std::ops::RangeInclusive<u32> = 60..=24 * 60 * 60;
 pub struct CreateScheduleBody {
     schedule_expression: String,
     schedule_expression_timezone: Option<String>,
+    start_date: Option<String>,
+    end_date: Option<String>,
     flexible_time_window: FlexibleTimeWindow,
     target: TargetBody,
     client_token: Option<String>,
@@ -90,6 +94,7 @@ impl CreateScheduleBody {
     pub fn into_request(self, policy: TargetPolicy) -> Result<(Request, Option<String>), ApiError> {
         if self
             .schedule_expression_timezone
+            .as_ref()
             .is_some_and(|zone| zone != "UTC")
         {
             return Err(invalid("ScheduleExpressionTimezone must be UTC"));
@@ -97,28 +102,58 @@ impl CreateScheduleBody {
         if let Some(token) = &self.client_token {
             check_token(token)?;
         }
-        let start = parse_expression(&self.schedule_expression)?;
-        let window = Window::new(start, self.flexible_time_window.length()?)
-            .map_err(|error| invalid(error.to_string()))?;
         let request = Request {
-            window,
+            timing: self.timing()?,
             retry: self.target.retry_policy.parse()?,
             target: self.target.parse(policy)?,
         };
         Ok((request, self.client_token))
     }
+
+    fn timing(&self) -> Result<Timing, ApiError> {
+        let window_minutes = self.flexible_time_window.minutes()?;
+        let expression = &self.schedule_expression;
+        let bounds = [&self.start_date, &self.end_date];
+        if expression.starts_with("at(") {
+            if bounds.into_iter().any(Option::is_some) {
+                return Err(invalid(
+                    "StartDate and EndDate are only allowed with rate and cron expressions",
+                ));
+            }
+            let length = Duration::from_secs(u64::from(window_minutes) * 60);
+            let window = Window::new(parse_at(expression)?, length)
+                .map_err(|error| invalid(error.to_string()))?;
+            return Ok(Timing::Once(window));
+        }
+        let rule = Rule::try_from(expression.clone())
+            .map_err(|error| invalid(format!("ScheduleExpression: {error}")))?;
+        let parse_date = |date: &Option<String>| {
+            let parse = |text| {
+                Timestamp::parse_utc(text).ok_or_else(|| {
+                    invalid("StartDate and EndDate must have the form yyyy-mm-ddThh:mm:ss")
+                })
+            };
+            date.as_deref().map(parse).transpose()
+        };
+        Ok(Timing::Recurring(Recurrence {
+            rule,
+            start: parse_date(&self.start_date)?,
+            end: parse_date(&self.end_date)?,
+            window_minutes,
+        }))
+    }
 }
 
 /// Reads `at(2027-01-05T13:00:00)`.
-fn parse_expression(expression: &str) -> Result<Timestamp, ApiError> {
+fn parse_at(expression: &str) -> Result<Timestamp, ApiError> {
     expression
         .strip_prefix("at(")
         .and_then(|rest| rest.strip_suffix(')'))
         .and_then(Timestamp::parse_utc)
         .ok_or_else(|| {
             invalid(
-                "ScheduleExpression must have the form at(yyyy-mm-ddThh:mm:ss); \
-                 rate and cron expressions are not supported",
+                "ScheduleExpression must have the form at(yyyy-mm-ddThh:mm:ss), rate(...) or \
+                 cron(...)",
             )
         })
 }
@@ -135,23 +170,21 @@ fn check_token(token: &str) -> Result<(), ApiError> {
 }
 
 impl FlexibleTimeWindow {
-    fn length(&self) -> Result<Duration, ApiError> {
+    /// The length of the window, or zero if there is none.
+    fn minutes(&self) -> Result<u32, ApiError> {
         match (self.mode, self.maximum_window_in_minutes) {
-            (WindowMode::Off, None) => Ok(Duration::ZERO),
+            (WindowMode::Off, None) => Ok(0),
             (WindowMode::Off, Some(_)) => Err(invalid(
                 "MaximumWindowInMinutes is only allowed when Mode is FLEXIBLE",
             )),
-            (WindowMode::Flexible, Some(minutes @ 1..=1440)) => {
-                Ok(Duration::from_secs(u64::from(minutes) * 60))
-            }
+            (WindowMode::Flexible, Some(minutes @ 1..=1440)) => Ok(minutes),
             (WindowMode::Flexible, _) => Err(invalid(
                 "MaximumWindowInMinutes must be between 1 and 1440 when Mode is FLEXIBLE",
             )),
         }
     }
 
-    fn from_length(length: Duration) -> Self {
-        let minutes = (length.as_secs() / 60) as u32;
+    fn from_minutes(minutes: u32) -> Self {
         if minutes == 0 {
             Self {
                 mode: WindowMode::Off,
@@ -313,12 +346,17 @@ pub struct ScheduleBody {
     name: String,
     state: &'static str,
     schedule_expression: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_date: Option<String>,
     flexible_time_window: FlexibleTimeWindow,
     target: ScheduleTarget,
-    /// Identifies the event. Its receiver sees it as the idempotency key.
+    /// Identifies the event of the present run. Its receiver sees it as the
+    /// idempotency key.
     event_id: EventId,
     creation_time: String,
-    /// The moment picked within the window.
+    /// The moment picked within the window, for the present run.
     fire_time: String,
     attempts: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -327,15 +365,61 @@ pub struct ScheduleBody {
     finish_time: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<String>,
+    /// How the previous run of a recurring schedule ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_run: Option<LastRunBody>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct LastRunBody {
+    schedule_time: String,
+    state: &'static str,
+    attempts: u32,
+    finish_time: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error: Option<String>,
+}
+
+impl From<PastRun> for LastRunBody {
+    fn from(run: PastRun) -> Self {
+        Self {
+            schedule_time: run.time.to_string(),
+            state: if run.error.is_none() {
+                "DELIVERED"
+            } else {
+                "FAILED"
+            },
+            attempts: run.attempts,
+            finish_time: run.finished_at.to_string(),
+            last_error: run.error,
+        }
+    }
 }
 
 impl From<Schedule> for ScheduleBody {
     fn from(schedule: Schedule) -> Self {
+        let (event_id, fire_time) = (schedule.run_id(), schedule.fire_at().to_string());
         let Request {
-            window,
+            timing,
             target,
             retry,
         } = schedule.request;
+        let format_date = |date: Option<Timestamp>| date.map(Timestamp::format_utc);
+        let (expression, start_date, end_date, window_minutes) = match timing {
+            Timing::Once(window) => (
+                format!("at({})", window.start().format_utc()),
+                None,
+                None,
+                (window.length().as_secs() / 60) as u32,
+            ),
+            Timing::Recurring(recurrence) => (
+                recurrence.rule.into(),
+                format_date(recurrence.start),
+                format_date(recurrence.end),
+                recurrence.window_minutes,
+            ),
+        };
         let next_attempt = match schedule.progress.state {
             State::Scheduled { due_at } => Some(due_at),
             _ => None,
@@ -356,8 +440,10 @@ impl From<Schedule> for ScheduleBody {
         Self {
             name: schedule.name.into(),
             state,
-            schedule_expression: format!("at({})", window.start().format_utc()),
-            flexible_time_window: FlexibleTimeWindow::from_length(window.length()),
+            schedule_expression: expression,
+            start_date,
+            end_date,
+            flexible_time_window: FlexibleTimeWindow::from_minutes(window_minutes),
             target: ScheduleTarget {
                 url: target.url.into(),
                 input: Some(target.input),
@@ -366,13 +452,18 @@ impl From<Schedule> for ScheduleBody {
                     maximum_event_age_in_seconds: retry.max_age_seconds,
                 },
             },
-            event_id: schedule.event_id,
+            event_id,
             creation_time: schedule.created_at.to_string(),
-            fire_time: schedule.fire_at.to_string(),
+            fire_time,
             attempts: schedule.progress.attempts,
             next_attempt_time: next_attempt.map(|at| at.to_string()),
             finish_time,
             last_error: schedule.progress.last_error,
+            last_run: schedule
+                .progress
+                .run
+                .and_then(|run| run.last)
+                .map(Into::into),
         }
     }
 }
@@ -382,6 +473,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::domain::Run;
     use crate::test_support::{test_request, test_schedule};
 
     fn valid() -> Value {
@@ -431,7 +523,9 @@ mod tests {
             "Target": { "Url": "https://example.com/" }
         });
         let (request, token) = parse(&body).unwrap();
-        assert_eq!(request.window.length(), Duration::ZERO);
+        let start = Timestamp::parse_utc("2027-01-05T13:00:00").unwrap();
+        let window = Window::new(start, Duration::ZERO).unwrap();
+        assert_eq!(request.timing, Timing::Once(window));
         assert_eq!(request.target.input, "");
         assert_eq!(request.retry.max_retries, DEFAULT_RETRIES);
         assert_eq!(request.retry.max_age_seconds, DEFAULT_MAX_AGE_SECONDS);
@@ -441,22 +535,66 @@ mod tests {
     #[test]
     fn unsupported_expressions_are_errors() {
         for expression in [
-            "rate(5 minutes)",
-            "cron(0 12 * * ? *)",
+            "rate(30 seconds)",
+            "cron(0 12 * * *)",
             "at(tomorrow)",
             "at(2027-01-05T13:00:00Z)",
             "2027-01-05T13:00:00",
         ] {
             let message = error_with("/ScheduleExpression", expression.into());
-            assert!(message.contains("must have the form"), "{message}");
+            assert!(message.contains("ScheduleExpression"), "{message}");
         }
+    }
+
+    #[test]
+    fn recurring_schedules_are_returned_as_they_were_created() {
+        let mut body = valid();
+        body["StartDate"] = json!("2027-01-05T13:00:00");
+        assert!(parse(&body).unwrap_err().contains("StartDate"));
+        body["ScheduleExpression"] = json!("cron(0/5 9-17 ? * MON-FRI *)");
+        body["EndDate"] = json!("2027-02-05T13:00:00");
+        let run = Run {
+            time: Timestamp::from_millis(300_000),
+            last: Some(PastRun {
+                time: Timestamp::from_millis(0),
+                attempts: 3,
+                finished_at: Timestamp::from_millis(9000),
+                error: Some("status 503".to_owned()),
+            }),
+        };
+        let mut schedule = test_schedule("a");
+        schedule.request = parse(&body).unwrap().0;
+        schedule.run_delay = Duration::from_secs(7);
+        schedule.progress.run = Some(run);
+        let returned = serde_json::to_value(ScheduleBody::from(schedule)).unwrap();
+        for field in [
+            "ScheduleExpression",
+            "StartDate",
+            "EndDate",
+            "FlexibleTimeWindow",
+        ] {
+            assert_eq!(returned[field], body[field]);
+        }
+        assert_eq!(returned["EventId"], "event-a-300");
+        assert_eq!(returned["FireTime"], "1970-01-01T00:05:07.000Z");
+        let last_run = json!({
+            "ScheduleTime": "1970-01-01T00:00:00.000Z",
+            "State": "FAILED",
+            "Attempts": 3,
+            "FinishTime": "1970-01-01T00:00:09.000Z",
+            "LastError": "status 503"
+        });
+        assert_eq!(returned["LastRun"], last_run);
+
+        body["EndDate"] = json!("soon");
+        assert!(parse(&body).unwrap_err().contains("EndDate"));
     }
 
     #[test]
     fn unknown_fields_are_errors() {
         let mut body = valid();
-        body["EndDate"] = json!("2027-01-05");
-        assert!(parse(&body).unwrap_err().contains("EndDate"));
+        body["GroupName"] = json!("default");
+        assert!(parse(&body).unwrap_err().contains("GroupName"));
         let mut body = valid();
         body["Target"]["RoleArn"] = json!("arn:aws:iam::1:role/r");
         assert!(parse(&body).unwrap_err().contains("RoleArn"));

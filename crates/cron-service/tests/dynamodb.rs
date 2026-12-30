@@ -16,15 +16,28 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+/// The hash of the key "secret", which is the admin key and also the key of
+/// the tenant "acme".
+const HASH: &str = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
+
+/// Makes the key known to all servers that start later.
+async fn add_key(server: &Server) {
+    let client = Client::builder().no_proxy().build().unwrap();
+    let added = client
+        .put(format!("http://{}/admin/keys/{HASH}", server.address()))
+        .bearer_auth("secret")
+        .json(&json!({ "Tenant": "acme" }))
+        .send();
+    assert_eq!(added.await.unwrap().status(), StatusCode::OK);
+}
+
 fn config(table: &str, create_table: bool) -> Config {
     let endpoint = std::env::var("DYNAMODB_ENDPOINT")
         .expect("DYNAMODB_ENDPOINT must be set to the address of DynamoDB Local");
     Config::parse(&format!(
         r#"
         listen = "127.0.0.1:0"
-        [[api_keys]]
-        tenant = "acme"
-        sha256 = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b"
+        admin_keys = ["{HASH}"]
         [store]
         kind = "dynamodb"
         table = "{table}"
@@ -64,6 +77,7 @@ async fn a_schedule_outlives_the_server_that_accepted_it() {
     let nanos = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
     let table = format!("cron-service-{nanos}");
     let first = Server::start(config(&table, true)).await.unwrap();
+    add_key(&first).await;
     let second = Server::start(config(&table, false)).await.unwrap();
 
     let time: DateTime<Utc> = (SystemTime::now() + Duration::from_secs(3)).into();
@@ -115,6 +129,7 @@ async fn failed_schedules_are_listed_page_by_page() {
     let nanos = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
     let table = format!("cron-service-failed-{nanos}");
     let server = Server::start(config(&table, true)).await.unwrap();
+    add_key(&server).await;
     let client = Client::builder().no_proxy().build().unwrap();
     let url = format!("http://{}/schedules", server.address());
     let time: DateTime<Utc> = (SystemTime::now() + Duration::from_secs(1)).into();
@@ -169,4 +184,41 @@ async fn failed_schedules_are_listed_page_by_page() {
     for token in ["0.a", "9223372036854775807.a", "-9223372036854775808.a"] {
         get(format!("&NextToken={token}")).await;
     }
+}
+
+/// The input is large enough to have an item of its own.
+#[tokio::test]
+#[ignore = "needs DynamoDB Local"]
+async fn a_recurring_schedule_moves_on_to_its_next_run() {
+    let hook = Router::new().route("/hook", post(async |body: String| body));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook_url = format!("http://{}/hook", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, hook).await });
+
+    let nanos = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let table = format!("cron-service-recurring-{nanos}");
+    let server = Server::start(config(&table, true)).await.unwrap();
+    add_key(&server).await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://{}/schedules/a", server.address());
+    let created = client
+        .post(&url)
+        .bearer_auth("secret")
+        .json(&json!({
+            "ScheduleExpression": "rate(1 minute)",
+            "FlexibleTimeWindow": { "Mode": "OFF" },
+            "Target": { "Url": hook_url, "Input": "hello".repeat(2000) }
+        }))
+        .send();
+    assert_eq!(created.await.unwrap().status(), StatusCode::OK);
+    for _ in 0..200 {
+        let request = client.get(&url).bearer_auth("secret");
+        let schedule: Value = request.send().await.unwrap().json().await.unwrap();
+        if schedule["LastRun"]["State"] == "DELIVERED" {
+            assert_eq!(schedule["State"], "SCHEDULED");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("it did not move on");
 }

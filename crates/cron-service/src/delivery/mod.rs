@@ -13,7 +13,7 @@ use thiserror::Error;
 
 use crate::domain::Schedule;
 
-pub use http::{HttpTarget, IDEMPOTENCY_KEY, SCHEDULE_ATTEMPT, SCHEDULE_NAME};
+pub use http::{HttpTarget, IDEMPOTENCY_KEY, SCHEDULE_ATTEMPT, SCHEDULE_NAME, SCHEDULE_TIME};
 pub use policy::TargetPolicy;
 
 /// Something that can deliver events. Another kind of target, such as a queue,

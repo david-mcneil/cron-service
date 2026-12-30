@@ -1,4 +1,4 @@
-//! Stores schedules and shard leases as key-value items.
+//! Stores schedules, shard leases and API keys as key-value items.
 //!
 //! This is the only module that knows how items are laid out:
 //!
@@ -8,6 +8,7 @@
 //! | Large input | `schedule#<tenant>#<name>` | `input#<event id>` |
 //! | Shard lease | `servers` | `shard#<shard>` |
 //! | Running server | `servers` | `server#<server id>` |
+//! | API key | `api-keys#<first digit>` | the hash of the key |
 //!
 //! The item of a schedule keeps what was accepted (`schedule`) apart from how
 //! far its delivery has got (`progress`). A change writes `progress` and the
@@ -27,6 +28,7 @@
 //! One that has failed also has a `failedOrder` attribute, which puts it in the
 //! sparse `failed` index of its tenant.
 
+mod api_keys;
 mod encoding;
 mod leases;
 mod schedules;
@@ -38,6 +40,7 @@ use kv::{
     TableSchema, Value, ValueType, Version,
 };
 
+pub use api_keys::{AddKeyOutcome, ApiKeyRepository, KEY_PARTS};
 pub use encoding::pick_shard;
 pub use leases::{Lease, LeaseRepository, Leases, Presence};
 pub use schedules::{
@@ -52,10 +55,10 @@ pub use schedules::{
 /// the shards that were removed. Raising it
 /// takes two deployments. First raise this number. Once every server runs that
 /// version, raise [`SHARDS_IN_USE`].
-pub const SHARD_COUNT: u32 = 16;
+pub const SHARD_COUNT: u32 = 64;
 
 /// How many of the shards schedules are put in.
-const SHARDS_IN_USE: u32 = 16;
+const SHARDS_IN_USE: u32 = 64;
 const _: () = assert!(SHARDS_IN_USE <= SHARD_COUNT);
 
 const DUE_INDEX: &str = "due";

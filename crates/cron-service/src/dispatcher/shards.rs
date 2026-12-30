@@ -326,6 +326,9 @@ mod tests {
 
     const LEASE: Duration = Duration::from_secs(15);
 
+    /// Fewer than in production, so that the expected shares are easy to check.
+    const SHARDS: u32 = 16;
+
     struct Fixture {
         store: Arc<MemoryStore>,
         clock: Arc<TokioClock>,
@@ -342,12 +345,16 @@ mod tests {
         }
 
         fn server(&self) -> ShardLeases {
-            ShardLeases::new(
+            let leases = ShardLeases::new(
                 LeaseRepository::new(self.store.clone()),
                 LEASE,
                 self.clock.clone(),
                 self.random.clone(),
-            )
+            );
+            ShardLeases {
+                shard_count: SHARDS,
+                ..leases
+            }
         }
     }
 
@@ -375,7 +382,7 @@ mod tests {
     impl Gaps {
         fn observe(&mut self, servers: &[ShardLeases]) {
             let all = all_held(servers);
-            for shard in 0..SHARD_COUNT {
+            for shard in 0..SHARDS {
                 let gap = self.current.entry(shard).or_default();
                 *gap = if all.contains(&shard) { 0 } else { *gap + 1 };
                 self.longest = self.longest.max(*gap);
@@ -607,7 +614,7 @@ mod tests {
         for index in 0..servers.len() {
             servers[index].release().await;
             servers[index] = fixture.server();
-            servers[index].shard_count = 2 * SHARD_COUNT;
+            servers[index].shard_count = 2 * SHARDS;
             // Only counts the shards that old servers know.
             let gap = run(&mut servers, JOIN).await;
             assert!(gap <= 6, "{gap} s");

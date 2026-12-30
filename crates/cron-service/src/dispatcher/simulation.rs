@@ -26,14 +26,15 @@ use futures_util::future::join_all;
 use super::*;
 use crate::clock::TokioClock;
 use crate::delivery::{DeliveryError, HeldSlots};
-use crate::domain::{Name, Schedule, State, Timestamp};
-use crate::repository::table_schema;
+use crate::domain::{EventId, Name, Recurrence, Schedule, State, Timestamp, Timing, Window};
+use crate::repository::{SHARD_COUNT, table_schema};
 use crate::service::{ScheduleService, ServiceError};
 use crate::test_support::{name, seconds, test_request};
 
 const SEEDS: u64 = 40;
 const SCHEDULES: usize = 40;
 const SERVERS: usize = 3;
+const SHARDS: u64 = SHARD_COUNT as u64;
 
 /// Hosts whose names start with this never answer.
 const HANGING: &str = "hanging";
@@ -201,6 +202,10 @@ impl KvStore for FaultyStore {
 struct Attempt {
     tenant: Name,
     schedule: Name,
+    run_id: EventId,
+    fire_at: Timestamp,
+    /// The last moment at which the attempt was allowed to start.
+    deadline: Timestamp,
     started: Timestamp,
     /// When the claim that the attempt was made under runs out.
     claimed_until: Timestamp,
@@ -232,6 +237,9 @@ impl Deliver for RecordingTarget {
             attempts.push(Attempt {
                 tenant: schedule.tenant.clone(),
                 schedule: schedule.name.clone(),
+                run_id: schedule.run_id(),
+                fire_at: schedule.fire_at(),
+                deadline: schedule.deadline(),
                 started: self.clock.now(),
                 claimed_until,
                 ended: None,
@@ -426,7 +434,7 @@ async fn simulate(seed: u64) -> Outcome {
             let schedule = until_answered(|| service.get(&tenant, &name))
                 .await
                 .unwrap();
-            tokio::time::sleep(schedule.fire_at.since(world.clock.now())).await;
+            tokio::time::sleep(schedule.first_fire_at.since(world.clock.now())).await;
             world.sleep_up_to(Duration::from_secs(8)).await;
             // A refusal is fine: the delivery may have started or finished.
             let _ = until_answered(|| service.cancel(&tenant, &name)).await;
@@ -509,12 +517,9 @@ fn check(outcome: &Outcome) {
         let context = format!("{schedule:#?}\n{attempts:#?}");
         let request = &schedule.request;
 
-        let latest = schedule.fire_at.plus(request.retry.max_age());
+        let latest = schedule.first_fire_at.plus(request.retry.max_age());
         for attempt in &attempts {
-            assert!(
-                attempt.started >= request.window.start(),
-                "early: {context}"
-            );
+            assert!(attempt.started >= schedule.time(), "early: {context}");
             assert!(attempt.started <= latest, "too late: {context}");
             assert!(
                 attempt.started.plus(settings().delivery_timeout) <= attempt.claimed_until,
@@ -557,6 +562,11 @@ fn check(outcome: &Outcome) {
 
 #[test]
 fn every_promise_holds_despite_faults() {
+    check_seeds(|seed| check(&run(seed)));
+}
+
+/// Runs `check` for the seed that the environment asks for, or for many.
+fn check_seeds(check: impl Fn(u64) + Sync) {
     let seeds = match std::env::var("SIMULATION_SEED") {
         Ok(seed) => {
             let seed = seed.parse().unwrap();
@@ -566,8 +576,9 @@ fn every_promise_holds_despite_faults() {
     };
     // Each seed gets a runtime of its own, so seeds can run side by side.
     let failed: Vec<u64> = std::thread::scope(|scope| {
+        let check = &check;
         let runs: Vec<_> = seeds
-            .map(|seed| (seed, scope.spawn(move || check(&run(seed)))))
+            .map(|seed| (seed, scope.spawn(move || check(seed))))
             .collect();
         runs.into_iter()
             .filter_map(|(seed, run)| run.join().is_err().then_some(seed))
@@ -626,7 +637,7 @@ async fn events_stay_in_their_window_when_a_server_crashes() {
     crashing.abort();
     tokio::time::sleep(Duration::from_secs(120)).await;
 
-    let window = test_request(start).window;
+    let window = Window::new(start, Duration::from_secs(60)).unwrap();
     let end = start.plus(window.length());
     let attempts = world.target.attempts.lock().unwrap().clone();
     assert!(
@@ -655,7 +666,7 @@ fn large_server() -> Settings {
 async fn create_many(world: &World, tenant: &str, count: usize, start: i64) {
     let service = world.service();
     let mut request = test_request(seconds(start));
-    request.window = crate::domain::Window::new(seconds(start), Duration::ZERO).unwrap();
+    request.timing = at_once(start);
     let calls = (0..count).map(|index| {
         let name = name(&format!("{tenant}-{index}"));
         service.create(tenant.try_into().unwrap(), name, request.clone(), None)
@@ -663,6 +674,11 @@ async fn create_many(world: &World, tenant: &str, count: usize, start: i64) {
     for created in join_all(calls).await {
         created.unwrap();
     }
+}
+
+/// Without a window, so that the fire time is known.
+fn at_once(start: i64) -> Timing {
+    Timing::Once(Window::new(seconds(start), Duration::ZERO).unwrap())
 }
 
 async fn sleep_until(world: &World, time: Timestamp) {
@@ -958,8 +974,8 @@ async fn failing_writes_do_not_cause_more_load() {
         tokio::time::sleep(Duration::from_secs(20)).await;
         let per_second = (world.store.counts.all.load(Relaxed) - before) / 20;
         // Per second, each of 200 slots reads, writes, and reads again to see
-        // whether the write worked. Up to ten polls make 16 queries each.
-        assert!(per_second <= 200 * 3 + 10 * 16, "{per_second} calls/s");
+        // whether the write worked. Up to ten polls query each shard.
+        assert!(per_second <= 200 * 3 + 10 * SHARDS, "{per_second} calls/s");
 
         // Nothing is lost, and work continues once the store has recovered.
         world.store.refuses_writes.store(false, Relaxed);
@@ -979,7 +995,7 @@ async fn an_idle_server_makes_the_same_few_calls_all_the_time() {
     tokio::time::sleep(Duration::from_secs(60)).await;
     let after = read();
     // One query per shard and second, and one for the leases every 5 seconds.
-    let polls = (after[0] - before[0]) / 16;
+    let polls = (after[0] - before[0]) / SHARDS;
     assert!((50..=70).contains(&polls), "{polls} polls");
     let renewals = after[1] - before[1];
     assert!((9..=15).contains(&renewals), "{renewals} lease queries");
@@ -994,7 +1010,10 @@ async fn unreadable_schedules_do_not_block_their_shard() {
     for index in 0..800 {
         let key = Key::new(format!("schedule#broken#{index}"), "schedule");
         let attributes = Attributes::from([
-            ("dueShard".to_owned(), (index % 16).into()),
+            (
+                "dueShard".to_owned(),
+                (index % i64::from(SHARD_COUNT)).into(),
+            ),
             ("dueAt".to_owned(), 0.into()),
             ("schedule".to_owned(), "{}".into()),
         ]);
@@ -1097,7 +1116,7 @@ async fn check_sharing(seed: u64) {
         .map(|(id, _)| (id.clone(), 0))
         .collect();
     assert_eq!(shares.len(), servers.len(), "seed {seed}");
-    assert_eq!(leases.shards.len(), 16, "seed {seed}");
+    assert_eq!(leases.shards.len() as u64, SHARDS, "seed {seed}");
     for (shard, stored) in &leases.shards {
         assert!(now < stored.lease.until, "seed {seed}: {shard} is free");
         *shares.get_mut(&stored.lease.owner).unwrap() += 1;
@@ -1147,8 +1166,8 @@ async fn a_server_without_a_network_does_not_fail_its_events() {
         }
     }
     assert!(retried > 200, "the bad server had only {retried} events");
-    // With 6 of the 16 shards, the bad server makes all five attempts of about
-    // 7 events in 1000.
+    // With 22 of the 64 shards, the bad server makes all five attempts of about
+    // 5 events in 1000.
     assert!(failed <= 15, "{failed} events failed");
 }
 
@@ -1227,7 +1246,7 @@ async fn delays_beside_hanging_targets(hanging: usize, per_target: usize) -> Vec
     let service = world.service();
     let create = async |event: String, host: &str, time: i64| {
         let mut request = test_request(seconds(time));
-        request.window = crate::domain::Window::new(seconds(time), Duration::ZERO).unwrap();
+        request.timing = at_once(time);
         request.target.url.set_host(Some(host)).unwrap();
         let created = service.create(name("acme"), name(&event), request, None);
         created.await.unwrap();
@@ -1355,4 +1374,127 @@ async fn a_backlog_clears_quickly_when_its_target_is_fast() {
     let (delay, early) = delay_behind_a_backlog(Duration::from_millis(20)).await;
     assert!(delay < Duration::from_secs(3), "{delay:?}");
     assert!(early > 1500, "only {early} were attempted");
+}
+
+/// The rules of the recurring schedules in the simulation, with the minutes of
+/// their windows.
+const RULES: [(&str, u32); 5] = [
+    ("rate(1 minute)", 0),
+    ("rate(3 minutes)", 1),
+    ("cron(* * * * ? *)", 0),
+    ("cron(* * * * ? *)", 1),
+    ("cron(0/2 * * * ? *)", 0),
+];
+
+/// Runs recurring schedules through a time of faults and crashes, then through
+/// one without, and cancels them.
+async fn simulate_recurring(seed: u64) {
+    let world = World::new(seed, false);
+    let service = world.service();
+    let tenant = name("acme");
+    let names: Vec<_> = (0..RULES.len()).map(|i| name(&format!("r{i}"))).collect();
+
+    let client = async {
+        for ((rule, window_minutes), schedule) in RULES.into_iter().zip(&names) {
+            world.sleep_up_to(Duration::from_secs(20)).await;
+            let mut request = test_request(seconds(0));
+            request.timing = Timing::Recurring(Recurrence {
+                rule: rule.to_owned().try_into().unwrap(),
+                start: None,
+                end: None,
+                window_minutes,
+            });
+            let token = Some("token".to_owned());
+            until_answered(|| {
+                service.create(
+                    tenant.clone(),
+                    schedule.clone(),
+                    request.clone(),
+                    token.clone(),
+                )
+            })
+            .await
+            .unwrap();
+        }
+        sleep_until(&world, seconds(20 * 60)).await;
+        world.store.has_recovered.store(true, Relaxed);
+    };
+    tokio::select! {
+        biased;
+        () = client => {}
+        _ = join_all((0..SERVERS).map(|_| world.run_unreliable_server())) => unreachable!(),
+    }
+    // The select has dropped the futures, which leaves the last servers running.
+    let calm = (seconds(25 * 60), seconds(40 * 60));
+    let _server = world.start_server(settings());
+    sleep_until(&world, calm.1.plus(Duration::from_secs(60))).await;
+    for schedule in &names {
+        until_answered(|| service.cancel(&tenant, schedule))
+            .await
+            .unwrap();
+    }
+    let attempts = world.target.attempts.lock().unwrap().clone();
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    let later = world.target.attempts.lock().unwrap().len();
+    // A claim just before the cancellation can still lead to an attempt.
+    assert!(
+        later <= attempts.len() + 1,
+        "seed {seed}: runs after the end"
+    );
+
+    for schedule in &names {
+        let schedule = service.get(&tenant, schedule).await.unwrap();
+        let attempts: Vec<_> = attempts
+            .iter()
+            .filter(|attempt| attempt.schedule == schedule.name)
+            .collect();
+        check_runs(seed, &schedule, &attempts, calm);
+    }
+}
+
+fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Timestamp, Timestamp)) {
+    let mut per_run: HashMap<&str, u32> = HashMap::new();
+    for attempt in attempts {
+        let context = format!("seed {seed}: {attempt:#?}");
+        assert!(attempt.started >= attempt.fire_at, "early: {context}");
+        // The claim was made in time. The answer to it can take a while.
+        let slack = settings().claim_length - settings().delivery_timeout;
+        let latest = attempt.deadline.plus(slack);
+        assert!(attempt.started <= latest, "too late: {context}");
+        let count = per_run.entry(attempt.run_id.as_str()).or_default();
+        *count += 1;
+        let allowed = schedule.request.retry.max_attempts();
+        assert!(*count <= allowed, "too many: {context}");
+    }
+    for pair in attempts.windows(2) {
+        // One without an end ran into its time limit, or its server stopped.
+        let time_limit = pair[0].started.plus(settings().delivery_timeout);
+        let ended = pair[0].ended.unwrap_or(time_limit);
+        let context = format!("seed {seed}: {pair:#?}");
+        assert!(ended <= pair[1].started, "overlapping: {context}");
+        assert!(pair[0].fire_at <= pair[1].fire_at, "wrong order: {context}");
+    }
+    // While nothing fails, no run is left out.
+    let Timing::Recurring(recurrence) = &schedule.request.timing else {
+        unreachable!();
+    };
+    let next = |time| recurrence.next_after(time, schedule.created_at);
+    let runs = std::iter::successors(next(calm.0), |time| next(*time));
+    for time in runs.take_while(|time| *time < calm.1) {
+        let id = format!("{}-{}", schedule.event_id, time.as_seconds());
+        let first = attempts
+            .iter()
+            .find(|attempt| attempt.run_id.as_str() == id);
+        let Some(first) = first else {
+            panic!("seed {seed}: {id} of {} never ran", schedule.name);
+        };
+        // The last attempt of the run before it can take up to its time limit.
+        let delay = first.started.since(first.fire_at);
+        assert!(delay <= Duration::from_secs(12), "seed {seed}: {delay:?}");
+    }
+}
+
+#[test]
+fn recurring_schedules_run_every_time_despite_faults() {
+    check_seeds(|seed| block_on(simulate_recurring(seed)));
 }

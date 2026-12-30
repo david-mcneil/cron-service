@@ -210,7 +210,7 @@ mod tests {
 
     use super::*;
     use crate::clock::TokioClock;
-    use crate::repository::table_schema;
+    use crate::repository::{SHARD_COUNT, table_schema};
     use crate::test_support::{seconds, test_schedule};
 
     #[tokio::test(start_paused = true)]
@@ -235,7 +235,7 @@ mod tests {
             metrics.render().unwrap().contains(&line)
         };
 
-        polls.start_due(&(0..16).collect(), &mut backlog);
+        polls.start_due(&(0..SHARD_COUNT).collect(), &mut backlog);
         while polls.next_finished().await.is_some() {}
         assert!(shows("60"));
         polls.start_due(&BTreeSet::new(), &mut backlog);

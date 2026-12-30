@@ -19,8 +19,10 @@ use crate::domain::{FailedPage, FailedPosition, Name, Progress, Schedule, State,
 /// for the size of the whole item even if an update changes little of it.
 const LARGE_INPUT: usize = 4 * 1024;
 
-/// How much longer an input is kept than the schedule should need it, in case
-/// the service is down for a while and the schedule finishes late.
+/// How much longer an input is kept than the schedule should need it. Half of
+/// this is for the case that the service is down for a while and the schedule
+/// finishes late. While a schedule goes on, its input is given more time
+/// whenever less than that half is left, so about every 15 days.
 const INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// How many schedules a list call reads at the same time.
@@ -49,6 +51,15 @@ pub struct ScheduleRepository {
 pub struct StoredSchedule {
     pub schedule: Schedule,
     version: Version,
+    /// Where the input is, if it has an item of its own.
+    input: Option<StoredInput>,
+}
+
+#[derive(Debug, Clone)]
+struct StoredInput {
+    key: Key,
+    version: Version,
+    expires_at: i64,
 }
 
 #[derive(Debug)]
@@ -193,6 +204,12 @@ impl ScheduleRepository {
         progress: Progress,
         changes: Changes,
     ) -> Result<StoredSchedule, RepositoryError> {
+        // Comes first, so that there is no moment at which a schedule has work
+        // left and its input may be deleted before that.
+        let input = match (&current.input, progress.due_at()) {
+            (Some(input), Some(due_at)) => Some(self.keep_input(input, due_at).await?),
+            (input, _) => input.clone(),
+        };
         let key = schedule_key(&current.schedule.tenant, &current.schedule.name);
         let version = self.store.update(&key, changes, &current.version).await?;
         Ok(StoredSchedule {
@@ -201,6 +218,27 @@ impl ScheduleRepository {
                 ..current.schedule.clone()
             },
             version,
+            input,
+        })
+    }
+
+    /// Makes sure that an input outlasts a schedule that is due at `due_at`.
+    async fn keep_input(
+        &self,
+        input: &StoredInput,
+        due_at: Timestamp,
+    ) -> Result<StoredInput, KvError> {
+        let needed_until = due_at.plus(self.retention);
+        if input.expires_at >= needed_until.plus(INPUT_MARGIN / 2).as_seconds() {
+            return Ok(input.clone());
+        }
+        let expires_at = needed_until.plus(INPUT_MARGIN).as_seconds();
+        let changes = Changes::from([(attribute::EXPIRES_AT.to_owned(), Some(expires_at.into()))]);
+        let version = self.store.update(&input.key, changes, &input.version);
+        Ok(StoredInput {
+            key: input.key.clone(),
+            version: version.await?,
+            expires_at,
         })
     }
 
@@ -357,18 +395,25 @@ impl ScheduleRepository {
     /// one.
     async fn decode(&self, item: &StoredItem) -> Result<StoredSchedule, RepositoryError> {
         let mut schedule = decode_item(item)?;
+        let mut input = None;
         if item.attributes.contains_key(attribute::INPUT_KEY) {
             let key = Key::new(&item.key.partition, text(item, attribute::INPUT_KEY)?);
-            let input = self.store.get(&key).await?;
-            schedule.request.target.input = input
-                .as_ref()
-                .and_then(|input| input.attributes.get(attribute::INPUT)?.as_str())
-                .ok_or_else(|| unreadable(item, "its input is missing".to_owned()))?
-                .to_owned();
+            let missing = || unreadable(item, "its input is missing".to_owned());
+            let stored = self.store.get(&key).await?.ok_or_else(missing)?;
+            let attribute = |name| stored.attributes.get(name);
+            let text = attribute(attribute::INPUT).and_then(|text| text.as_str());
+            schedule.request.target.input = text.ok_or_else(missing)?.to_owned();
+            let expires_at = attribute(attribute::EXPIRES_AT).and_then(|time| time.as_integer());
+            input = Some(StoredInput {
+                key,
+                expires_at: expires_at.ok_or_else(missing)?,
+                version: stored.version,
+            });
         }
         Ok(StoredSchedule {
             schedule,
             version: item.version.clone(),
+            input,
         })
     }
 }
@@ -381,7 +426,7 @@ mod tests {
 
     use super::super::encoding::shard_of;
     use super::*;
-    use crate::domain::Event;
+    use crate::domain::{Event, PastRun, Recurrence, Run, Timing};
     use crate::repository::{SHARD_COUNT, table_schema};
     use crate::test_support::{seconds, test_schedule};
 
@@ -658,6 +703,7 @@ mod tests {
                 attempts: 1,
                 last_error: Some("no".to_owned()),
                 state,
+                run: None,
             },
             ..schedule
         }
@@ -860,5 +906,102 @@ mod tests {
             let state: State = serde_json::from_str(json).unwrap();
             assert_eq!(serde_json::to_string(&state).unwrap(), json);
         }
+    }
+
+    fn recurring(name: &str) -> Schedule {
+        let mut schedule = test_schedule(name);
+        schedule.request.timing = Timing::Recurring(Recurrence {
+            rule: "rate(5 minutes)".to_owned().try_into().unwrap(),
+            start: Some(seconds(1000)),
+            end: None,
+            window_minutes: 1,
+        });
+        schedule.run_delay = Duration::from_secs(7);
+        schedule.first_fire_at = seconds(1007);
+        schedule.progress = Progress {
+            run: Some(Run {
+                time: seconds(1000),
+                last: None,
+            }),
+            ..Progress::waiting_until(seconds(1007))
+        };
+        schedule
+    }
+
+    /// See the test above for what to do if this fails.
+    #[tokio::test]
+    async fn the_stored_form_of_a_recurring_schedule_stays_the_same() {
+        let (store, repository) = new_repository();
+        let mut schedule = recurring("a");
+        schedule.progress.run.as_mut().unwrap().last = Some(PastRun {
+            time: seconds(700),
+            attempts: 1,
+            finished_at: seconds(701),
+            error: None,
+        });
+        repository.create(&schedule, seconds(0)).await.unwrap();
+        assert_eq!(get(&repository, "a", 0).await.unwrap().schedule, schedule);
+        let item = store.get(&key(&schedule)).await.unwrap().unwrap();
+        let json = |name| -> serde_json::Value {
+            serde_json::from_str(item.attributes[name].as_str().unwrap()).unwrap()
+        };
+        let accepted = json(attribute::SCHEDULE);
+        assert_eq!(
+            accepted["request"]["recurrence"],
+            serde_json::json!({
+                "rule": "rate(5 minutes)",
+                "start": 1_000_000,
+                "window_minutes": 1
+            })
+        );
+        assert_eq!(accepted["run_delay_ms"], 7000);
+        assert_eq!(
+            json(attribute::PROGRESS)["run"],
+            serde_json::json!({
+                "time": 1_000_000,
+                "last": {
+                    "time": 700_000,
+                    "attempts": 1,
+                    "finished_at": 701_000,
+                    "error": null
+                }
+            })
+        );
+    }
+
+    /// A recurring schedule can go on for years, and its input must not expire
+    /// before it.
+    #[tokio::test]
+    async fn an_input_is_kept_for_as_long_as_its_schedule_goes_on() {
+        let (store, repository) = new_repository();
+        let mut schedule = recurring("a");
+        schedule.request.target.input = "x".repeat(LARGE_INPUT + 1);
+        repository.create(&schedule, seconds(0)).await.unwrap();
+        let input_key = Key::new(key(&schedule).partition, "input#event-a");
+        let expiry = async || {
+            let input = store.get(&input_key).await.unwrap().unwrap();
+            input.attributes[attribute::EXPIRES_AT].as_integer()
+        };
+        let first_expiry = expiry().await.unwrap();
+
+        let mut stored = get(&repository, "a", 0).await.unwrap();
+        let day = 24 * 60 * 60;
+        let mut writes = 0;
+        for time in (0..100).map(|index| 1000 + index * day) {
+            let before = expiry().await.unwrap();
+            let progress = Progress::waiting_until(seconds(time));
+            stored = repository.update(&stored, progress).await.unwrap();
+            let after = expiry().await.unwrap();
+            writes += u32::from(before != after);
+            assert!(after >= time + 15 * day, "{time}");
+        }
+        assert!(expiry().await.unwrap() > first_expiry);
+        // Writing it for every run would cost as much as the runs themselves.
+        assert!((4..=7).contains(&writes), "{writes}");
+
+        let ended = stored.schedule.apply(Event::Cancel, seconds(0)).unwrap();
+        repository.update(&stored, ended).await.unwrap();
+        let schedule = get(&repository, "a", 0).await.unwrap().schedule;
+        assert_eq!(schedule.request.target.input.len(), LARGE_INPUT + 1);
     }
 }

@@ -5,22 +5,30 @@
 use cron_service::{Config, Server};
 use reqwest::{Client, StatusCode};
 
-/// The hash of the key "secret".
+/// The hash of the key "secret", which is the admin key and also the key of
+/// the tenant "acme".
 const HASH: &str = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
 
 async fn start(api_settings: &str) -> (Server, String) {
     let config = Config::parse(&format!(
         r#"
         listen = "127.0.0.1:0"
-        api_keys = [{{ tenant = "acme", sha256 = "{HASH}" }}]
+        admin_keys = ["{HASH}"]
         api = {{ {api_settings} }}
         store = {{ kind = "memory" }}
         "#
     ))
     .unwrap();
     let server = Server::start(config).await.unwrap();
-    let url = format!("http://{}/schedules/a", server.address());
-    (server, url)
+    let url = format!("http://{}", server.address());
+    let client = Client::builder().no_proxy().build().unwrap();
+    let added = client
+        .put(format!("{url}/admin/keys/{HASH}"))
+        .bearer_auth("secret")
+        .body(r#"{"Tenant":"acme"}"#)
+        .send();
+    assert_eq!(added.await.unwrap().status(), StatusCode::OK);
+    (server, format!("{url}/schedules/a"))
 }
 
 #[tokio::test]

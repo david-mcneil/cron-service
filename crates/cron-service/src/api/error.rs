@@ -4,6 +4,7 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
+use crate::repository::RepositoryError;
 use crate::service::ServiceError;
 
 /// Everything the API can answer besides success. The codes follow
@@ -46,6 +47,12 @@ impl From<ServiceError> for ApiError {
             }
             ServiceError::Internal(cause) => Self::Internal(cause.to_string()),
         }
+    }
+}
+
+impl From<RepositoryError> for ApiError {
+    fn from(error: RepositoryError) -> Self {
+        ServiceError::from(error).into()
     }
 }
 

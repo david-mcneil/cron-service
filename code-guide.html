@@ -46,7 +46,8 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
 <main>
 <h1>cron-service: a guide to the source code</h1>
 <p class="lead">
-  The service accepts one-time events over HTTP, stores them, and delivers each one by HTTP POST within the time window its caller chose.
+  The service accepts schedules over HTTP, stores them, and delivers their events by HTTP POST within the time window that the caller chose.
+  A schedule runs once, or again and again by a rule.
   This page shows where each part of that lives and why it is there.
   For how the running system behaves, see <a href="architecture.html">architecture</a>.
   For the API and operations, see the <a href="README.md">README</a>.
@@ -267,6 +268,8 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
   <figcaption>
     The events are the variants of <code>Event</code> in <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>.
     Not drawn: a <code>Claim</code> on an event that is too old or out of attempts, which leads to <code>Failed</code>.
+    A recurring schedule goes back to <code>Scheduled</code> for its next run where the drawing shows <code>Delivered</code> or <code>Failed</code>, as long as there is a next run.
+    It can also be cancelled while it is <code>Delivering</code>.
   </figcaption>
 </figure>
 <p>
@@ -286,7 +289,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
     Parse the JSON into a domain <code>Request</code>.
     Unsupported fields and disallowed URLs are refused here.<span class="where"><a href="crates/cron-service/src/api/json.rs"><code>api/json.rs · CreateScheduleBody::into_request</code></a></span>
   </li>
-  <li>Check that the window is still open, pick a moment in it, and build a <code>Schedule</code>.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a></span></li>
+  <li>Check that the window is still open, or that the rule has a time to come, pick a moment in the window, and build a <code>Schedule</code>.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a></span></li>
   <li>
     Write the item on the condition that the name is free.
     An item with a <code>dueAt</code> attribute appears in the due index, so this one write also queues the work.<span class="where"><a href="crates/cron-service/src/repository/schedules.rs"><code>repository/schedules.rs · create</code></a> and <a href="crates/cron-service/src/repository/encoding.rs"><code>repository/encoding.rs · encode</code></a></span>
@@ -301,7 +304,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
 <ol class="steps run">
   <li>
     Every few seconds, renew this server’s shard leases, and take shards that are free or that a server with more than its share holds.
-    A shard is one of 16 parts of the due index, and a lease is a claim on it that runs out unless renewed.<span class="where"><a href="crates/cron-service/src/dispatcher/shards.rs"><code>dispatcher/shards.rs · ShardLeases::run</code></a></span>
+    A shard is one of 64 parts of the due index, and a lease is a claim on it that runs out unless renewed.<span class="where"><a href="crates/cron-service/src/dispatcher/shards.rs"><code>dispatcher/shards.rs · ShardLeases::run</code></a></span>
   </li>
   <li>
     About once a second, query each leased shard for schedules that are due now or within two poll intervals, starting where the last query ended.
@@ -336,7 +339,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
     <tbody>
       <tr id="domain">
         <td><a href="crates/cron-service/src/domain/"><code>domain</code></a></td>
-        <td>What a schedule is and every rule about it: when a window is open, which moment in it to use, how long to wait before a retry, and how each event changes the state.</td>
+        <td>What a schedule is and every rule about it: when a window is open, which moment in it to use, when a recurring schedule runs next, how long to wait before a retry, and how each event changes the state.</td>
         <td>
           It does no I/O and takes the time and random numbers as arguments.
           Each rule can be tested by calling a function.
@@ -344,12 +347,14 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         <td>
           <a href="crates/cron-service/src/domain/schedule.rs"><code>Schedule::apply</code></a><br>
           <a href="crates/cron-service/src/domain/window.rs"><code>Window::fire_time</code></a><br>
+          <a href="crates/cron-service/src/domain/recurrence.rs"><code>Recurrence::next_after</code></a><br>
+          <a href="crates/cron-service/src/domain/cron.rs"><code>Cron::next_after</code></a><br>
           <a href="crates/cron-service/src/domain/retry.rs"><code>retry_delay</code></a>
         </td>
       </tr>
       <tr id="api">
         <td><a href="crates/cron-service/src/api/"><code>api</code></a></td>
-        <td>Routes, the JSON format, API keys, rate limits and the mapping from errors to status codes.</td>
+        <td>Routes, the JSON format, who may call them, rate limits and the mapping from errors to status codes.</td>
         <td>
           The JSON follows EventBridge Scheduler and the stored form does not, so either can change without the other.
           <code>json.rs</code> is the only place where the two meet.
@@ -357,6 +362,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         <td>
           <a href="crates/cron-service/src/api/mod.rs"><code>admit</code></a><br>
           <a href="crates/cron-service/src/api/json.rs"><code>CreateScheduleBody</code></a><br>
+          <a href="crates/cron-service/src/api/admin.rs"><code>admin.rs</code></a><br>
           <a href="crates/cron-service/src/api/error.rs"><code>ApiError</code></a>
         </td>
       </tr>
@@ -438,6 +444,7 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
           <a href="crates/cron-service/src/connections.rs"><code>connections.rs</code></a> accepts HTTP connections and limits how many there are and how long they can be idle.
           <a href="crates/cron-service/src/config.rs"><code>config.rs</code></a> reads settings and checks the rules between them.
           A <code>Config</code> can only be made by passing those checks.
+          <a href="crates/cron-service/src/api_keys.rs"><code>api_keys.rs</code></a> keeps the keys of all tenants in memory and reads them again once a minute.
           <a href="crates/cron-service/src/dev.rs"><code>dev.rs</code></a> is development mode with its inbox.
           <a href="crates/cron-service/src/clock.rs"><code>clock.rs</code></a>, <a href="crates/cron-service/src/random.rs"><code>random.rs</code></a> and <a href="crates/cron-service/src/metrics.rs"><code>metrics.rs</code></a> are used throughout.
           <a href="crates/cron-service/src/metered_store.rs"><code>metered_store.rs</code></a> is a <code>KvStore</code> that measures each call and passes it on to the real store.
@@ -497,8 +504,12 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
         </td>
       </tr>
       <tr>
-        <td>Add recurring schedules</td>
-        <td><a href="crates/cron-service/src/api/json.rs"><code>parse_expression</code></a> for the syntax, and <a href="crates/cron-service/src/domain/schedule.rs"><code>Schedule::apply</code></a>, where <code>Accept</code> would lead to the next occurrence instead of <code>Delivered</code>.</td>
+        <td>Add time zones to recurring schedules</td>
+        <td>
+          <a href="crates/cron-service/src/domain/cron.rs"><code>Cron::next_after</code></a> works in UTC.
+          It would need the zone, and a rule for times that a clock change skips or repeats.
+          The zone becomes a field of <a href="crates/cron-service/src/domain/recurrence.rs"><code>Recurrence</code></a>.
+        </td>
       </tr>
       <tr>
         <td>Add another kind of target, such as a queue</td>
@@ -650,8 +661,8 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
       </tr>
       <tr>
         <td><code>sha2</code></td>
-        <td>SHA-256, to compare API keys with the hashes in the configuration.</td>
-        <td><a href="crates/cron-service/src/api/auth.rs"><code>api/auth.rs</code></a></td>
+        <td>SHA-256, because only the hashes of API keys are stored.</td>
+        <td><a href="crates/cron-service/src/domain/api_key.rs"><code>domain/api_key.rs</code></a></td>
       </tr>
       <tr>
         <td><code>rand</code></td>

@@ -227,13 +227,13 @@ async fn bad_requests_get_a_clear_answer() {
     let status = async |request: RequestBuilder| request.send().await.unwrap().status();
     let valid = server.body(600, "orders");
 
-    let mut cron = valid.clone();
-    cron["ScheduleExpression"] = json!("cron(0 12 * * ? *)");
-    let response = server.create("a", &cron).await;
+    let mut unix_cron = valid.clone();
+    unix_cron["ScheduleExpression"] = json!("cron(0 12 * * *)");
+    let response = server.create("a", &unix_cron).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let error: Value = response.json().await.unwrap();
     assert_eq!(error["Code"], "ValidationException");
-    assert!(error["Message"].as_str().unwrap().contains("at("));
+    assert!(error["Message"].as_str().unwrap().contains("six fields"));
 
     let bad_name = server.create("a%23b", &valid).await;
     assert_eq!(bad_name.status(), StatusCode::BAD_REQUEST);
@@ -273,7 +273,7 @@ async fn health_and_metrics_need_no_key() {
     server.wait_for_state("a", "DELIVERED").await;
     let metrics = get("/metrics").await.text().await.unwrap();
     assert!(metrics.contains(r#"cron_attempts_total{outcome="delivered"} 1"#));
-    assert!(metrics.contains("cron_shards_held 16"));
+    assert!(metrics.contains("cron_shards_held 64"));
     assert!(metrics.contains("cron_waiting 0"));
     assert!(metrics.contains("cron_delivery_seconds_count 1"));
     assert!(metrics.contains(r#"cron_store_call_seconds_count{operation="put",result="ok"}"#));
@@ -304,4 +304,104 @@ async fn a_dropped_server_stops() {
         assert!(started.elapsed() < Duration::from_secs(5), "still running");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test]
+async fn an_operator_manages_the_keys_of_tenants() {
+    let server = TestServer::start().await;
+    // The hash of "secret".
+    let hash = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
+    let admin = async |method: Method, path: &str, key: &str, body: &str| {
+        let url = format!("{}/admin/keys/{path}", server.url);
+        let request = server.client.request(method, url).bearer_auth(key);
+        let response = request.body(body.to_owned()).send().await.unwrap();
+        (response.status(), response.text().await.unwrap())
+    };
+    let status_with_new_key = async || {
+        let request = server.client.get(format!("{}/schedules/a", server.url));
+        let response = request.bearer_auth("secret").send().await.unwrap();
+        response.status()
+    };
+    let (acme, globex) = (r#"{"Tenant":"acme"}"#, r#"{"Tenant":"globex"}"#);
+
+    assert_eq!(status_with_new_key().await, StatusCode::UNAUTHORIZED);
+    for _ in 0..2 {
+        let (status, body) = admin(Method::PUT, hash, dev::ADMIN_KEY, acme).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains(r#""Tenant":"acme""#), "{body}");
+    }
+    assert_eq!(status_with_new_key().await, StatusCode::NOT_FOUND);
+
+    // Neither kind of key opens the routes of the other.
+    let (status, _) = admin(Method::GET, hash, dev::API_KEY, "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let request = server.client.get(format!("{}/schedules/a", server.url));
+    let response = request.bearer_auth(dev::ADMIN_KEY).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    for (method, path, body, expected) in [
+        (Method::GET, hash, "", StatusCode::OK),
+        (Method::PUT, hash, globex, StatusCode::CONFLICT),
+        (Method::PUT, "secret", acme, StatusCode::BAD_REQUEST),
+        (Method::PUT, "%FF", acme, StatusCode::BAD_REQUEST),
+        (
+            Method::PUT,
+            hash,
+            r#"{"Tenant":"a b"}"#,
+            StatusCode::BAD_REQUEST,
+        ),
+        (Method::PUT, hash, "{}", StatusCode::BAD_REQUEST),
+        (Method::POST, hash, acme, StatusCode::METHOD_NOT_ALLOWED),
+        (Method::DELETE, hash, "", StatusCode::NO_CONTENT),
+        (Method::DELETE, hash, "", StatusCode::NO_CONTENT),
+        (Method::GET, hash, "", StatusCode::NOT_FOUND),
+    ] {
+        let context = format!("{method} {path} {body}");
+        let (status, _) = admin(method, path, dev::ADMIN_KEY, body).await;
+        assert_eq!(status, expected, "{context}");
+    }
+    assert_eq!(status_with_new_key().await, StatusCode::UNAUTHORIZED);
+}
+
+/// Without a start date, the first run comes at once, and the next one a minute
+/// later.
+#[tokio::test]
+async fn a_recurring_schedule_goes_on_until_it_is_cancelled() {
+    let server = TestServer::start().await;
+    let mut body = server.body(0, "again?status=503&times=1");
+    body["ScheduleExpression"] = json!("rate(1 minute)");
+    let created: Value = server.create("a", &body).await.json().await.unwrap();
+    assert_eq!(created["State"], "SCHEDULED");
+    assert_eq!(created["ScheduleExpression"], "rate(1 minute)");
+
+    let started = Instant::now();
+    let after_run = loop {
+        let schedule = server.get("a").await;
+        if schedule["LastRun"].is_object() {
+            break schedule;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{schedule}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(after_run["State"], "SCHEDULED");
+    assert_eq!(after_run["LastRun"]["State"], "DELIVERED");
+    assert_eq!(after_run["LastRun"]["Attempts"], 2);
+    assert_eq!(after_run["LastRun"]["ScheduleTime"], created["FireTime"]);
+    let time = |schedule: &Value| -> DateTime<Utc> {
+        schedule["FireTime"].as_str().unwrap().parse().unwrap()
+    };
+    assert_eq!((time(&after_run) - time(&created)).num_seconds(), 60);
+
+    // Both attempts are for the same run, which is not the next one.
+    let inbox = server.inbox().await;
+    assert_eq!(inbox.len(), 2);
+    for event in &inbox {
+        assert_eq!(event["EventId"], created["EventId"]);
+        assert_eq!(event["ScheduleTime"], created["FireTime"]);
+    }
+    assert_ne!(after_run["EventId"], created["EventId"]);
+
+    let request = server.request(Method::DELETE, "/schedules/a");
+    let cancelled: Value = request.send().await.unwrap().json().await.unwrap();
+    assert_eq!(cancelled["State"], "CANCELLED");
 }

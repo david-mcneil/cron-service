@@ -6,11 +6,10 @@
 
 listen = "0.0.0.0:8080"
 
-# One entry per key. To make one:
+# The SHA-256 hashes of the keys that can add and remove the API keys of tenants,
+# which are in the store. To make one:
 #   key=$(openssl rand -hex 32); echo "$key"; printf %s "$key" | sha256sum
-[[api_keys]]
-tenant = "acme"
-sha256 = "REPLACE-WITH-A-HASH" # The server does not start with this value.
+admin_keys = ["REPLACE-WITH-A-HASH"] # The server does not start with this value.
 
 # Required. `kind = "memory"` needs nothing else, and loses everything on exit.
 # With DynamoDB, a server checks at startup that it can read and write the table.
@@ -36,7 +35,7 @@ retention_days = 7 # How long a finished schedule can be read.
 [dispatcher]
 poll_interval_ms = 1000
 poll_limit = 500 # Index entries read per shard and poll, at most 1000.
-max_in_flight = 200
+max_in_flight = 1000
 max_in_flight_per_tenant = 50 # Must be less than max_in_flight.
 max_in_flight_per_target = 10 # For each host that a tenant's events go to.
 claim_ms = 30000 # Must outlast a delivery and four store calls.

@@ -1,6 +1,6 @@
 # cron-service
 
-Schedules one-time events and delivers them by HTTP POST, at least once, at some moment within a time window that the caller chooses.
+Schedules events and delivers them by HTTP POST, at least once, at some moment within a time window that the caller chooses. A schedule runs once, or again and again by a `rate` or `cron` rule.
 
 ## Try it
 
@@ -42,7 +42,8 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 | `POST /schedules/{Name}` | Creates a schedule |
 | `GET /schedules/{Name}` | Returns it, with its state, attempts and last error |
 | `GET /schedules?State=FAILED` | Lists the schedules that have failed, latest first |
-| `DELETE /schedules/{Name}` | Cancels it; status 409 while a delivery is in progress |
+| `DELETE /schedules/{Name}` | Cancels it; status 409 while a one-time event is being delivered |
+| `PUT`, `GET`, `DELETE /admin/keys/{Hash}` | Manages the [keys of tenants](#keys); needs an admin key |
 | `GET /health`, `GET /metrics` | For operators, without a key; do not expose them publicly |
 
 ```json
@@ -52,18 +53,35 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
   "Target": {
     "Url": "https://example.com/hook",
     "Input": "{\"order\":42}",
-    "RetryPolicy": { "MaximumRetryAttempts": 4, "MaximumEventAgeInSeconds": 3600 }
+    "RetryPolicy": { "MaximumRetryAttempts": 10, "MaximumEventAgeInSeconds": 3600 }
   },
   "ClientToken": "7f3a"
 }
 ```
 
-- Times are in UTC. `rate(...)`, `cron(...)` and unknown fields are errors.
+- Times are in UTC. Unknown fields are errors.
 - With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, it fires at the given time. An event created, or due for a retry, less than about two seconds ahead can start up to about a second late, because a poll has to find it first.
 - An event that fires late because its create call arrived late still gets its full `MaximumEventAgeInSeconds`.
+- Without a `RetryPolicy`, an event is attempted up to 11 times, spread over about 7 to 14 minutes plus the time that the attempts take. `MaximumRetryAttempts` can be up to 20.
 - With `MaximumRetryAttempts` set to 0, an event is attempted at most once. If a server crashes just before it sends the event, the event fails without having been sent.
 - Repeating a create call with the same `ClientToken` returns the existing schedule. After a timeout or status 503, repeat the call.
 - A finished schedule can be read for 7 days, and its name can be used again after that.
+
+### Recurring schedules
+
+`ScheduleExpression` can also be one of these:
+
+- `rate(5 minutes)`: a number of minutes, hours or days. The first run is at `StartDate`, or at once if there is none.
+- `cron(0 9 ? * MON-FRI *)`: the fields are minutes, hours, day of month, month, day of week and year. Days of the week are `SUN` to `SAT` or 1 to 7, where 1 is Sunday. One of the two fields for days has to be `?`. Lists, ranges and steps such as `0/15` work; `L`, `W` and `#` do not.
+
+`StartDate` and `EndDate`, such as `2027-01-05T13:00:00`, are optional and limit the times of the runs. Both are included.
+
+- **The window applies to each run.** The service picks a delay within the window once, when the schedule is created, and every run fires that long after its time.
+- **Runs of one schedule never overlap.** When the next run fires, retries of the one before it stop. If an attempt is still in progress at that moment, the next run waits for it.
+- **Missed runs are not all made up.** After an outage, the service makes up the latest one, unless it is older than `MaximumEventAgeInSeconds`, and leaves out the others.
+- **A failed run does not end the schedule.** `LastRun` in `GET /schedules/{Name}` shows how the previous run ended. `GET /schedules?State=FAILED` lists only schedules that have ended, so a recurring one is listed only if its very last run failed.
+- **A schedule can be cancelled at any time.** An attempt that is in progress can still reach its target.
+- **It ends after its last run,** if the rule or `EndDate` has one. It can then be read for 7 days.
 
 ### Finding failed events
 
@@ -77,9 +95,32 @@ A new failure can take about a second to appear. To send a failed event again, c
 
 ### What a target receives
 
-A POST with `Input` as its body and these headers: `Idempotency-Key` (the same for every attempt of an event), `X-Schedule-Name` and `X-Schedule-Attempt`.
+A POST with `Input` as its body and these headers:
+
+| Header | Content |
+|---|---|
+| `Idempotency-Key` | The same for every attempt of an event. Each run of a recurring schedule is an event of its own |
+| `X-Schedule-Name` | The name of the schedule |
+| `X-Schedule-Time` | The time in the expression, or the time that the rule gives for this run, without the delay within the window |
+| `X-Schedule-Attempt` | 1 for the first attempt |
 
 A 2xx answer accepts the event. Status 408, 409, 425, 429 and 5xx, and connection errors, lead to a retry. Any other answer is final. **An event can arrive more than once**, so a target should ignore an `Idempotency-Key` that it has already handled.
+
+### Keys
+
+The API keys of tenants are in the store. An operator adds them with an admin key, whose hash is in the configuration. The service only ever sees the SHA-256 hash of a tenant's key when it is added:
+
+```sh
+key=$(openssl rand -hex 32)                          # give this to the tenant
+hash=$(printf %s "$key" | sha256sum | cut -d' ' -f1)
+curl -X PUT "$server/admin/keys/$hash" -H "Authorization: Bearer $admin_key" -d '{"Tenant":"acme"}'
+```
+
+- A tenant exists as soon as it has a key, and can have several. To replace a key, add the new one first, then remove the old one with `DELETE`.
+- The server that handles the call applies it at once. The others follow within about a minute, **also when a key is removed**.
+- Removing the keys of a tenant does not stop its schedules.
+- A development server has the key `dev` for the tenant `dev`, and the admin key `admin`.
+- Every server keeps all keys in memory, so checking one needs no call to the store.
 
 ## How it works
 
@@ -88,8 +129,10 @@ Each schedule is one item in a key-value table. While it has work left to do, it
 | State | `dueAt` | Next states |
 |---|---|---|
 | Scheduled | the fire time, or the next retry | Delivering, Cancelled |
-| Delivering | when the server's claim runs out | Delivered, Scheduled, Failed |
+| Delivering | when the server's claim runs out | Delivered, Scheduled, Failed, and Cancelled if it recurs |
 | Delivered, Failed, Cancelled | none | deleted after the retention time |
+
+A recurring schedule stays one item. When a run ends, the schedule becomes Scheduled again for the next one.
 
 If a server crashes during a delivery, its claim runs out and the schedule is due again. The same poll that finds new work finds it, so there is no recovery code that runs only after a failure.
 
@@ -97,10 +140,11 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 |---|---|
 | `crates/kv` | The storage interface, an in-memory store, and the tests that every store must pass |
 | `crates/kv-dynamodb` | The same interface on DynamoDB |
-| `crates/cron-service/src/domain` | The rules: windows, retries and the state machine, without any I/O |
-| `.../repository` | How schedules and shard leases are stored |
+| `crates/cron-service/src/domain` | The rules: windows, recurrence, retries and the state machine, without any I/O |
+| `.../repository` | How schedules, API keys and shard leases are stored |
 | `.../service.rs` | Create, get and cancel |
-| `.../api` | HTTP, JSON, API keys and limits |
+| `.../api_keys.rs` | The keys of tenants, kept in memory |
+| `.../api` | HTTP, JSON, access and limits |
 | `.../dispatcher` | Finds due schedules, claims them and retries |
 | `.../delivery` | Makes one delivery attempt; decides which addresses are allowed |
 
@@ -116,7 +160,7 @@ DYNAMODB_LOCAL_DIR=<directory> scripts/test-dynamodb.sh   # the DynamoDB tests; 
 SIMULATION_SEED=17 cargo test simulation             # replay one simulated run
 ```
 
-The simulation runs several servers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation. Other tests in the same file check that one tenant's backlog does not hold up another tenant.
+The simulation runs several servers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation, and that the runs of a recurring schedule never overlap. Other tests in the same file check that one tenant's backlog does not hold up another tenant.
 
 ## Running it in production
 
@@ -127,15 +171,16 @@ target/release/cron-service serve --config config.toml
 
 `config.example.toml` explains every setting.
 
-- **Run at least three servers** in different availability zones, all with the same configuration. Each serves the API and delivers events. The servers divide the deliveries evenly between them, and do so again whenever one is added, stops or crashes. An added server gets its share after about 20 seconds. The ones left after losing a zone have to be able to carry the whole load. More than 16 servers add no delivery capacity, because there are 16 shards to divide.
+- **Run at least three servers** in different availability zones, all with the same configuration. Each serves the API and delivers events. The servers divide the deliveries evenly between them, and do so again whenever one is added, stops or crashes. An added server gets its share after about 20 seconds. The ones left after losing a zone have to be able to carry the whole load. More than 64 servers add no delivery capacity, because there are 64 shards to divide.
 - **Use the DynamoDB store.** The in-memory store loses every schedule when the process stops.
 - **Give a server access to the whole table:** `GetItem`, `Query` (also on the indexes), `PutItem`, `UpdateItem`, `DeleteItem` and `DescribeTimeToLive`, and with `create_table` also `CreateTable`, `DescribeTable` and `UpdateTimeToLive`. It tests its access when it starts, and exits if something is missing.
 - **Set the limit on open files** well above `api.max_connections`, `dispatcher.max_in_flight` and the connections to DynamoDB together. Idle connections to targets come on top: up to `max_in_flight_per_target` for each of about 100 hosts, so about 1,000 with the default settings.
 - **To stop a server,** take it out of the load balancer, then send SIGTERM. Allow it 25 seconds before you kill it. A server that is killed loses nothing, but callers with a request in flight have to repeat it.
 - **To replace all servers,** for example with a new version, start and stop them one at a time, about 20 seconds apart. A new server needs that long to get its share of the shards. If you go faster, few servers do all the deliveries for a while.
-- **Alert on `cron_start_delay_seconds`,** which grows when events start late, on `cron_oldest_due_seconds`, which is how long the longest waiting event in the shards of a server has been due, on `cron_shards_held`, added up over all servers, staying below 16 for a minute, which means that nobody polls some shards, and on `cron_shard_polls_total{result="error"}`, which counts polls that failed. No single one of them covers every failure.
+- **Alert on `cron_start_delay_seconds`,** which grows when events start late, on `cron_oldest_due_seconds`, which is how long the longest waiting event in the shards of a server has been due, on `cron_shards_held`, added up over all servers, staying below 64 for a minute, which means that nobody polls some shards, and on `cron_shard_polls_total{result="error"}`, which counts polls that failed. No single one of them covers every failure.
 - **Capacity:** a server makes at most `max_in_flight` deliveries at once, `max_in_flight_per_tenant` for one tenant, and `max_in_flight_per_target` for one host that a tenant's events go to. The second has to be smaller than the first, so that no tenant can use everything. The third keeps a slow or hanging target from holding up the tenant's other targets. With the default of 10, a tenant with a single target gets at most 100 deliveries per second from each server if the target answers in 100 ms, so raise it if your targets can take more. A server starts the next delivery as soon as one finishes. A poll reads at most `poll_limit` index entries per shard, and the next one continues where it ended. While there is more to find, the server polls ten times as often. With the default settings, a backlog of a million events in one shard therefore delays a new event there by a few minutes.
-- **Limit of the due index:** about 4,000 events per second for the whole service, however many servers there are. This is calculated and not measured. DynamoDB allows 1,000 writes per second to one partition of an index, there are 16 shards, and an event takes four index writes: one when it is created, two when it is claimed and one when it finishes. A retry adds four. Beyond that, DynamoDB also refuses writes to the table, so create calls fail with status 503. More shards raise the limit, and each adds a query per poll interval.
+- **Limit of the due index:** about 16,000 events per second for the whole service, however many servers there are. This is calculated and not measured. DynamoDB allows 1,000 writes per second to one partition of an index, there are 64 shards, and an event takes four index writes: for a run of a recurring schedule, two when it is claimed and two when the next run is stored. A retry adds four. Beyond that, DynamoDB also refuses writes to the table, so create calls fail with status 503. More shards raise the limit, and each adds a query per poll interval.
+- **Prepare the table for a high load.** A new on-demand table takes about 4,000 writes per second, and grows to twice its previous peak within 30 minutes. A run takes two writes to the table and four to the due index. If you expect thousands of runs per second from the start, raise the warm throughput of the table and of its `due` index beforehand.
 - **Limit of failures:** about 1,000 per second for one tenant, by the same calculation, because the index of failed schedules has one partition for each tenant. Beyond that, some outcomes of this tenant are not stored, and those events may be sent again.
 
 ### Metrics
@@ -167,7 +212,7 @@ Logs go to standard error, as JSON from `serve` and as plain text from `dev`. `R
 - **`the shards of this server changed`**, with the shards that it now has.
 - **`started`** and **`stopping`**.
 
-Warnings are problems that the service handles itself, such as a store call that failed. Errors need somebody to look at them. API keys and the inputs of events are not logged.
+Warnings are problems that the service handles itself, such as a store call that failed. Errors need somebody to look at them. API keys and the inputs of events are not logged. The hash of a key is, when an operator manages it.
 
 ### Upgrades that change the stored form
 
@@ -180,7 +225,7 @@ Earlier commits in this repository stored schedules in another form or had no `f
 
 ## Not included yet
 
-Recurring schedules, time zones, listing schedules in other states, updating schedules, a notification when an event fails, targets other than HTTP, signed deliveries, and a limit on how many schedules a tenant can have pending.
+Time zones, listing the keys of a tenant, a limit on the runs of a tenant per day, listing schedules in other states, updating schedules, a notification when an event fails, targets other than HTTP, signed deliveries, and a limit on how many schedules a tenant can have pending.
 
 ## License
 

@@ -176,8 +176,11 @@ impl Dispatcher {
 
                 metrics.waiting.set(backlog.len() as i64);
 
-                let next_due = backlog
-                    .next_due(now)
+                // With no slot free, only the end of a delivery can start the
+                // next one. Not looking then matters when many tenants wait.
+                let next_due = (delivery_slots.available_permits() > 0)
+                    .then(|| backlog.next_due(now))
+                    .flatten()
                     .map(|due_at| Instant::now() + due_at.since(now));
                 let next_poll = polls.next_start(&backlog);
                 let wake = next_due.into_iter().chain(next_poll).min();
@@ -190,6 +193,11 @@ impl Dispatcher {
                     // This can be later than the end of the delivery.
                     () = worker.slots_freed.notified() => {}
                     Some(result) = tasks.join_next() => log_panic(result),
+                }
+                // One turn for all that have ended, because a turn can take
+                // long when many tenants wait.
+                while let Some(result) = tasks.try_join_next() {
+                    log_panic(result);
                 }
             }
 

@@ -5,10 +5,10 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
-use crate::api::{self, ApiKey};
+use crate::api;
 use crate::delivery::TargetPolicy;
 use crate::dispatcher;
-use crate::domain::{END_MARGIN, Name};
+use crate::domain::{END_MARGIN, KeyHash};
 
 /// Each delivery may need a thread, see [`Config::blocking_threads`].
 const MOST_IN_FLIGHT: usize = 10_000;
@@ -26,7 +26,6 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 pub struct Config {
     pub(crate) listen: SocketAddr,
     pub(crate) store: StoreConfig,
-    pub(crate) api_keys: Vec<ApiKey>,
     pub(crate) max_connections: usize,
     pub(crate) api: api::Settings,
     pub(crate) dispatcher: dispatcher::Settings,
@@ -42,7 +41,8 @@ struct ConfigFile {
     /// Has no default. A server that kept everything in memory because this
     /// was forgotten would look healthy until its next restart.
     store: StoreConfig,
-    api_keys: Vec<ApiKeyEntry>,
+    /// The SHA-256 hashes of the keys that can manage the tenants' API keys.
+    admin_keys: Vec<String>,
     #[serde(default)]
     api: ApiSection,
     #[serde(default)]
@@ -74,15 +74,6 @@ pub enum StoreConfig {
 
 fn default_call_timeout() -> Duration {
     Duration::from_secs(2)
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ApiKeyEntry {
-    tenant: Name,
-    /// The SHA-256 hash of the key in hexadecimal, so that somebody who reads
-    /// the file cannot use the key.
-    sha256: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -155,7 +146,7 @@ impl Default for DispatcherSection {
         Self {
             poll_interval: Duration::from_secs(1),
             poll_limit: 500,
-            max_in_flight: 200,
+            max_in_flight: 1000,
             max_in_flight_per_tenant: 50,
             max_in_flight_per_target: 10,
             claim: Duration::from_secs(30),
@@ -204,11 +195,11 @@ impl TryFrom<ConfigFile> for Config {
     fn try_from(file: ConfigFile) -> Result<Self, ConfigError> {
         file.check_limits()?;
         file.check_timing()?;
-        let api_keys = parse_api_keys(&file.api_keys)?;
+        let admin_keys = parse_admin_keys(&file.admin_keys)?;
         let ConfigFile {
             listen,
             store,
-            api_keys: _,
+            admin_keys: _,
             api,
             delivery,
             dispatcher,
@@ -216,7 +207,6 @@ impl TryFrom<ConfigFile> for Config {
         Ok(Self {
             listen,
             store,
-            api_keys,
             max_connections: api.max_connections,
             api: api::Settings {
                 request_timeout: api.request_timeout,
@@ -228,6 +218,7 @@ impl TryFrom<ConfigFile> for Config {
                 } else {
                     TargetPolicy::Public
                 },
+                admin_keys,
             },
             dispatcher: dispatcher::Settings {
                 poll_interval: dispatcher.poll_interval,
@@ -365,24 +356,16 @@ impl ConfigFile {
     }
 }
 
-fn parse_api_keys(entries: &[ApiKeyEntry]) -> Result<Vec<ApiKey>, ConfigError> {
-    require(!entries.is_empty(), || {
-        "at least one entry in api_keys is needed".to_owned()
+/// There has to be one, because nobody could add the first tenant without it.
+fn parse_admin_keys(hashes: &[String]) -> Result<HashSet<KeyHash>, ConfigError> {
+    require(!hashes.is_empty(), || {
+        "at least one entry in admin_keys is needed".to_owned()
     })?;
-    let mut seen = HashSet::new();
-    let parse = |entry: &ApiKeyEntry| {
-        let tenant = entry.tenant.clone();
-        let hash = parse_sha256(&entry.sha256).ok_or_else(|| {
-            ConfigError::Invalid(format!(
-                "the sha256 of tenant {tenant} must be 64 hexadecimal digits"
-            ))
-        })?;
-        require(seen.insert(hash), || {
-            format!("the API key of tenant {tenant} is used twice")
-        })?;
-        Ok(ApiKey { tenant, hash })
+    let parse = |hash: &String| {
+        KeyHash::try_from(hash.as_str())
+            .map_err(|error| ConfigError::Invalid(format!("each entry in admin_keys {error}")))
     };
-    entries.iter().map(parse).collect()
+    hashes.iter().map(parse).collect()
 }
 
 fn require(condition: bool, message: impl FnOnce() -> String) -> Result<(), ConfigError> {
@@ -391,17 +374,6 @@ fn require(condition: bool, message: impl FnOnce() -> String) -> Result<(), Conf
     } else {
         Err(ConfigError::Invalid(message()))
     }
-}
-
-fn parse_sha256(text: &str) -> Option<[u8; 32]> {
-    if text.len() != 64 || !text.is_ascii() {
-        return None;
-    }
-    let mut hash = [0; 32];
-    for (index, byte) in hash.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
-    }
-    Some(hash)
 }
 
 #[cfg(test)]
@@ -423,7 +395,7 @@ mod tests {
     #[test]
     fn the_example_has_no_key_that_works() {
         let error = Config::parse(EXAMPLE).unwrap_err().to_string();
-        assert!(error.contains("sha256 of tenant acme"), "{error}");
+        assert!(error.contains("admin_keys"), "{error}");
     }
 
     #[test]
@@ -539,11 +511,9 @@ mod tests {
     }
 
     #[test]
-    fn api_keys_are_checked() {
-        assert!(error_after(|config| config.api_keys.clear()).contains("api_keys"));
-        let message = error_after(|config| config.api_keys[0].sha256 = "xyz".to_owned());
+    fn admin_keys_are_checked() {
+        assert!(error_after(|config| config.admin_keys.clear()).contains("admin_keys"));
+        let message = error_after(|config| config.admin_keys[0] = "xyz".to_owned());
         assert!(message.contains("hexadecimal"), "{message}");
-        let message = error_after(|config| config.api_keys.push(config.api_keys[0].clone()));
-        assert!(message.contains("twice"), "{message}");
     }
 }

@@ -1,14 +1,15 @@
 //! The operations that callers can perform on schedules.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use kv::KvError;
 use thiserror::Error;
 
 use crate::clock::Clock;
 use crate::domain::{
-    Event, FailedPage, FailedPosition, Name, Progress, Refusal, Request, Schedule, Timestamp,
-    WindowError,
+    Event, FailedPage, FailedPosition, FirstRun, Name, Progress, Refusal, Request, Run, Schedule,
+    Timestamp, Timing, WindowError,
 };
 use crate::random::Random;
 use crate::repository::{CreateOutcome, RepositoryError, ScheduleRepository};
@@ -55,6 +56,13 @@ impl From<RepositoryError> for ServiceError {
     }
 }
 
+/// How a new schedule starts.
+struct First {
+    fire_at: Timestamp,
+    run_delay: Duration,
+    run: Option<Run>,
+}
+
 impl ScheduleService {
     pub fn new(
         repository: Arc<ScheduleRepository>,
@@ -78,16 +86,19 @@ impl ScheduleService {
         client_token: Option<String>,
     ) -> Result<Schedule, ServiceError> {
         let now = self.clock.now();
-        if let Err(closed) = request.window.check_open(now) {
+        let first = match self.first_run(&request.timing, now) {
+            Ok(first) => first,
             // This may be a repeat of a call that arrived in time. Its caller
             // has to learn that the schedule exists.
-            return match self.repository.get(&tenant, &name, now).await? {
-                Some(stored) => match_repeat(stored.schedule, &request, client_token.as_deref()),
-                None => Err(closed.into()),
-            };
-        }
-
-        let fire_at = request.window.fire_time(now, self.random.fraction());
+            Err(closed) => {
+                return match self.repository.get(&tenant, &name, now).await? {
+                    Some(stored) => {
+                        match_repeat(stored.schedule, &request, client_token.as_deref())
+                    }
+                    None => Err(closed.into()),
+                };
+            }
+        };
         let schedule = Schedule {
             tenant,
             name,
@@ -95,8 +106,12 @@ impl ScheduleService {
             client_token,
             event_id: self.random.id(),
             created_at: now,
-            fire_at,
-            progress: Progress::waiting_until(fire_at),
+            first_fire_at: first.fire_at,
+            run_delay: first.run_delay,
+            progress: Progress {
+                run: first.run,
+                ..Progress::waiting_until(first.fire_at)
+            },
         };
         match self.repository.create(&schedule, now).await? {
             CreateOutcome::Created => Ok(schedule),
@@ -105,6 +120,28 @@ impl ScheduleService {
                 &schedule.request,
                 schedule.client_token.as_deref(),
             ),
+        }
+    }
+
+    fn first_run(&self, timing: &Timing, now: Timestamp) -> Result<First, WindowError> {
+        let fraction = self.random.fraction();
+        match timing {
+            Timing::Once(window) => {
+                window.check_open(now)?;
+                Ok(First {
+                    fire_at: window.fire_time(now, fraction),
+                    run_delay: Duration::ZERO,
+                    run: None,
+                })
+            }
+            Timing::Recurring(recurrence) => {
+                let FirstRun { time, delay } = recurrence.first_run(now, fraction)?;
+                Ok(First {
+                    fire_at: time.plus(delay),
+                    run_delay: delay,
+                    run: Some(Run { time, last: None }),
+                })
+            }
         }
     }
 
@@ -132,8 +169,10 @@ impl ScheduleService {
         Ok(page.await?)
     }
 
-    /// Cancels a schedule that is not being delivered. If this succeeds, no
-    /// attempt starts afterwards.
+    /// Cancels a schedule. If this succeeds, no attempt starts afterwards.
+    ///
+    /// One that runs once cannot be cancelled while it is being delivered. A
+    /// recurring one can, and then the attempt in progress is its last.
     pub async fn cancel(&self, tenant: &Name, name: &Name) -> Result<Schedule, ServiceError> {
         let mut conflict = RepositoryError::Store(KvError::Conflict);
         for _ in 0..CANCEL_ATTEMPTS {
@@ -181,14 +220,14 @@ fn match_repeat(
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
 
     use kv::MemoryStore;
 
     use super::*;
-    use crate::domain::State;
+    use crate::domain::{Recurrence, State};
     use crate::repository::table_schema;
-    use crate::test_support::{name, seconds, test_request};
+    use crate::test_support::{name, name as test_name, seconds, test_request};
 
     struct ManualClock(Mutex<Timestamp>);
 
@@ -253,8 +292,8 @@ mod tests {
     async fn creates_a_schedule_that_fires_in_its_window() {
         let fixture = Fixture::new();
         let created = fixture.create(1000, None).await.unwrap();
-        assert!((seconds(1000)..=seconds(1060)).contains(&created.fire_at));
-        assert_eq!(created.progress.due_at(), Some(created.fire_at));
+        assert!((seconds(1000)..=seconds(1060)).contains(&created.first_fire_at));
+        assert_eq!(created.progress.due_at(), Some(created.first_fire_at));
         let found = fixture.service.get(&name("acme"), &name("a")).await;
         assert_eq!(found, Ok(created));
     }
@@ -348,5 +387,34 @@ mod tests {
         assert_eq!(fixture.cancel().await, Err(ServiceError::NotFound));
         let found = fixture.service.get(&name("acme"), &name("a")).await;
         assert_eq!(found, Err(ServiceError::NotFound));
+    }
+
+    /// The first run depends on when a call arrives, and that must not make a
+    /// repeat look like another request.
+    #[tokio::test]
+    async fn repeating_a_call_for_a_recurring_schedule_returns_the_first_result() {
+        let fixture = Fixture::new();
+        let create = async |rule: &str, name: &str| {
+            let mut request = test_request(seconds(0));
+            request.timing = Timing::Recurring(Recurrence {
+                rule: rule.to_owned().try_into().unwrap(),
+                start: None,
+                end: None,
+                window_minutes: 0,
+            });
+            let (tenant, name) = (test_name("acme"), test_name(name));
+            let token = Some("t".to_owned());
+            fixture.service.create(tenant, name, request, token).await
+        };
+        fixture.clock.set(seconds(30));
+        let rate = create("rate(5 minutes)", "rate").await.unwrap();
+        let cron = create("cron(0 * * * ? *)", "cron").await.unwrap();
+        assert_eq!(rate.first_fire_at, seconds(30));
+        assert_eq!(cron.first_fire_at, seconds(3600));
+        fixture.clock.set(seconds(5000));
+        assert_eq!(create("rate(5 minutes)", "rate").await, Ok(rate));
+        assert_eq!(create("cron(0 * * * ? *)", "cron").await, Ok(cron));
+        let never = create("cron(0 0 30 2 ? *)", "never").await;
+        assert_eq!(never, Err(ServiceError::Window(WindowError::NeverRuns)));
     }
 }

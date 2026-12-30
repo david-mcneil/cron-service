@@ -16,6 +16,9 @@ use crate::domain::Schedule;
 
 pub const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
 pub const SCHEDULE_NAME: HeaderName = HeaderName::from_static("x-schedule-name");
+/// The time that the caller asked for, or that the rule of a recurring schedule
+/// gives for this run.
+pub const SCHEDULE_TIME: HeaderName = HeaderName::from_static("x-schedule-time");
 pub const SCHEDULE_ATTEMPT: HeaderName = HeaderName::from_static("x-schedule-attempt");
 
 /// A connection can be used again only once the answer's body has been read.
@@ -104,8 +107,9 @@ impl Deliver for HttpTarget {
             .client
             .post(target.url.clone())
             .header(CONTENT_TYPE, content_type(&target.input))
-            .header(IDEMPOTENCY_KEY, schedule.event_id.as_str())
+            .header(IDEMPOTENCY_KEY, schedule.run_id().as_str())
             .header(SCHEDULE_NAME, schedule.name.as_str())
+            .header(SCHEDULE_TIME, schedule.time().to_string())
             .header(SCHEDULE_ATTEMPT, schedule.progress.attempts)
             .body(target.input.clone());
         if !self.kept_hosts.admit(target.host(), Instant::now()) {
@@ -304,6 +308,7 @@ mod tests {
         assert_eq!(headers["content-type"], "application/json");
         assert_eq!(headers["idempotency-key"], "event-a");
         assert_eq!(headers["x-schedule-name"], "a");
+        assert_eq!(headers["x-schedule-time"], "1970-01-01T00:16:40.000Z");
         assert_eq!(headers["x-schedule-attempt"], "2");
     }
 

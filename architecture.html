@@ -60,6 +60,7 @@ ol.steps .where{display:block;font-size:.92rem}
   <a href="#overview">Overview</a>
   <a href="#server">Inside a server</a>
   <a href="#data">Data</a>
+  <a href="#recurring">Recurring schedules</a>
   <a href="#shards">Sharding</a>
   <a href="#takeover">After a crash</a>
   <a href="#delivery">One delivery</a>
@@ -75,6 +76,7 @@ ol.steps .where{display:block;font-size:.92rem}
   <li>
     Each schedule is one item in that table.
     While it has work left, an index lists it by due time, and that index is the queue.
+    A recurring schedule stays one item and comes due again and again.
   </li>
   <li>
     Servers divide the index between them with leases.
@@ -235,7 +237,7 @@ ol.steps .where{display:block;font-size:.92rem}
       <rect class="task" x="660" y="54" width="200" height="42" rx="21.0"/>
       <text class="h" x="760.0" y="80.0" text-anchor="middle">Deliveries</text>
       <text class="d" x="760" y="118" text-anchor="middle">one per due event</text>
-      <text class="d" x="760" y="136" text-anchor="middle">at most 200</text>
+      <text class="d" x="760" y="136" text-anchor="middle">at most 1,000</text>
       <path class="w" d="M640 75H658" marker-end="url(#arrow3)"/>
       <text class="h" x="220" y="178" text-anchor="start">Kept in memory</text>
       <rect class="task" x="220" y="194" width="142" height="84" rx="6" style="stroke-dasharray:4 3"/>
@@ -307,7 +309,7 @@ ol.steps .where{display:block;font-size:.92rem}
       </tr>
       <tr>
         <td>Deliveries at once</td>
-        <td>200 per server, of which 50 for one tenant and 10 for one target host of a tenant</td>
+        <td>1,000 per server, of which 50 for one tenant and 10 for one target host of a tenant</td>
         <td><code>max_in_flight</code>, <code>max_in_flight_per_tenant</code>, <code>max_in_flight_per_target</code></td>
       </tr>
       <tr>
@@ -329,7 +331,7 @@ ol.steps .where{display:block;font-size:.92rem}
       </tr>
       <tr>
         <td>Shards</td>
-        <td>16 in total</td>
+        <td>64 in total</td>
         <td>
           Fixed in the code.
           The number can be raised but not lowered.
@@ -339,7 +341,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>Shards per server</td>
         <td>
           An equal share:
-          16 divided by the number of running servers
+          64 divided by the number of running servers
         </td>
         <td>
           Worked out by the servers.
@@ -379,7 +381,7 @@ ol.steps .where{display:block;font-size:.92rem}
 </p>
 <p>
   An event has to fit within three limits.
-  The total of 200 keeps a server from taking on more than it can handle.
+  The total of 1,000 keeps a server from taking on more than it can handle.
   The limit of 50 for each tenant leaves slots for the others when one tenant has a lot to deliver.
   The limit of 10 for each target host of a tenant leaves slots for its other targets when one is slow or does not answer.
 </p>
@@ -437,7 +439,7 @@ ol.steps .where{display:block;font-size:.92rem}
 </p>
 <figure>
   <div class="scroll">
-    <svg viewBox="0 0 1080 656" style="min-width:860px" role="img" aria-label="The table holds schedule items, shard lease items and running server items. The due index holds the keys of unfinished schedules, in 16 shards sorted by due time. The failed index holds the keys of failed schedules, by tenant, latest failure first.">
+    <svg viewBox="0 0 1080 656" style="min-width:860px" role="img" aria-label="The table holds schedule items, shard lease items and running server items. The due index holds the keys of unfinished schedules, in 64 shards sorted by due time. The failed index holds the keys of failed schedules, by tenant, latest failure first.">
       <defs>
         <marker id="arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
@@ -457,9 +459,9 @@ ol.steps .where{display:block;font-size:.92rem}
       <text class="m" x="60" y="176" text-anchor="start">schedule</text>
       <text class="d" x="250" y="176" text-anchor="start">what was accepted, as JSON</text>
       <text class="m" x="60" y="197" text-anchor="start">progress</text>
-      <text class="d" x="250" y="197" text-anchor="start">state, attempts, last error, as JSON</text>
+      <text class="d" x="250" y="197" text-anchor="start">state, attempts, current run, as JSON</text>
       <text class="m" x="60" y="218" text-anchor="start">dueShard</text>
-      <text class="d" x="250" y="218" text-anchor="start">0 to 15, changes on a retry</text>
+      <text class="d" x="250" y="218" text-anchor="start">0 to 63, changes on a retry</text>
       <text class="m" x="60" y="239" text-anchor="start">dueAt</text>
       <text class="d" x="250" y="239" text-anchor="start">only while there is work left</text>
       <text class="m" x="60" y="260" text-anchor="start">expiresAt</text>
@@ -493,7 +495,7 @@ ol.steps .where{display:block;font-size:.92rem}
       <path class="data" d="M640 31A210.0 11 0 0 1 1060 31V418A210.0 11 0 0 1 640 418Z"/>
       <path class="data" style="fill:none" d="M640 31A210.0 11 0 0 0 1060 31"/>
       <text class="t" x="658" y="66" text-anchor="start">Due index</text>
-      <text class="d" x="658" y="87" text-anchor="start">16 shards by dueAt, with keys and target hosts</text>
+      <text class="d" x="658" y="87" text-anchor="start">64 shards by dueAt, with keys and target hosts</text>
       <path class="w dash" d="M496 249H638" marker-end="url(#arrow4)"/>
       <text class="d" x="580" y="213" text-anchor="middle">copied by</text>
       <text class="d" x="580" y="231" text-anchor="middle">DynamoDB</text>
@@ -523,7 +525,7 @@ ol.steps .where{display:block;font-size:.92rem}
       <path class="rec" style="fill:none" d="M884 246V252H890"/>
       <path class="rec" d="M950 246H964L970 252V272H950Z"/>
       <path class="rec" style="fill:none" d="M964 246V252H970"/>
-      <text class="m" x="658" y="359" text-anchor="start">shard 15</text>
+      <text class="m" x="658" y="359" text-anchor="start">shard 63</text>
       <path class="grid" d="M728 355H1044"/>
       <path class="rec" d="M735 342H749L755 348V368H735Z"/>
       <path class="rec" style="fill:none" d="M749 342V348H755"/>
@@ -561,7 +563,7 @@ ol.steps .where{display:block;font-size:.92rem}
     A finished schedule has no <code>dueAt</code>, which removes it from the due index.
     A change to a schedule writes <code>progress</code> and the attributes that follow from it, and leaves the others as they are.
     An input of more than 4 KB is not in the JSON.
-    It has an item of its own, which is written once and not drawn here.
+    It has an item of its own, which is not drawn here, and neither are the items of API keys.
     The <a href="#table">table reference</a> has the exact layout.
     Each schedule has a partition key of its own, so writes spread over the table even if one tenant has most of the schedules.
   </figcaption>
@@ -588,8 +590,8 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>Inputs of more than 4 KB</td>
         <td>DynamoDB table, one item each</td>
         <td>
-          Written once, before the schedule.
-          Kept for about 30 days longer than the schedule should need it.
+          Written before the schedule, and kept for about 30 days longer than the schedule should need it.
+          While a recurring schedule goes on, the servers move that date about every 15 days.
         </td>
       </tr>
       <tr>
@@ -611,7 +613,15 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>Runs out 15 seconds after the last renewal.</td>
       </tr>
       <tr>
-        <td>API keys (hashed), tenants and limits</td>
+        <td>API keys of tenants (hashed)</td>
+        <td>DynamoDB table, one item each, and the memory of every server</td>
+        <td>
+          Until an operator removes them.
+          Each server reads all of them when it starts and again once a minute, so the other servers apply a change within about a minute.
+        </td>
+      </tr>
+      <tr>
+        <td>Admin keys (hashed) and limits</td>
         <td>Configuration file on every server</td>
         <td>
           Read at startup.
@@ -648,7 +658,7 @@ ol.steps .where{display:block;font-size:.92rem}
 <p>
   The partition key is <code>_pk</code> and the sort key is <code>_sk</code>.
   Both are strings.
-  The table holds four kinds of item:
+  The table holds these kinds of item:
 </p>
 <div class="scroll">
   <table style="min-width:720px">
@@ -673,12 +683,17 @@ ol.steps .where{display:block;font-size:.92rem}
       <tr>
         <td>Shard lease</td>
         <td><code>servers</code></td>
-        <td><code>shard#00</code> to <code>shard#15</code></td>
+        <td><code>shard#00</code> to <code>shard#63</code></td>
       </tr>
       <tr>
         <td>Running server</td>
         <td><code>servers</code></td>
         <td><code>server#&lt;server ID></code></td>
+      </tr>
+      <tr>
+        <td>API key</td>
+        <td><code>api-keys#&lt;first digit of the hash></code></td>
+        <td><code>&lt;hash></code>, the SHA-256 of the key in hexadecimal</td>
       </tr>
     </tbody>
   </table>
@@ -727,7 +742,10 @@ ol.steps .where{display:block;font-size:.92rem}
       <tr>
         <td><code>progress</code></td>
         <td>String</td>
-        <td>State, attempts and last error, as JSON.</td>
+        <td>
+          State, attempts and last error, as JSON.
+          For a recurring schedule, also the time of the current run and how the one before it ended.
+        </td>
       </tr>
       <tr>
         <td><code>inputKey</code></td>
@@ -754,7 +772,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td><code>dueShard</code></td>
         <td>Number</td>
         <td>
-          0 to 15.
+          0 to 63.
           Key of the due index.
         </td>
       </tr>
@@ -887,9 +905,67 @@ ol.steps .where{display:block;font-size:.92rem}
   A server that is about to write to an item does not notice such a change unless <code>_version</code> has changed too.
 </p>
 
+<h2 id="recurring">Recurring schedules</h2>
+<p>
+  A recurring schedule has a rule, such as <code>rate(5 minutes)</code> or <code>cron(0 9 ? * MON-FRI *)</code>.
+  A run is one time that the rule gives, with all attempts to deliver its event.
+  The schedule is a single item, and its <code>progress</code> says which run is the current one.
+  The write that stores the outcome of a run also makes the schedule due for the next one, so there is no moment at which a crash could end the series.
+</p>
+<ul>
+  <li>
+    <strong>Runs of one schedule never overlap.</strong>
+    There is only one item to claim, so there can be only one attempt at a time.
+    When the next run fires, the retries of the one before it stop, and it counts as failed.
+  </li>
+  <li>
+    <strong>Missed runs do not pile up.</strong>
+    After an outage, the first claim goes to the latest run that is not too old, and leaves out the ones before it.
+    A long outage therefore adds at most one event for each schedule to the load that follows.
+  </li>
+  <li>
+    <strong>All runs fire equally long after their times.</strong>
+    The delay is picked at random within the window when the schedule is created.
+    Without a window there is no delay, and schedules with the same rule fire at the same moment.
+  </li>
+  <li>
+    <strong>Every run is an event of its own.</strong>
+    Its <code>Idempotency-Key</code> consists of a random ID of the schedule and the time of the run, so a target can tell a repeated attempt from the next run.
+  </li>
+</ul>
+<p>
+  Rules count in minutes, so many schedules tend to fire at second 0 of a minute.
+  The delivery slots then decide how long the last of them waits.
+  Measured with three servers, 1,000 slots each, targets that answer within 0.2 seconds and the in-memory store with delays added to every call:
+</p>
+<div class="scroll">
+  <table style="max-width:46rem">
+    <thead>
+      <tr>
+        <th style="width:50%">Runs</th>
+        <th>How late they start</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>4,000 per second, spread evenly</td>
+        <td>99% within 0.23 seconds, the last after 0.28</td>
+      </tr>
+      <tr>
+        <td>240,000 at the same moment</td>
+        <td>Half within 12 seconds, the last after 24</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<p>
+  A flexible window spreads such a peak.
+  With DynamoDB, the limit of the due index also applies, and this has not been measured.
+</p>
+
 <h2 id="shards">How work is divided between servers</h2>
 <p>
-  The due index has 16 shards.
+  The due index has 64 shards.
   A hash of its tenant and name puts each new schedule in one of them.
   If an attempt fails and is to be repeated, the schedule moves to a random shard, so that another server probably makes the next attempt.
   A server polls only the shards it holds a lease on.
@@ -898,7 +974,7 @@ ol.steps .where{display:block;font-size:.92rem}
 <p>
   For this, every server keeps an item in the table that says it is running, and renews it together with its leases about every 5 seconds.
   At the same time it reads the leases and the list of running servers, and works out how many shards each server should have, its quota:
-  16 divided by the number of servers, where the first ones by ID get one more if the division leaves a remainder.
+  64 divided by the number of servers, where the first ones by ID get one more if the division leaves a remainder.
   No server has to be in charge, because all of them apply the same rules to the same list:
 </p>
 <ul>
@@ -1139,7 +1215,7 @@ ol.steps .where{display:block;font-size:.92rem}
     No event waits longer because of it.
   </li>
   <li>
-    <strong>More than 16 servers add no delivery capacity.</strong>
+    <strong>More than 64 servers add no delivery capacity.</strong>
     The others get no shard, though they do handle API requests.
     Using more servers for deliveries takes more shards.
   </li>
@@ -1398,9 +1474,10 @@ ol.steps .where{display:block;font-size:.92rem}
           Nobody is notified.
         </td>
         <td>
-          <strong>By default an event fails after 5 attempts, which is about 15 seconds of waiting.</strong>
+          <strong>By default an event fails after 11 attempts, which is 7 to 14 minutes of waiting.</strong>
           For longer outages, raise <code>MaximumRetryAttempts</code>.
           Its limit of 20 covers about an hour.
+          The retries of a recurring schedule stop earlier if its next run fires.
         </td>
       </tr>
       <tr>
@@ -1433,7 +1510,7 @@ ol.steps .where{display:block;font-size:.92rem}
         </td>
         <td>
           Five such targets can use all 50 slots of their tenant, whose other targets then wait for up to 30 seconds.
-          Four such tenants can use all 200 slots of a server.
+          Twenty such tenants can use all 1,000 slots of a server.
         </td>
       </tr>
       <tr>
@@ -1486,7 +1563,8 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>A server runs but cannot reach any target</td>
         <td>
           The attempts it makes fail, and if connections hang, the other events in its shards wait.
-          With three servers and the default of 4 retries, up to about 1% of events get all their attempts from that server and fail.
+          With three servers and only 4 retries, up to about 1% of events get all their attempts from that server and fail.
+          With the default of 10 retries, that is very unlikely.
         </td>
         <td>
           Every retry goes to a random shard, and so probably to another server.
@@ -1631,7 +1709,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td class="st">◐ Partly</td>
         <td>
           Request rate and deliveries at once are limited, on each server separately.
-          Pending schedules are not.
+          Pending schedules and runs per day are not.
         </td>
       </tr>
       <tr>
@@ -1744,6 +1822,7 @@ ol.steps .where{display:block;font-size:.92rem}
         <td>
           Takeover needs nobody.
           Adding servers, API keys and limits is manual.
+          Adding a key needs no restart.
         </td>
       </tr>
       <tr>
@@ -1799,13 +1878,13 @@ ol.steps .where{display:block;font-size:.92rem}
       <tr>
         <td><a href="https://david-mcneil.github.io/reliable-services/#055-push-data-proactively">Push data proactively</a></td>
         <td class="st">● In the code</td>
-        <td>Keys and limits are on every server in advance, so checking them needs no call.</td>
+        <td>Every server has all keys and limits in memory, so checking them needs no call.</td>
       </tr>
       <tr>
         <td><a href="https://david-mcneil.github.io/reliable-services/#060-constant-work">Constant work</a></td>
         <td class="st">◐ Partly</td>
         <td>
-          Polling makes the same 16 queries per interval whether or not anything is due, and up to ten times as many while there is more to find.
+          Polling makes the same 64 queries per interval whether or not anything is due, and up to ten times as many while there is more to find.
           Failures never cause more.
           The work of delivering varies, up to a fixed number of slots.
         </td>

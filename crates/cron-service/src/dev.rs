@@ -1,7 +1,7 @@
 //! Development mode: a complete server that needs no configuration, no
 //! database and no other service.
 //!
-//! It keeps schedules in memory, accepts the API key `dev`, delivers to local
+//! It keeps schedules in memory, accepts the API key `dev` and the admin key `admin`, delivers to local
 //! addresses and reacts faster than a production server. It also includes an
 //! inbox, a target that remembers what was delivered to it, so that a test can
 //! see the result with the same HTTP client it used to schedule the event:
@@ -21,14 +21,19 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::api::hash_key;
 use crate::clock::{Clock, SystemClock};
 use crate::config::{Config, ConfigError};
-use crate::delivery::{IDEMPOTENCY_KEY, SCHEDULE_ATTEMPT, SCHEDULE_NAME};
-use crate::server::{Server, StartError};
+use crate::delivery::{IDEMPOTENCY_KEY, SCHEDULE_ATTEMPT, SCHEDULE_NAME, SCHEDULE_TIME};
+use crate::domain::{KeyHash, Name};
+use crate::server::{Extras, Server, StartError};
 
 /// The API key that development mode accepts.
 pub const API_KEY: &str = "dev";
+
+/// The key for the routes under `/admin`.
+pub const ADMIN_KEY: &str = "admin";
+
+const TENANT: &str = "dev";
 
 /// The inbox drops its oldest events beyond this number.
 const INBOX_SIZE: usize = 1000;
@@ -36,18 +41,23 @@ const INBOX_SIZE: usize = 1000;
 /// Starts a development server on this machine's loopback address. Port 0
 /// picks a free port, so that tests can run side by side.
 pub async fn start(port: u16) -> Result<Server, StartError> {
-    Server::start_with(config(port)?, inbox_routes()).await
+    let tenant = Name::try_from(TENANT).ok();
+    let extras = Extras {
+        routes: inbox_routes(),
+        api_key: tenant.map(|tenant| (KeyHash::of(API_KEY), tenant)),
+    };
+    Server::start_with(config(port)?, extras).await
 }
 
 /// The configuration of a development server.
 pub fn config(port: u16) -> Result<Config, ConfigError> {
-    let hash = hash_key(API_KEY).map(|byte| format!("{byte:02x}")).concat();
+    let admin_key = KeyHash::of(ADMIN_KEY);
     // Tests may create schedules as fast as they can.
     Config::parse(&format!(
         r#"
         listen = "127.0.0.1:{port}"
         store = {{ kind = "memory" }}
-        api_keys = [{{ tenant = "dev", sha256 = "{hash}" }}]
+        admin_keys = ["{admin_key}"]
         api = {{ requests_per_second = 100000.0, burst = 100000 }}
         delivery = {{ allow_any_address = true }}
         dispatcher = {{ poll_interval_ms = 50 }}
@@ -65,6 +75,7 @@ struct ReceivedEvent {
     schedule_name: Option<String>,
     event_id: Option<String>,
     attempt: Option<u32>,
+    schedule_time: Option<String>,
     received_time: String,
     /// The status that the inbox answered with.
     status: u16,
@@ -121,6 +132,7 @@ async fn receive_event(
         schedule_name: header(SCHEDULE_NAME),
         event_id: header(IDEMPOTENCY_KEY),
         attempt,
+        schedule_time: header(SCHEDULE_TIME),
         received_time: SystemClock.now().to_string(),
         status: status.as_u16(),
         body,

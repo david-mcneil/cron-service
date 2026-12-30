@@ -24,7 +24,12 @@ struct Accepted {
     client_token: Option<String>,
     event_id: EventId,
     created_at: Timestamp,
+    /// When it fires for the first time.
     fire_at: Timestamp,
+    /// Is left out if it is zero, as for every schedule that runs once. Older
+    /// releases can read those.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_delay_ms: Option<u64>,
 }
 
 /// The item of a new schedule.
@@ -41,7 +46,8 @@ pub fn encode(
         client_token,
         event_id,
         created_at,
-        fire_at,
+        first_fire_at,
+        run_delay,
         progress,
     } = schedule.clone();
     let mut accepted = Accepted {
@@ -51,7 +57,8 @@ pub fn encode(
         client_token,
         event_id,
         created_at,
-        fire_at,
+        fire_at: first_fire_at,
+        run_delay_ms: Some(run_delay.as_millis() as u64).filter(|delay| *delay > 0),
     };
     if input_key.is_some() {
         accepted.request.target.input.clear();
@@ -111,6 +118,7 @@ pub fn decode_item(item: &StoredItem) -> Result<Schedule, RepositoryError> {
         event_id,
         created_at,
         fire_at,
+        run_delay_ms,
     } = serde_json::from_str(text(item, attribute::SCHEDULE)?)
         .map_err(|error| unreadable(item, error.to_string()))?;
     let progress = serde_json::from_str(text(item, attribute::PROGRESS)?)
@@ -122,7 +130,8 @@ pub fn decode_item(item: &StoredItem) -> Result<Schedule, RepositoryError> {
         client_token,
         event_id,
         created_at,
-        fire_at,
+        first_fire_at: fire_at,
+        run_delay: Duration::from_millis(run_delay_ms.unwrap_or(0)),
         progress,
     })
 }
@@ -257,12 +266,12 @@ mod tests {
     #[test]
     fn shards_are_stable_and_evenly_used() {
         let shard = |name: &str| shard_of(&"acme".try_into().unwrap(), &name.try_into().unwrap());
-        assert_eq!([shard("a"), shard("b"), shard("invoice-42")], [8, 5, 1]);
+        assert_eq!([shard("a"), shard("b"), shard("invoice-42")], [56, 21, 17]);
         let once = |number: u32| format!("job-{number}");
         let twice = |number: u32| format!("job-{number}-reminder-{number}");
         for to_name in [once, twice] {
             let mut counts = [0; SHARDS_IN_USE as usize];
-            (0..16_000).for_each(|number| counts[shard(&to_name(number)) as usize] += 1);
+            (0..64_000).for_each(|number| counts[shard(&to_name(number)) as usize] += 1);
             let is_even = counts.iter().all(|count| (800..=1200).contains(count));
             assert!(is_even, "{counts:?}");
         }

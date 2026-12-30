@@ -1,16 +1,70 @@
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::{Position, Url};
 
-use super::{ClaimId, EventId, Name, RetryPolicy, Timestamp, Window};
+use super::{ClaimId, EventId, Name, Recurrence, RetryPolicy, Timestamp, Window};
 
 /// What a caller asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "StoredRequest", into = "StoredRequest")]
 pub struct Request {
-    pub window: Window,
+    pub timing: Timing,
     pub target: Target,
     pub retry: RetryPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Timing {
+    /// One event, at some moment in the window.
+    Once(Window),
+    Recurring(Recurrence),
+}
+
+/// Has one of the first two fields. A request with a window looks as it did
+/// before there were recurring schedules, so older releases can read it.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<Window>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recurrence: Option<Recurrence>,
+    target: Target,
+    retry: RetryPolicy,
+}
+
+impl From<Request> for StoredRequest {
+    fn from(request: Request) -> Self {
+        let (window, recurrence) = match request.timing {
+            Timing::Once(window) => (Some(window), None),
+            Timing::Recurring(recurrence) => (None, Some(recurrence)),
+        };
+        Self {
+            window,
+            recurrence,
+            target: request.target,
+            retry: request.retry,
+        }
+    }
+}
+
+impl TryFrom<StoredRequest> for Request {
+    type Error = &'static str;
+
+    fn try_from(stored: StoredRequest) -> Result<Self, Self::Error> {
+        let timing = match (stored.window, stored.recurrence) {
+            (Some(window), None) => Timing::Once(window),
+            (None, Some(recurrence)) => Timing::Recurring(recurrence),
+            _ => return Err("a request needs either a window or a recurrence"),
+        };
+        Ok(Self {
+            timing,
+            target: stored.target,
+            retry: stored.retry,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,8 +82,11 @@ impl Target {
     }
 }
 
-/// One event to deliver. Only `progress` changes after the schedule has been
-/// created.
+/// One event to deliver, or one that is delivered again and again. Each
+/// delivery, with all its attempts, is a run. Runs of one schedule never
+/// overlap.
+///
+/// Only `progress` changes after the schedule has been created.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schedule {
     pub tenant: Name,
@@ -37,15 +94,19 @@ pub struct Schedule {
     pub request: Request,
     /// Identifies the create call, so that a repeat of it is recognised.
     pub client_token: Option<String>,
-    /// Sent with every attempt, so that the receiver can recognise repeats.
+    /// Identifies the schedule. See [`Schedule::run_id`] for what receivers get.
     pub event_id: EventId,
     pub created_at: Timestamp,
-    /// The moment picked within the window. It does not change on a retry.
-    pub fire_at: Timestamp,
+    /// The moment picked within the window. See [`Schedule::fire_at`] for that
+    /// of the present run.
+    pub first_fire_at: Timestamp,
+    /// How long after its time each run of a recurring schedule fires. Zero for
+    /// any other.
+    pub run_delay: Duration,
     pub progress: Progress,
 }
 
-/// How far the delivery of an event has got.
+/// How far the present run has got.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Progress {
@@ -53,6 +114,30 @@ pub struct Progress {
     pub attempts: u32,
     pub last_error: Option<String>,
     pub state: State,
+    /// Only recurring schedules have this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Run>,
+}
+
+/// Which run of a recurring schedule the rest of its progress is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Run {
+    /// The time that the rule gives for this run.
+    pub time: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<PastRun>,
+}
+
+/// How the run before the present one ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PastRun {
+    pub time: Timestamp,
+    pub attempts: u32,
+    pub finished_at: Timestamp,
+    /// `None` if the target accepted the event.
+    pub error: Option<String>,
 }
 
 /// `Scheduled` and `Delivering` are the states with work left to do, and both
@@ -132,22 +217,18 @@ impl Schedule {
                 Ok(self.start_attempt(until, claim_id, now))
             }
 
-            (State::Delivering { .. }, Event::Accept) => Ok(Progress {
-                last_error: None,
-                ..progress.with_state(State::Delivered { at: now })
-            }),
+            (State::Delivering { .. }, Event::Accept) => Ok(self.end_run(None, now)),
             (State::Delivering { .. }, Event::Fail { error, retry_at }) => {
                 let can_retry = progress.attempts < self.request.retry.max_attempts()
                     && retry_at <= self.deadline();
-                let state = if can_retry {
-                    State::Scheduled { due_at: retry_at }
+                if can_retry {
+                    Ok(progress.with_error(error, State::Scheduled { due_at: retry_at }))
                 } else {
-                    State::Failed { at: now }
-                };
-                Ok(progress.with_error(error, state))
+                    Ok(self.end_run(Some(error), now))
+                }
             }
             (State::Delivering { .. }, Event::Reject { error }) => {
-                Ok(progress.with_error(error, State::Failed { at: now }))
+                Ok(self.end_run(Some(error), now))
             }
             (
                 State::Scheduled { .. },
@@ -155,6 +236,11 @@ impl Schedule {
             ) => Err(Refusal::NotDelivering),
 
             (State::Scheduled { .. }, Event::Cancel) => {
+                Ok(progress.with_state(State::Cancelled { at: now }))
+            }
+            // Ends all later runs. The present one may still arrive. Waiting for
+            // it could take many tries if the schedule runs often.
+            (State::Delivering { .. }, Event::Cancel) if progress.run.is_some() => {
                 Ok(progress.with_state(State::Cancelled { at: now }))
             }
             // The target may have the event already, so it would be wrong to
@@ -169,39 +255,134 @@ impl Schedule {
         }
     }
 
+    /// When the present run was meant to be delivered for the first time.
+    pub fn fire_at(&self) -> Timestamp {
+        match &self.progress.run {
+            Some(run) => run.time.plus(self.run_delay),
+            None => self.first_fire_at,
+        }
+    }
+
+    /// The time that the caller asked for, before a moment in the window was
+    /// picked.
+    pub fn time(&self) -> Timestamp {
+        match (&self.progress.run, &self.request.timing) {
+            (Some(run), _) => run.time,
+            (None, Timing::Once(window)) => window.start(),
+            (None, Timing::Recurring(_)) => self.first_fire_at,
+        }
+    }
+
+    /// Sent with every attempt of the present run, so that the receiver can
+    /// recognise repeats. Every run has another one.
+    pub fn run_id(&self) -> EventId {
+        match &self.progress.run {
+            Some(run) => format!("{}-{}", self.event_id, run.time.as_seconds()).into(),
+            None => self.event_id.clone(),
+        }
+    }
+
     /// The last moment at which an attempt may start. The age of an event that
     /// was created after its fire time counts from its creation, or it could be
     /// too old as soon as it is accepted.
+    ///
+    /// A run also gives way to the next one. Otherwise a target that is down
+    /// for a while would get more and more runs to catch up with.
     pub fn deadline(&self) -> Timestamp {
-        let start = self.fire_at.max(self.created_at);
-        start.plus(self.request.retry.max_age())
+        let start = self.fire_at().max(self.created_at);
+        let oldest = start.plus(self.request.retry.max_age());
+        let next_run = self.progress.run.as_ref().and_then(|run| {
+            let next = self.next_time(run.time)?;
+            Some(next.plus(self.run_delay).minus(Duration::from_millis(1)))
+        });
+        next_run.map_or(oldest, |next_run| next_run.min(oldest))
+    }
+
+    fn next_time(&self, after: Timestamp) -> Option<Timestamp> {
+        match &self.request.timing {
+            Timing::Once(_) => None,
+            Timing::Recurring(recurrence) => recurrence.next_after(after, self.created_at),
+        }
+    }
+
+    /// The time of the run that follows `run` at `now`. If several are due by
+    /// now, for example after an outage, that is the latest one, and the others
+    /// are left out.
+    fn time_after(&self, run: &Run, now: Timestamp) -> Option<Timestamp> {
+        let has_fired = |time: Timestamp| time.plus(self.run_delay) <= now;
+        // One that fired before this would be too old, which also limits how
+        // many there are to go through.
+        let too_old = now.minus(self.request.retry.max_age().saturating_add(self.run_delay));
+        let just_before = too_old.minus(Duration::from_millis(1));
+        let mut time = self.next_time(run.time.max(just_before))?;
+        while let Some(later) = self.next_time(time).filter(|later| has_fired(*later)) {
+            time = later;
+        }
+        Some(time)
+    }
+
+    /// Ends the present run, and with it the schedule if there is no other one.
+    fn end_run(&self, error: Option<String>, now: Timestamp) -> Progress {
+        let progress = &self.progress;
+        if let Some(run) = &progress.run
+            && let Some(time) = self.time_after(run, now)
+        {
+            let last = PastRun {
+                time: run.time,
+                attempts: progress.attempts,
+                finished_at: now,
+                error,
+            };
+            return Progress {
+                run: Some(Run {
+                    time,
+                    last: Some(last),
+                }),
+                ..Progress::waiting_until(time.plus(self.run_delay))
+            };
+        }
+        let state = match error {
+            Some(_) => State::Failed { at: now },
+            None => State::Delivered { at: now },
+        };
+        Progress {
+            last_error: error,
+            ..progress.with_state(state)
+        }
     }
 
     fn start_attempt(&self, until: Timestamp, claim_id: ClaimId, now: Timestamp) -> Progress {
         let progress = &self.progress;
         // Attempts are counted when they start. A delivery that crashes its
         // server every time therefore still runs out of attempts.
-        if progress.attempts >= self.request.retry.max_attempts() {
-            return progress.with_error(
-                "the last attempt ended without a known outcome".to_owned(),
-                State::Failed { at: now },
-            );
-        }
-        if now > self.deadline() {
-            let error = match progress.state {
+        let error = if progress.attempts >= self.request.retry.max_attempts() {
+            "the last attempt ended without a known outcome"
+        } else if now > self.deadline() {
+            match progress.state {
                 State::Delivering { .. } => {
                     "the last attempt ended without a known outcome, and it is too late for another"
                 }
                 _ => "the event expired before it could be delivered",
+            }
+        } else {
+            return Progress {
+                attempts: progress.attempts + 1,
+                ..progress.with_state(State::Delivering {
+                    claimed_until: until,
+                    claim_id,
+                })
             };
-            return progress.with_error(error.to_owned(), State::Failed { at: now });
-        }
-        Progress {
-            attempts: progress.attempts + 1,
-            ..progress.with_state(State::Delivering {
-                claimed_until: until,
-                claim_id,
-            })
+        };
+        let ended = self.end_run(Some(error.to_owned()), now);
+        match ended.state {
+            // The next run has fired as well. It is neither too old nor has it
+            // been attempted, so this goes no deeper.
+            State::Scheduled { due_at } if due_at <= now => Self {
+                progress: ended,
+                ..self.clone()
+            }
+            .start_attempt(until, claim_id, now),
+            _ => ended,
         }
     }
 }
@@ -213,7 +394,18 @@ impl Progress {
             attempts: 0,
             last_error: None,
             state: State::Scheduled { due_at },
+            run: None,
         }
+    }
+
+    /// Why the run before the present one failed.
+    pub fn last_run_error(&self) -> Option<&str> {
+        self.run.as_ref()?.last.as_ref()?.error.as_deref()
+    }
+
+    /// Whether a further attempt of the same run follows.
+    pub fn is_retry(&self) -> bool {
+        matches!(self.state, State::Scheduled { .. }) && self.attempts > 0
     }
 
     /// When a server has to look at the schedule next. `None` once it has
@@ -250,8 +442,6 @@ impl Progress {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::test_support::{seconds, test_schedule};
 
@@ -259,11 +449,12 @@ mod tests {
 
     fn in_state(state: State) -> Schedule {
         Schedule {
-            fire_at: seconds(NOW),
+            first_fire_at: seconds(NOW),
             progress: Progress {
                 attempts: 1,
                 last_error: None,
                 state,
+                run: None,
             },
             ..test_schedule("s")
         }
@@ -302,8 +493,6 @@ mod tests {
         }
     }
 
-    /// The whole table: each state against each event, in the order claim,
-    /// accept, fail, reject, cancel.
     #[test]
     fn a_target_is_known_by_its_host_and_unusual_port() {
         for (url, host) in [
@@ -320,6 +509,8 @@ mod tests {
         }
     }
 
+    /// The whole table: each state against each event, in the order claim,
+    /// accept, fail, reject, cancel.
     #[test]
     fn every_event_has_an_answer_in_every_state() {
         let now = seconds(NOW);
@@ -494,5 +685,153 @@ mod tests {
         let done = in_state(State::Delivered { at: seconds(7) });
         assert_eq!(done.progress.due_at(), None);
         assert_eq!(done.progress.finished_at(), Some(seconds(7)));
+    }
+
+    /// Runs every 5 minutes from 1000 on, each 5 seconds after its time.
+    fn recurring() -> Schedule {
+        let recurrence = Recurrence {
+            rule: "rate(5 minutes)".to_owned().try_into().unwrap(),
+            start: Some(seconds(NOW)),
+            end: None,
+            window_minutes: 1,
+        };
+        let mut schedule = test_schedule("s");
+        schedule.request.timing = Timing::Recurring(recurrence);
+        schedule.first_fire_at = seconds(NOW + 5);
+        schedule.run_delay = Duration::from_secs(5);
+        schedule.progress = Progress {
+            run: Some(Run {
+                time: seconds(NOW),
+                last: None,
+            }),
+            ..Progress::waiting_until(seconds(NOW + 5))
+        };
+        schedule
+    }
+
+    fn after(schedule: &Schedule, event: Event, now: i64) -> Schedule {
+        Schedule {
+            progress: schedule.apply(event, seconds(now)).unwrap(),
+            ..schedule.clone()
+        }
+    }
+
+    fn run_of(schedule: &Schedule) -> (i64, Option<PastRun>) {
+        let run = schedule.progress.run.clone().unwrap();
+        (run.time.as_seconds(), run.last)
+    }
+
+    #[test]
+    fn a_run_is_followed_by_the_next() {
+        let first = after(&recurring(), claim(), NOW + 5);
+        assert_eq!(first.run_id().as_str(), "event-s-1000");
+        for (event, error) in [
+            (Event::Accept, None),
+            (reject(), Some("status 400".to_owned())),
+        ] {
+            let next = after(&first, event, NOW + 6);
+            let last = PastRun {
+                time: seconds(NOW),
+                attempts: 1,
+                finished_at: seconds(NOW + 6),
+                error,
+            };
+            assert_eq!(run_of(&next), (NOW + 300, Some(last)));
+            assert_eq!(next.progress.due_at(), Some(seconds(NOW + 305)));
+            assert_eq!(
+                (next.progress.attempts, next.fire_at()),
+                (0, seconds(NOW + 305))
+            );
+            assert_eq!(next.run_id().as_str(), "event-s-1300");
+            assert!(!next.progress.is_retry());
+        }
+        let retry = after(&first, fail(), NOW + 1);
+        assert_eq!(run_of(&retry), (NOW, None));
+        assert!(retry.progress.is_retry());
+    }
+
+    #[test]
+    fn a_run_gives_way_to_the_next() {
+        let first = after(&recurring(), claim(), NOW + 5);
+        assert_eq!(
+            first.deadline(),
+            Timestamp::from_millis((NOW + 305) * 1000 - 1)
+        );
+        let fail_until = |retry_at| {
+            let error = "status 503".to_owned();
+            after(&first, Event::Fail { error, retry_at }, NOW + 200)
+        };
+        assert!(fail_until(first.deadline()).progress.is_retry());
+        assert_eq!(run_of(&fail_until(seconds(NOW + 305))).0, NOW + 300);
+    }
+
+    /// After an outage of all servers, one claim gets the latest run going.
+    #[test]
+    fn only_the_latest_missed_run_is_made_up_for() {
+        let schedule = recurring();
+        let claimed = after(&schedule, claim(), NOW + 1000);
+        let (time, last) = run_of(&claimed);
+        assert_eq!((time, claimed.progress.attempts), (NOW + 900, 1));
+        assert!(matches!(claimed.progress.state, State::Delivering { .. }));
+        assert!(last.unwrap().error.unwrap().contains("expired"));
+
+        // The run has not fired yet, although its time has come.
+        let claimed = after(&schedule, claim(), NOW + 903);
+        assert_eq!(run_of(&claimed).0, NOW + 600);
+    }
+
+    #[test]
+    fn a_missed_run_that_is_too_old_is_left_out() {
+        let mut schedule = recurring();
+        let Timing::Recurring(recurrence) = &mut schedule.request.timing else {
+            unreachable!();
+        };
+        recurrence.rule = "rate(1 day)".to_owned().try_into().unwrap();
+        // The oldest that an event may be is an hour.
+        let day = 24 * 60 * 60;
+        let late = after(&schedule, claim(), NOW + 5 + 2 * day + 3600);
+        assert_eq!(run_of(&late).0, NOW + 2 * day);
+        assert_eq!(late.progress.attempts, 1);
+        let too_late = after(&schedule, claim(), NOW + 5 + 2 * day + 3601);
+        assert_eq!(run_of(&too_late).0, NOW + 3 * day);
+        assert_eq!(too_late.progress.attempts, 0);
+    }
+
+    #[test]
+    fn the_last_run_decides_how_a_schedule_ends() {
+        let mut schedule = recurring();
+        let Timing::Recurring(recurrence) = &mut schedule.request.timing else {
+            unreachable!();
+        };
+        recurrence.end = Some(seconds(NOW + 299));
+        let only = after(&schedule, claim(), NOW + 5);
+        let at = seconds(NOW + 6);
+        let ends_in = |event| after(&only, event, NOW + 6).progress.state;
+        assert_eq!(ends_in(Event::Accept), State::Delivered { at });
+        assert_eq!(ends_in(reject()), State::Failed { at });
+    }
+
+    #[test]
+    fn a_recurring_schedule_can_be_cancelled_during_a_run() {
+        let running = after(&recurring(), claim(), NOW + 5);
+        let cancelled = after(&running, Event::Cancel, NOW + 6);
+        let at = seconds(NOW + 6);
+        assert_eq!(cancelled.progress.state, State::Cancelled { at });
+        assert_eq!(cancelled.apply(Event::Accept, at), Err(Refusal::Finished));
+    }
+
+    /// Older releases have to be able to read schedules that run once.
+    #[test]
+    fn the_stored_form_of_a_schedule_that_runs_once_has_nothing_new() {
+        let schedule = test_schedule("s");
+        let stored = serde_json::to_value((&schedule.request, &schedule.progress)).unwrap();
+        assert_eq!(stored[0]["window"]["start"], 1_000_000);
+        assert_eq!(stored[0].get("recurrence"), None);
+        assert_eq!(stored[1].get("run"), None);
+        let recurring = recurring();
+        let stored = serde_json::to_string(&recurring.request).unwrap();
+        assert!(!stored.contains(r#""window":"#));
+        let read: Request = serde_json::from_str(&stored).unwrap();
+        assert_eq!(read, recurring.request);
     }
 }
