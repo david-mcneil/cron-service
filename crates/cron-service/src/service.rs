@@ -70,6 +70,13 @@ pub struct Stopped {
     pub next: Option<ListPosition>,
 }
 
+/// What a call does to a schedule that it has read.
+enum Change {
+    Nothing,
+    Progress(Progress),
+    Everything(Box<Schedule>),
+}
+
 impl ScheduleService {
     pub fn new(
         repository: Arc<ScheduleRepository>,
@@ -173,35 +180,23 @@ impl ScheduleService {
         name: &Name,
         request: Request,
     ) -> Result<Schedule, ServiceError> {
-        let mut conflict = RepositoryError::Conflict;
-        for _ in 0..CHANGE_ATTEMPTS {
-            let stored = self
-                .repository
-                .get(tenant, name, self.clock.now())
-                .await?
-                .ok_or(ServiceError::NotFound)?;
-            let current = &stored.schedule;
+        self.change(tenant, name, |current, now| {
             // This may be a repeat of a call that did succeed, and the event may
             // have been delivered since. A cancelled one will never be.
             let is_cancelled = matches!(current.progress.state, State::Cancelled { .. });
             if current.request == request && !is_cancelled {
-                return Ok(stored.schedule);
+                return Ok(Change::Nothing);
             }
             current.check_update().map_err(ServiceError::CannotUpdate)?;
-            let now = self.clock.now();
             let updated = if current.has_timing_of(&request) {
                 current.with_request(request.clone())
             } else {
                 let first = self.first_run(&request, now)?;
                 current.with_timing(request.clone(), first, now)
             };
-            match self.repository.replace(&stored, &updated, now).await {
-                Ok(()) => return Ok(updated),
-                Err(error @ RepositoryError::Conflict) => conflict = error,
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Err(conflict.into())
+            Ok(Change::Everything(Box::new(updated)))
+        })
+        .await
     }
 
     /// Lists schedules of a tenant without their inputs. Those that have
@@ -269,7 +264,27 @@ impl ScheduleService {
         name: &Name,
         event: Event,
     ) -> Result<Schedule, ServiceError> {
-        let mut conflict = RepositoryError::Conflict;
+        self.change(tenant, name, |current, now| {
+            let ended = current
+                .apply(event.clone(), now)
+                .map_err(ServiceError::CannotCancel)?;
+            Ok(if ended == current.progress {
+                Change::Nothing
+            } else {
+                Change::Progress(ended)
+            })
+        })
+        .await
+    }
+
+    /// Reads a schedule, asks `decide` what to change, and stores that. Starts
+    /// again if something else changes the schedule in between.
+    async fn change(
+        &self,
+        tenant: &Name,
+        name: &Name,
+        decide: impl Fn(&Schedule, Timestamp) -> Result<Change, ServiceError>,
+    ) -> Result<Schedule, ServiceError> {
         for _ in 0..CHANGE_ATTEMPTS {
             let stored = self
                 .repository
@@ -279,20 +294,24 @@ impl ScheduleService {
             // The time is taken after the read, which may have been slow.
             // Otherwise the schedule could seem to have been cancelled before
             // an attempt that the read already shows.
-            let cancelled = stored
-                .schedule
-                .apply(event.clone(), self.clock.now())
-                .map_err(ServiceError::CannotCancel)?;
-            if cancelled == stored.schedule.progress {
-                return Ok(stored.schedule);
-            }
-            match self.repository.update(&stored, cancelled).await {
-                Ok(updated) => return Ok(updated.schedule),
-                Err(error @ RepositoryError::Conflict) => conflict = error,
-                Err(error) => return Err(error.into()),
+            let now = self.clock.now();
+            let result = match decide(&stored.schedule, now)? {
+                Change::Nothing => return Ok(stored.schedule),
+                Change::Progress(progress) => {
+                    let updated = self.repository.update(&stored, progress).await;
+                    updated.map(|updated| updated.schedule)
+                }
+                Change::Everything(updated) => {
+                    let replaced = self.repository.replace(&stored, &updated, now).await;
+                    replaced.map(|()| *updated)
+                }
+            };
+            match result {
+                Err(RepositoryError::Conflict) => {}
+                result => return Ok(result?),
             }
         }
-        Err(conflict.into())
+        Err(RepositoryError::Conflict.into())
     }
 }
 
