@@ -5,14 +5,17 @@
 
 use std::time::Duration;
 
-use kv::conformance;
+use kv::{IndexQuery, KvError, KvStore, TableSchema, conformance};
 use kv_dynamodb::DynamoDbStore;
 use uuid::Uuid;
 
 async fn connect(table: &str) -> DynamoDbStore {
+    connect_with(conformance::schema(table)).await
+}
+
+async fn connect_with(schema: TableSchema) -> DynamoDbStore {
     let endpoint = std::env::var("DYNAMODB_ENDPOINT")
         .expect("DYNAMODB_ENDPOINT must be set to the address of DynamoDB Local");
-    let schema = conformance::schema(table);
     DynamoDbStore::connect(schema, Some(&endpoint), Duration::from_secs(5)).await
 }
 
@@ -50,4 +53,26 @@ async fn expiry_is_turned_on_for_a_table_that_already_exists() {
     assert_eq!(store.expires_items().await, Ok(false));
     store.create_table_if_missing().await.unwrap();
     assert_eq!(store.expires_items().await, Ok(true));
+}
+
+/// Without an error, such a table would seem to work.
+#[tokio::test]
+#[ignore = "needs DynamoDB Local"]
+async fn an_index_that_lacks_an_included_attribute_is_an_error() {
+    let table = format!("older-{}", Uuid::new_v4());
+    let mut older = conformance::schema(&table);
+    older.indexes[0].included_attributes.clear();
+    let query = IndexQuery {
+        index: older.indexes[0].name.clone(),
+        partition: "a".into(),
+        up_to: 1.into(),
+        limit: 1,
+        cursor: None,
+    };
+    let store = connect_with(older).await;
+    store.create_table_if_missing().await.unwrap();
+    assert!(store.query_index(&query).await.is_ok());
+
+    let result = connect(&table).await.query_index(&query).await;
+    assert!(matches!(result, Err(KvError::Invalid(_))), "{result:?}");
 }

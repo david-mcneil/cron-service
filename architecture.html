@@ -307,8 +307,8 @@ ol.steps .where{display:block;font-size:.92rem}
       </tr>
       <tr>
         <td>Deliveries at once</td>
-        <td>200 per server, of which 50 for one tenant</td>
-        <td><code>max_in_flight</code>, <code>max_in_flight_per_tenant</code></td>
+        <td>200 per server, of which 50 for one tenant and 10 for one target host of a tenant</td>
+        <td><code>max_in_flight</code>, <code>max_in_flight_per_tenant</code>, <code>max_in_flight_per_target</code></td>
       </tr>
       <tr>
         <td>Connections</td>
@@ -376,13 +376,14 @@ ol.steps .where{display:block;font-size:.92rem}
   When no slot is free, due events wait.
 </p>
 <p>
-  An event has to fit within two limits.
+  An event has to fit within three limits.
   The total of 200 keeps a server from taking on more than it can handle.
   The limit of 50 for each tenant leaves slots for the others when one tenant has a lot to deliver.
+  The limit of 10 for each target host of a tenant leaves slots for its other targets when one is slow or does not answer.
 </p>
 <p>
   The slots also limit how fast events are delivered: at most the number of slots divided by the time that one delivery takes.
-  For the 50 slots of one tenant on one server, that gives:
+  For the 10 slots of one target on one server, that gives:
 </p>
 <div class="scroll">
   <table style="max-width:46rem">
@@ -395,20 +396,23 @@ ol.steps .where{display:block;font-size:.92rem}
     <tbody>
       <tr>
         <td>100 ms</td>
-        <td>500</td>
+        <td>100</td>
       </tr>
       <tr>
         <td>1 second</td>
-        <td>50</td>
+        <td>10</td>
       </tr>
       <tr>
         <td>5 seconds</td>
-        <td>10</td>
+        <td>2</td>
       </tr>
     </tbody>
   </table>
 </div>
-<p>The time for the calls to the table comes on top, so the real numbers are somewhat lower.</p>
+<p>
+  The time for the calls to the table comes on top, so the real numbers are somewhat lower.
+  A tenant whose events all go to one host is held to these numbers too, so raise <code>max_in_flight_per_target</code> if that host can take more.
+</p>
 <p>Events that wait for a slot do not hold up other tenants:</p>
 <ul>
   <li>
@@ -446,22 +450,24 @@ ol.steps .where{display:block;font-size:.92rem}
       <text class="d" x="156" y="108" text-anchor="start">one item for each</text>
       <text class="m" x="60" y="134" text-anchor="start">key</text>
       <text class="d" x="250" y="134" text-anchor="start">tenant and name</text>
-      <text class="m" x="60" y="157" text-anchor="start">_version</text>
-      <text class="d" x="250" y="157" text-anchor="start">changes with every write</text>
-      <text class="m" x="60" y="180" text-anchor="start">schedule</text>
-      <text class="d" x="250" y="180" text-anchor="start">what was accepted, as JSON</text>
-      <text class="m" x="60" y="203" text-anchor="start">progress</text>
-      <text class="d" x="250" y="203" text-anchor="start">state, attempts, last error, as JSON</text>
-      <text class="m" x="60" y="226" text-anchor="start">dueShard</text>
-      <text class="d" x="250" y="226" text-anchor="start">0 to 15, changes on a retry</text>
-      <text class="m" x="60" y="249" text-anchor="start">dueAt</text>
-      <text class="d" x="250" y="249" text-anchor="start">only while there is work left</text>
-      <text class="m" x="60" y="272" text-anchor="start">expiresAt</text>
-      <text class="d" x="250" y="272" text-anchor="start">only once it has finished</text>
-      <text class="m" x="60" y="295" text-anchor="start">tenant, failedOrder</text>
-      <text class="d" x="250" y="295" text-anchor="start">failedOrder only once it has failed</text>
-      <text class="m" x="60" y="318" text-anchor="start">state, createdAt</text>
-      <text class="d" x="250" y="318" text-anchor="start">not used yet, for later indexes</text>
+      <text class="m" x="60" y="155" text-anchor="start">_version</text>
+      <text class="d" x="250" y="155" text-anchor="start">changes with every write</text>
+      <text class="m" x="60" y="176" text-anchor="start">schedule</text>
+      <text class="d" x="250" y="176" text-anchor="start">what was accepted, as JSON</text>
+      <text class="m" x="60" y="197" text-anchor="start">progress</text>
+      <text class="d" x="250" y="197" text-anchor="start">state, attempts, last error, as JSON</text>
+      <text class="m" x="60" y="218" text-anchor="start">dueShard</text>
+      <text class="d" x="250" y="218" text-anchor="start">0 to 15, changes on a retry</text>
+      <text class="m" x="60" y="239" text-anchor="start">dueAt</text>
+      <text class="d" x="250" y="239" text-anchor="start">only while there is work left</text>
+      <text class="m" x="60" y="260" text-anchor="start">expiresAt</text>
+      <text class="d" x="250" y="260" text-anchor="start">only once it has finished</text>
+      <text class="m" x="60" y="281" text-anchor="start">tenant, failedOrder</text>
+      <text class="d" x="250" y="281" text-anchor="start">failedOrder only once it has failed</text>
+      <text class="m" x="60" y="302" text-anchor="start">state, createdAt</text>
+      <text class="d" x="250" y="302" text-anchor="start">not used yet, for later indexes</text>
+      <text class="m" x="60" y="323" text-anchor="start">targetHost</text>
+      <text class="d" x="250" y="323" text-anchor="start">copied to the due index</text>
       <path class="rec" d="M44 360H484L496 372V472H44Z"/>
       <path class="rec" style="fill:none" d="M484 360V372H496"/>
       <text class="t" x="60" y="384" text-anchor="start">Shard lease</text>
@@ -485,7 +491,7 @@ ol.steps .where{display:block;font-size:.92rem}
       <path class="data" d="M640 31A210.0 11 0 0 1 1060 31V418A210.0 11 0 0 1 640 418Z"/>
       <path class="data" style="fill:none" d="M640 31A210.0 11 0 0 0 1060 31"/>
       <text class="t" x="658" y="66" text-anchor="start">Due index</text>
-      <text class="d" x="658" y="87" text-anchor="start">16 shards, each sorted by dueAt, holding only keys</text>
+      <text class="d" x="658" y="87" text-anchor="start">16 shards by dueAt, with keys and target hosts</text>
       <path class="w dash" d="M496 249H638" marker-end="url(#arrow4)"/>
       <text class="d" x="580" y="213" text-anchor="middle">copied by</text>
       <text class="d" x="580" y="231" text-anchor="middle">DynamoDB</text>
@@ -735,6 +741,14 @@ ol.steps .where{display:block;font-size:.92rem}
         </td>
       </tr>
       <tr>
+        <td><code>targetHost</code></td>
+        <td>String</td>
+        <td>
+          The host that the event goes to, with the port if it is not the usual one.
+          The due index carries it, so that a server can apply the limit for each target before it reads the schedule.
+        </td>
+      </tr>
+      <tr>
         <td><code>dueShard</code></td>
         <td>Number</td>
         <td>
@@ -851,6 +865,11 @@ ol.steps .where{display:block;font-size:.92rem}
 </div>
 <p>If you create the table yourself, it also needs these settings:</p>
 <ul>
+  <li>
+    <strong>Projection</strong> of the indexes: <code>due</code> includes the attribute <code>targetHost</code>, and <code>failed</code> holds only the keys.
+    A server does not start if <code>due</code> lacks <code>targetHost</code>.
+    DynamoDB cannot change the projection of an index, so an older index has to be deleted and created again.
+  </li>
   <li>
     <strong>Deletion of expired items</strong> (Time to Live) turned on for the attribute <code>expiresAt</code>.
     Without it, finished schedules stay in the table for good.
@@ -1393,13 +1412,18 @@ ol.steps .where{display:block;font-size:.92rem}
       </tr>
       <tr>
         <td>A target is slow</td>
-        <td>Its tenant uses up its 50 slots per server, and the tenant’s other events wait.</td>
+        <td>It uses up its 10 slots per server, and other events for the same target wait.</td>
         <td>
-          Other tenants keep their capacity.
+          The tenant’s other targets and the other tenants keep their capacity.
+          A free slot goes to the target of the tenant that has the fewest deliveries in progress, and targets with equally many take turns.
           Polls read past the waiting events, which are not written to and keep their due time.
           In a simulation with 3,000 events of one tenant and a target that took up to 9 seconds, another tenant’s event started less than 3 seconds late.
         </td>
-        <td>One slow target delays all events of its tenant.</td>
+        <td>
+          Five slow targets can use all 50 slots of their tenant.
+          Another target of the tenant then waits until one delivery ends, which takes 10 seconds at most.
+          With more than 50 such targets, every target of the tenant gets only an equal share of the attempts.
+        </td>
       </tr>
       <tr>
         <td>A tenant sends too many requests</td>
@@ -1709,7 +1733,10 @@ ol.steps .where{display:block;font-size:.92rem}
       <tr>
         <td><a href="https://david-mcneil.github.io/reliable-services/#095-bulkheads">Bulkheads</a></td>
         <td class="st">◐ Partly</td>
-        <td>Delivery limits are per tenant and not per target, so a slow target affects other events of the same tenant.</td>
+        <td>
+          Deliveries are limited for each tenant and for each of its target hosts.
+          The limit on API requests at once is shared by all tenants.
+        </td>
       </tr>
       <tr>
         <td><a href="https://david-mcneil.github.io/reliable-services/#100-cells">Cells</a></td>

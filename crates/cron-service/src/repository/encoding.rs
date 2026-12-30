@@ -6,7 +6,7 @@ use std::time::Duration;
 use kv::{Attributes, Changes, Cursor, IndexEntry, Key, KvError, StoredItem};
 use serde::{Deserialize, Serialize};
 
-use super::schedules::{DueSchedule, RepositoryError};
+use super::schedules::{DueSchedule, DueTarget, RepositoryError};
 use super::{SHARDS_IN_USE, attribute, to_attributes};
 use crate::domain::{EventId, FailedPosition, Name, Progress, Request, Schedule, State, Timestamp};
 
@@ -60,6 +60,10 @@ pub fn encode(
     let mut attributes = to_attributes([
         (attribute::TENANT, schedule.tenant.as_str().into()),
         (attribute::CREATED_AT, created_at.as_millis().into()),
+        (
+            attribute::TARGET_HOST,
+            schedule.request.target.host().into(),
+        ),
         (attribute::DUE_SHARD, i64::from(shard).into()),
         (attribute::SCHEDULE, to_json(&accepted)?.into()),
     ]);
@@ -177,8 +181,8 @@ pub fn schedule_key(tenant: &Name, name: &Name) -> Key {
     Key::new(format!("{PARTITION_PREFIX}{tenant}#{name}"), SORT_KEY)
 }
 
-/// The key names the tenant, so a server can apply the tenant's limit without
-/// reading the schedule.
+/// The key names the tenant and the index carries the target's host, so a
+/// server can apply the limits of both without reading the schedule.
 pub fn to_due(entry: IndexEntry) -> Option<DueSchedule> {
     let tenant = entry
         .key
@@ -190,9 +194,17 @@ pub fn to_due(entry: IndexEntry) -> Option<DueSchedule> {
         tracing::warn!(key = ?entry.key, "the due index lists something that is not a schedule");
         return None;
     };
+    let host = entry
+        .included
+        .get(attribute::TARGET_HOST)
+        .and_then(|host| host.as_str())
+        .unwrap_or_default();
     Some(DueSchedule {
         key: entry.key,
-        tenant,
+        target: DueTarget {
+            tenant,
+            host: host.to_owned(),
+        },
         due_at: Timestamp::from_millis(due_at),
     })
 }

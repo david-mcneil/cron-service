@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use url::Url;
+use url::{Position, Url};
 
 use super::{ClaimId, EventId, Name, RetryPolicy, Timestamp, Window};
 
@@ -19,6 +19,13 @@ pub struct Target {
     pub url: Url,
     /// Sent as the request body, unchanged.
     pub input: String,
+}
+
+impl Target {
+    /// The host that is called, with the port if it is not the usual one.
+    pub fn host(&self) -> &str {
+        &self.url[Position::BeforeHost..Position::AfterPort]
+    }
 }
 
 /// One event to deliver. Only `progress` changes after the schedule has been
@@ -297,6 +304,22 @@ mod tests {
 
     /// The whole table: each state against each event, in the order claim,
     /// accept, fail, reject, cancel.
+    #[test]
+    fn a_target_is_known_by_its_host_and_unusual_port() {
+        for (url, host) in [
+            ("https://Example.com/hook?a=b", "example.com"),
+            ("https://example.com:443/", "example.com"),
+            ("https://example.com:8443/", "example.com:8443"),
+            ("https://[2606:4700::1111]/", "[2606:4700::1111]"),
+        ] {
+            let target = Target {
+                url: url.parse().unwrap(),
+                input: String::new(),
+            };
+            assert_eq!(target.host(), host);
+        }
+    }
+
     #[test]
     fn every_event_has_an_answer_in_every_state() {
         let now = seconds(NOW);

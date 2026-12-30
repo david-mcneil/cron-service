@@ -63,6 +63,7 @@ async fn a_lagging_index_shows_old_state_until_the_lag_has_passed() {
     let entry = IndexEntry {
         key: key.clone(),
         sort: 1.into(),
+        included: Attributes::new(),
     };
     let version = store.put(&key, ranked(1), Condition::Absent).await.unwrap();
     assert_eq!(entries(&store).await, vec![]);

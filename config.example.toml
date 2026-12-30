@@ -38,6 +38,7 @@ poll_interval_ms = 1000
 poll_limit = 500 # Index entries read per shard and poll, at most 1000.
 max_in_flight = 200
 max_in_flight_per_tenant = 50 # Must be less than max_in_flight.
+max_in_flight_per_target = 10 # For each host that a tenant's events go to.
 claim_ms = 30000 # Must outlast a delivery and four store calls.
 lease_ms = 15000 # The longest time a shard goes unpolled after a crash, plus a third.
 drain_timeout_ms = 15000

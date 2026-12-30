@@ -94,6 +94,8 @@ pub struct IndexEntry {
     pub key: Key,
     /// The value that the index sorts the item by.
     pub sort: Value,
+    /// Those of the index's included attributes that the item has.
+    pub included: Attributes,
 }
 
 #[async_trait]

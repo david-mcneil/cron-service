@@ -12,7 +12,8 @@
 //!    due again and the next poll finds it, exactly as if it were new.
 //!
 //! A server keeps what it found in memory and starts the next schedule whenever
-//! it has room. Tenants take turns and each has a limit, see [`Backlog`]. Polls
+//! it has room. Tenants take turns, and each tenant and each of its targets has
+//! a limit, see [`Backlog`]. Polls
 //! read on through the index, past schedules that have to wait, so what waits
 //! hides nothing and never has to be written to.
 //!
@@ -26,7 +27,7 @@ mod backlog;
 mod shards;
 #[cfg(test)]
 mod simulation;
-mod tenant_slots;
+mod slots;
 mod worker;
 
 use std::collections::BTreeMap;
@@ -71,6 +72,9 @@ pub struct Settings {
     /// The most deliveries this server makes at once for one tenant, so that
     /// a tenant whose target is slow cannot use up all of `max_in_flight`.
     pub max_in_flight_per_tenant: usize,
+    /// The most deliveries this server makes at once to one host for one
+    /// tenant, so that a slow target leaves room for the tenant's others.
+    pub max_in_flight_per_target: usize,
     pub delivery_timeout: Duration,
     /// How long a claim lasts. It has to cover the delivery and the store calls
     /// before and after it.
@@ -136,7 +140,10 @@ impl Dispatcher {
             failure_pause: settings.poll_interval,
         });
         Self {
-            backlog: Backlog::new(settings.max_in_flight_per_tenant),
+            backlog: Backlog::new(
+                settings.max_in_flight_per_tenant,
+                settings.max_in_flight_per_target,
+            ),
             positions: BTreeMap::new(),
             delivery_slots: Arc::new(Semaphore::new(settings.max_in_flight)),
             settings,

@@ -5,7 +5,7 @@ use aws_sdk_dynamodb::types::{
     AttributeDefinition, BillingMode, GlobalSecondaryIndex, KeySchemaElement, KeyType, Projection,
     ProjectionType, ScalarAttributeType, TableStatus, TimeToLiveSpecification, TimeToLiveStatus,
 };
-use kv::{KvError, ValueType};
+use kv::{IndexSchema, KvError, ValueType};
 
 use crate::{DynamoDbStore, PARTITION, SORT, to_kv_error};
 
@@ -67,11 +67,7 @@ impl DynamoDbStore {
                     .index_name(&index.name)
                     .key_schema(key_element(&index.partition_attribute, KeyType::Hash)?)
                     .key_schema(key_element(&index.sort_attribute, KeyType::Range)?)
-                    .projection(
-                        Projection::builder()
-                            .projection_type(ProjectionType::KeysOnly)
-                            .build(),
-                    )
+                    .projection(projection(index))
                     .build()?,
             );
         }
@@ -159,6 +155,20 @@ impl DynamoDbStore {
 /// written all the while. The update can take hours.
 fn is_usable(status: &TableStatus) -> bool {
     matches!(status, TableStatus::Active | TableStatus::Updating)
+}
+
+fn projection(index: &IndexSchema) -> Projection {
+    let included = &index.included_attributes;
+    if included.is_empty() {
+        // DynamoDB rejects an empty list.
+        return Projection::builder()
+            .projection_type(ProjectionType::KeysOnly)
+            .build();
+    }
+    Projection::builder()
+        .projection_type(ProjectionType::Include)
+        .set_non_key_attributes(Some(included.clone()))
+        .build()
 }
 
 fn key_element(name: &str, key_type: KeyType) -> Result<KeySchemaElement, BuildError> {

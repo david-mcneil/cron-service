@@ -5,13 +5,13 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::tenant_slots::{TenantSlot, TenantSlots};
+use super::slots::{Slot, Slots};
 use crate::domain::{Name, Timestamp};
-use crate::repository::DueSchedule;
+use crate::repository::{DueSchedule, DueTarget};
 
-/// How many schedules are kept for a tenant, for each delivery that it may
-/// have in flight. This many can start one after the other before a poll has
-/// to find more.
+/// How many schedules are kept for a tenant or a target, for each delivery that
+/// it may have in flight. This many can start one after the other before a poll
+/// has to find more.
 const WAITING_PER_SLOT: usize = 10;
 
 /// How long a settled entry of the due index is remembered. It covers the time
@@ -32,17 +32,29 @@ const MAX_REMEMBERED: usize = 50_000;
 /// Waiting changes nothing in the store. In particular it does not change when
 /// a schedule is due, so waiting cannot delay an event any further.
 pub struct Backlog {
-    /// The schedules that have been due for longest, up to a fixed number for
-    /// each tenant. No tenant has an empty set.
-    waiting: BTreeMap<Name, BTreeSet<DueSchedule>>,
-    /// Tenants with more schedules than could be kept.
-    cut_short: BTreeSet<Name>,
+    /// No tenant has an empty queue.
+    waiting: BTreeMap<Name, TenantQueue>,
+    /// Targets with more schedules than could be kept.
+    cut_short: BTreeSet<DueTarget>,
     /// The turn goes to the next name after this one. Unlike a position in a
     /// list, that stays right whatever polls add in the meantime.
     last_served: Option<Name>,
-    max_waiting: usize,
-    tenants: TenantSlots,
+    max_per_tenant: usize,
+    max_per_target: usize,
+    tenants: Slots<Name>,
+    targets: Slots<DueTarget>,
     not_now: NotNow,
+}
+
+/// The waiting schedules of one tenant. Each target has a queue of its own, so
+/// that one with a long queue does not hide the others.
+#[derive(Default)]
+struct TenantQueue {
+    /// Longest due first. No target has an empty set.
+    by_target: BTreeMap<DueTarget, BTreeSet<DueSchedule>>,
+    /// The number of schedules in all sets together.
+    len: usize,
+    last_served: Option<DueTarget>,
 }
 
 /// Permission to work on one schedule. Dropping it ends the work.
@@ -51,17 +63,66 @@ pub struct Started {
     not_now: NotNow,
     /// Until when to leave the entry alone after the work has ended.
     until: Option<Instant>,
-    _slot: TenantSlot,
+    _tenant_slot: Slot<Name>,
+    _target_slot: Slot<DueTarget>,
+}
+
+impl TenantQueue {
+    fn insert(&mut self, due: DueSchedule) {
+        let queue = self.by_target.entry(due.target.clone()).or_default();
+        self.len += usize::from(queue.insert(due));
+    }
+
+    fn pop_first(&mut self, target: &DueTarget) -> Option<DueSchedule> {
+        self.take(target, BTreeSet::pop_first)
+    }
+
+    fn pop_last(&mut self, target: &DueTarget) -> Option<DueSchedule> {
+        self.take(target, BTreeSet::pop_last)
+    }
+
+    fn take(
+        &mut self,
+        target: &DueTarget,
+        pop: fn(&mut BTreeSet<DueSchedule>) -> Option<DueSchedule>,
+    ) -> Option<DueSchedule> {
+        let queue = self.by_target.get_mut(target)?;
+        let due = pop(queue)?;
+        if queue.is_empty() {
+            self.by_target.remove(target);
+        }
+        self.len -= 1;
+        Some(due)
+    }
+
+    fn len_of(&self, target: &DueTarget) -> usize {
+        self.by_target.get(target).map_or(0, BTreeSet::len)
+    }
+
+    fn longest(&self) -> Option<DueTarget> {
+        let longest = self
+            .by_target
+            .iter()
+            .max_by_key(|(_, queue)| (queue.len(), queue.last()));
+        longest.map(|(target, _)| target.clone())
+    }
+
+    /// The first schedule of each target.
+    fn firsts(&self) -> impl Iterator<Item = &DueSchedule> {
+        self.by_target.values().filter_map(BTreeSet::first)
+    }
 }
 
 impl Backlog {
-    pub fn new(max_per_tenant: usize) -> Self {
+    pub fn new(slots_per_tenant: usize, slots_per_target: usize) -> Self {
         Self {
             waiting: BTreeMap::new(),
             cut_short: BTreeSet::new(),
             last_served: None,
-            max_waiting: max_per_tenant.saturating_mul(WAITING_PER_SLOT),
-            tenants: TenantSlots::new(max_per_tenant),
+            max_per_tenant: slots_per_tenant.saturating_mul(WAITING_PER_SLOT),
+            max_per_target: slots_per_target.saturating_mul(WAITING_PER_SLOT),
+            tenants: Slots::new(slots_per_tenant),
+            targets: Slots::new(slots_per_target),
             not_now: NotNow::default(),
         }
     }
@@ -73,38 +134,56 @@ impl Backlog {
             if self.not_now.contains(&due, now) {
                 continue;
             }
-            let tenant = due.tenant.clone();
-            let waiting = self.waiting.entry(tenant.clone()).or_default();
-            waiting.insert(due);
-            if waiting.len() > self.max_waiting {
-                waiting.pop_last();
-                self.cut_short.insert(tenant);
+            let target = due.target.clone();
+            let queue = self.waiting.entry(target.tenant.clone()).or_default();
+            queue.insert(due);
+            let too_long = if queue.len_of(&target) > self.max_per_target {
+                Some(target)
+            } else if queue.len > self.max_per_tenant {
+                // Makes room at the expense of the target that has the most.
+                queue.longest()
+            } else {
+                None
+            };
+            if let Some(target) = too_long {
+                queue.pop_last(&target);
+                self.cut_short.insert(target);
             }
         }
     }
 
-    /// Whether a tenant has run out of waiting schedules although more are
-    /// due, so that its slots may be idle until the next poll.
+    /// Whether a target has run out of waiting schedules although more are due,
+    /// so that slots may be idle until the next poll.
     pub fn has_run_dry(&self) -> bool {
-        self.cut_short
-            .iter()
-            .any(|tenant| !self.waiting.contains_key(tenant))
+        self.cut_short.iter().any(|target| {
+            !self.has_waiting(target)
+                && self.tenants.has_free(&target.tenant)
+                && self.targets.has_free(target)
+        })
+    }
+
+    fn has_waiting(&self, target: &DueTarget) -> bool {
+        self.waiting
+            .get(&target.tenant)
+            .is_some_and(|queue| queue.by_target.contains_key(target))
     }
 
     /// To be called before each poll, which answers what `has_run_dry` asked.
     pub fn prepare_for_poll(&mut self) {
-        self.cut_short
-            .retain(|tenant| self.waiting.contains_key(tenant));
+        let mut cut_short = std::mem::take(&mut self.cut_short);
+        cut_short.retain(|target| self.has_waiting(target));
+        self.cut_short = cut_short;
         self.not_now.forget_old(Instant::now());
     }
 
     /// When the next schedule comes due that is not due at `now`.
     pub fn next_due(&self, now: Timestamp) -> Option<Timestamp> {
-        // A tenant whose first one is already due waits for a slot, and what
+        // A target whose first one is already due waits for a slot, and what
         // it has behind that one does not matter yet.
         self.waiting
             .values()
-            .filter_map(|schedules| Some(schedules.first()?.due_at))
+            .flat_map(TenantQueue::firsts)
+            .map(|due| due.due_at)
             .filter(|due_at| *due_at > now)
             .min()
     }
@@ -118,25 +197,49 @@ impl Backlog {
             .map_or(Bound::Unbounded, Bound::Excluded);
         let later = self.waiting.range::<Name, _>((after, Bound::Unbounded));
         // Going through all of them, and not only up to the last one served,
-        // is simpler. The ones after it have just been found to be full.
-        let (tenant, slot) = later
-            .chain(&self.waiting)
-            .filter(|(_, schedules)| schedules.first().is_some_and(|due| due.due_at <= now))
-            .find_map(|(tenant, _)| Some((tenant.clone(), self.tenants.try_take(tenant)?)))?;
+        // is simpler. The ones after it have just been found to have nothing.
+        let (target, tenant_slot, target_slot) =
+            later.chain(&self.waiting).find_map(|(tenant, queue)| {
+                let target = self.next_target(queue, now)?;
+                Some((
+                    target.clone(),
+                    self.tenants.try_take(tenant)?,
+                    self.targets.try_take(target)?,
+                ))
+            })?;
 
-        let schedules = self.waiting.get_mut(&tenant)?;
-        let due = schedules.pop_first()?;
-        if schedules.is_empty() {
-            self.waiting.remove(&tenant);
+        let queue = self.waiting.get_mut(&target.tenant)?;
+        let due = queue.pop_first(&target)?;
+        queue.last_served = Some(target.clone());
+        if queue.len == 0 {
+            self.waiting.remove(&target.tenant);
         }
-        self.last_served = Some(tenant);
+        self.last_served = Some(target.tenant);
         self.not_now.lock().insert(due.clone(), None);
         Some(Started {
             due,
             not_now: self.not_now.clone(),
             until: None,
-            _slot: slot,
+            _tenant_slot: tenant_slot,
+            _target_slot: target_slot,
         })
+    }
+
+    /// The target of a tenant that has the fewest deliveries in flight, among
+    /// those with something due and a free slot. Slow targets have many in
+    /// flight, so even several of them together do not hold up the others.
+    /// Targets with equally many take turns.
+    fn next_target<'a>(&self, queue: &'a TenantQueue, now: Timestamp) -> Option<&'a DueTarget> {
+        queue
+            .firsts()
+            .filter(|due| due.due_at <= now && self.targets.has_free(&due.target))
+            .map(|due| &due.target)
+            // The first of the lowest wins, and they come in order, so the turn
+            // goes to the next one after the last.
+            .min_by_key(|target| {
+                let had_its_turn = queue.last_served.as_ref() >= Some(*target);
+                (self.targets.in_use(target), had_its_turn)
+            })
     }
 }
 
@@ -202,8 +305,17 @@ mod tests {
         DueSchedule {
             due_at: seconds(id.into()),
             key: Key::new(format!("schedule#{tenant}#{id}"), "schedule"),
-            tenant: name(tenant),
+            target: DueTarget {
+                tenant: name(tenant),
+                host: "one.example".to_owned(),
+            },
         }
+    }
+
+    fn due_at_host(tenant: &str, host: &str, id: u32) -> DueSchedule {
+        let mut due = due(tenant, id);
+        due.target.host = host.to_owned();
+        due
     }
 
     fn all(found: &[(&str, u32)]) -> Vec<DueSchedule> {
@@ -220,7 +332,7 @@ mod tests {
 
     #[test]
     fn tenants_take_turns() {
-        let mut backlog = Backlog::new(10);
+        let mut backlog = Backlog::new(10, 10);
         backlog.add(all(&[("a", 1), ("a", 2), ("a", 3), ("b", 4)]));
         assert_eq!(
             started(&start_all(&mut backlog)),
@@ -230,7 +342,7 @@ mod tests {
 
     #[test]
     fn nothing_starts_before_it_is_due() {
-        let mut backlog = Backlog::new(1);
+        let mut backlog = Backlog::new(1, 1);
         backlog.add(all(&[("a", 1), ("a", 2), ("b", 3), ("c", 4)]));
         assert!(backlog.next_to_deliver(seconds(0)).is_none());
         assert_eq!(backlog.next_due(seconds(0)), Some(seconds(1)));
@@ -248,7 +360,7 @@ mod tests {
 
     #[test]
     fn a_tenant_at_its_limit_waits_and_then_continues() {
-        let mut backlog = Backlog::new(1);
+        let mut backlog = Backlog::new(1, 1);
         backlog.add(all(&[("a", 1), ("a", 2), ("b", 1)]));
         let first = start_all(&mut backlog);
         assert_eq!(started(&first), all(&[("a", 1), ("b", 1)]));
@@ -258,7 +370,7 @@ mod tests {
 
     #[test]
     fn what_is_in_progress_does_not_start_again() {
-        let mut backlog = Backlog::new(10);
+        let mut backlog = Backlog::new(10, 10);
         let found = all(&[("a", 1)]);
         backlog.add(found.clone());
         let first = start_all(&mut backlog);
@@ -274,7 +386,7 @@ mod tests {
     /// the others, and a retry must not have to wait for it.
     #[tokio::test(start_paused = true)]
     async fn a_settled_entry_is_ignored_until_the_index_has_dropped_it() {
-        let mut backlog = Backlog::new(10);
+        let mut backlog = Backlog::new(10, 10);
         let first = due("a", 1);
         backlog.add([first.clone()]);
         backlog.next_to_deliver(LATER).unwrap().settled();
@@ -295,9 +407,9 @@ mod tests {
 
     #[test]
     fn a_tenant_keeps_its_oldest_schedules_and_asks_for_more() {
-        let mut backlog = Backlog::new(1);
+        let mut backlog = Backlog::new(1, 1);
         backlog.add((0..30).rev().map(|id| due("a", id)));
-        assert_eq!(backlog.waiting[&name("a")].len(), WAITING_PER_SLOT);
+        assert_eq!(backlog.waiting[&name("a")].len, WAITING_PER_SLOT);
         for id in 0..WAITING_PER_SLOT as u32 {
             assert!(!backlog.has_run_dry());
             assert_eq!(backlog.next_to_deliver(LATER).unwrap().due, due("a", id));
@@ -308,7 +420,102 @@ mod tests {
         assert!(!backlog.has_run_dry());
     }
 
+    #[test]
+    fn a_target_at_its_limit_does_not_hold_up_the_others() {
+        let mut backlog = Backlog::new(3, 2);
+        backlog.add((0..100).map(|id| due_at_host("a", "bad", id)));
+        backlog.add([due_at_host("a", "good", 200)]);
+        let first = start_all(&mut backlog);
+        let hosts: Vec<_> = first.iter().map(|s| s.due.target.host.as_str()).collect();
+        assert_eq!(hosts, ["bad", "good", "bad"]);
+        // The same host of another tenant has its own limit.
+        backlog.add([due_at_host("b", "bad", 300)]);
+        assert_eq!(start_all(&mut backlog).len(), 1);
+    }
+
+    /// Together, the bad targets could use every slot of the tenant.
+    #[test]
+    fn many_bad_targets_do_not_hold_up_a_good_one() {
+        let mut backlog = Backlog::new(4, 2);
+        for host in ["bad1", "bad2", "bad3", "bad4", "bad5"] {
+            backlog.add((0..100).map(|id| due_at_host("a", host, id)));
+        }
+        let mut running = start_all(&mut backlog);
+        assert_eq!(running.len(), 4);
+        // The next poll fills the queue again, up to the tenant's limit. What
+        // is due for the good target gets in all the same.
+        backlog.add((100..200).map(|id| due_at_host("a", "bad1", id)));
+        backlog.add((100..200).map(|id| due_at_host("a", "bad2", id)));
+        backlog.add([due_at_host("a", "good", 200)]);
+        assert_eq!(backlog.waiting[&name("a")].len, 4 * WAITING_PER_SLOT);
+        // With more bad targets than slots, all of them have few deliveries in
+        // flight. The good one still gets its turn.
+        let served = (0..6).any(|_| {
+            running.remove(0);
+            running.push(backlog.next_to_deliver(LATER).unwrap());
+            running[3].due.target.host == "good"
+        });
+        assert!(served);
+    }
+
+    /// Otherwise a target that hangs would make the server poll faster.
+    #[test]
+    fn a_target_without_a_free_slot_has_not_run_dry() {
+        let mut backlog = Backlog::new(20, 1);
+        backlog.add((0..30).map(|id| due("a", id)));
+        for _ in 1..WAITING_PER_SLOT {
+            backlog.next_to_deliver(LATER).unwrap();
+        }
+        let last = backlog.next_to_deliver(LATER).unwrap();
+        assert!(!backlog.has_run_dry());
+        drop(last);
+        assert!(backlog.has_run_dry());
+    }
+
     proptest! {
+        /// Whatever polls add and whenever deliveries end, no limit is passed,
+        /// and nothing that could start is left waiting.
+        #[test]
+        fn limits_hold_and_no_slot_stays_idle(
+            steps in prop::collection::vec((0usize..2, 0usize..4, 0usize..8, 0u32..6), 1..200),
+        ) {
+            const PER_TENANT: usize = 3;
+            const PER_TARGET: usize = 2;
+            let mut backlog = Backlog::new(PER_TENANT, PER_TARGET);
+            let mut running: Vec<Started> = Vec::new();
+            for (step, (tenant, host, ends, count)) in steps.into_iter().enumerate() {
+                let (tenant, host) = (["a", "b"][tenant], ["w", "x", "y", "z"][host]);
+                let id = step as u32 * 10;
+                backlog.prepare_for_poll();
+                backlog.add((0..count).map(|n| due_at_host(tenant, host, id + n)));
+                if !running.is_empty() {
+                    running.remove(ends % running.len());
+                }
+                running.extend(start_all(&mut backlog));
+
+                let of_tenant = |tenant: &Name| {
+                    running.iter().filter(|s| s.due.target.tenant == *tenant).count()
+                };
+                let of_target = |target: &DueTarget| {
+                    running.iter().filter(|s| s.due.target == *target).count()
+                };
+                for started in &running {
+                    prop_assert!(of_tenant(&started.due.target.tenant) <= PER_TENANT);
+                    prop_assert!(of_target(&started.due.target) <= PER_TARGET);
+                }
+                for (tenant, queue) in &backlog.waiting {
+                    let lens = queue.by_target.values().map(BTreeSet::len);
+                    prop_assert_eq!(queue.len, lens.sum::<usize>());
+                    for (target, waiting) in &queue.by_target {
+                        prop_assert!(!waiting.is_empty());
+                        prop_assert!(
+                            of_tenant(tenant) == PER_TENANT || of_target(target) == PER_TARGET
+                        );
+                    }
+                }
+            }
+        }
+
         /// Whatever polls add and whenever deliveries end:
         /// - a slot stays free only if no waiting tenant is below its limit,
         ///   and a tenant at its limit gets no slot;
@@ -321,7 +528,7 @@ mod tests {
             const LIMIT: usize = 2;
             const SLOTS: usize = 5;
             let tenants = ["a", "b", "c", "d", "e"];
-            let mut backlog = Backlog::new(LIMIT);
+            let mut backlog = Backlog::new(LIMIT, LIMIT);
             let mut running: Vec<Started> = Vec::new();
             // For each tenant, who has had a turn while it could have had one.
             let mut passed_by: HashMap<&str, Vec<Name>> = HashMap::new();
@@ -339,7 +546,7 @@ mod tests {
                         .into_iter()
                         .filter(|tenant| {
                             let tenant = name(tenant);
-                            let count = running.iter().filter(|s| s.due.tenant == tenant).count();
+                            let count = running.iter().filter(|s| s.due.target.tenant == tenant).count();
                             backlog.waiting.contains_key(&tenant) && count < LIMIT
                         })
                         .collect();
@@ -347,7 +554,7 @@ mod tests {
                         prop_assert!(may_start.is_empty(), "idle: {may_start:?}");
                         break;
                     };
-                    let served = next.due.tenant.clone();
+                    let served = next.due.target.tenant.clone();
                     prop_assert!(may_start.contains(&served.as_str()));
                     for tenant in tenants {
                         let others = passed_by.entry(tenant).or_default();

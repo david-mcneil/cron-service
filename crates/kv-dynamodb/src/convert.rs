@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use aws_sdk_dynamodb::types::AttributeValue;
-use kv::{Attributes, Cursor, IndexEntry, Key, KvError, StoredItem, Value, Version};
+use kv::{Attributes, Cursor, IndexEntry, IndexSchema, Key, KvError, StoredItem, Value, Version};
 
 use crate::{PARTITION, SORT, VERSION, string};
 
@@ -54,11 +54,21 @@ pub fn take_key(item: &mut Item) -> Result<Key, KvError> {
     })
 }
 
-pub fn take_entry(mut item: Item, sort_attribute: &str) -> Result<IndexEntry, KvError> {
+pub fn take_entry(mut item: Item, index: &IndexSchema) -> Result<IndexEntry, KvError> {
+    let sort_attribute = &index.sort_attribute;
     let sort = item.remove(sort_attribute).and_then(from_attribute);
     let key = take_key(&mut item)?;
+    let included = index
+        .included_attributes
+        .iter()
+        .filter_map(|name| Some((name.clone(), from_attribute(item.remove(name)?)?)))
+        .collect();
     match sort {
-        Some(sort) => Ok(IndexEntry { key, sort }),
+        Some(sort) => Ok(IndexEntry {
+            key,
+            sort,
+            included,
+        }),
         None => Err(KvError::Invalid(format!(
             "the attribute {sort_attribute:?} of {key:?} cannot be read"
         ))),
@@ -98,6 +108,15 @@ fn unreadable(name: &str) -> KvError {
 mod tests {
     use super::*;
 
+    fn by(sort_attribute: &str) -> IndexSchema {
+        IndexSchema {
+            name: "index".to_owned(),
+            partition_attribute: "group".to_owned(),
+            sort_attribute: sort_attribute.to_owned(),
+            included_attributes: vec!["note".to_owned(), "missing".to_owned()],
+        }
+    }
+
     #[test]
     fn items_survive_a_round_trip() {
         let key = Key::new("p", "s");
@@ -131,16 +150,22 @@ mod tests {
     }
 
     #[test]
-    fn index_entries_carry_their_sort_value() {
-        let attributes = Attributes::from([("rank".to_owned(), 7.into())]);
+    fn index_entries_carry_their_sort_value_and_what_is_included() {
+        let attributes = Attributes::from([
+            ("rank".to_owned(), 7.into()),
+            ("note".to_owned(), "x".into()),
+        ]);
         let key = Key::new("p", "s");
         let item = to_dynamodb(&key, &attributes, &Version::new("v"));
-        let sort = 7.into();
         assert_eq!(
-            take_entry(item.clone(), "rank"),
-            Ok(IndexEntry { key, sort })
+            take_entry(item.clone(), &by("rank")),
+            Ok(IndexEntry {
+                key,
+                sort: 7.into(),
+                included: Attributes::from([("note".to_owned(), "x".into())]),
+            })
         );
-        assert!(take_entry(item, "other").is_err());
+        assert!(take_entry(item, &by("other")).is_err());
     }
 
     #[test]
@@ -148,7 +173,7 @@ mod tests {
         let key = Key::new("p", "s");
         let mut item = to_dynamodb(&key, &Attributes::new(), &Version::new("v"));
         item.insert("rank".to_owned(), AttributeValue::N("1.5".to_owned()));
-        assert!(take_entry(item.clone(), "rank").is_err());
+        assert!(take_entry(item.clone(), &by("rank")).is_err());
         let cursor = take_index_cursor(item, "rank").unwrap();
         assert_eq!(cursor.index_position(), Ok(("1.5", key)));
     }

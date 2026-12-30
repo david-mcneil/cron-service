@@ -41,7 +41,7 @@ use kv::{
 pub use encoding::pick_shard;
 pub use leases::{Lease, LeaseRepository, Leases, Presence};
 pub use schedules::{
-    CreateOutcome, DueSchedule, RepositoryError, ScheduleRepository, StoredSchedule,
+    CreateOutcome, DueSchedule, DueTarget, RepositoryError, ScheduleRepository, StoredSchedule,
 };
 
 /// How many parts the due index is split into. Servers divide the shards
@@ -64,6 +64,8 @@ mod attribute {
     pub const TENANT: &str = "tenant";
     pub const STATE: &str = "state";
     pub const CREATED_AT: &str = "createdAt";
+    /// The host that the event goes to. The due index carries it.
+    pub const TARGET_HOST: &str = "targetHost";
     pub const DUE_SHARD: &str = "dueShard";
     pub const DUE_AT: &str = "dueAt";
     /// When the schedule failed, as a negative number. An index lists its lowest
@@ -94,6 +96,7 @@ pub fn table_schema(table_name: &str) -> TableSchema {
         // rewriting every item.
         (attribute::STATE, String),
         (attribute::CREATED_AT, Integer),
+        (attribute::TARGET_HOST, String),
         (attribute::DUE_SHARD, Integer),
         (attribute::DUE_AT, Integer),
         (attribute::FAILED_ORDER, Integer),
@@ -114,11 +117,13 @@ pub fn table_schema(table_name: &str) -> TableSchema {
                 name: DUE_INDEX.to_owned(),
                 partition_attribute: attribute::DUE_SHARD.to_owned(),
                 sort_attribute: attribute::DUE_AT.to_owned(),
+                included_attributes: vec![attribute::TARGET_HOST.to_owned()],
             },
             IndexSchema {
                 name: FAILED_INDEX.to_owned(),
                 partition_attribute: attribute::TENANT.to_owned(),
                 sort_attribute: attribute::FAILED_ORDER.to_owned(),
+                included_attributes: Vec::new(),
             },
         ],
         expiry_attribute: Some(attribute::EXPIRES_AT.to_owned()),

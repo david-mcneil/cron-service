@@ -36,14 +36,19 @@ struct State {
     expiries: BTreeSet<(i64, Key)>,
 }
 
-type IndexPosition = (Value, Value);
+/// What an index holds about one item.
+struct Entry {
+    partition: Value,
+    sort: Value,
+    included: Attributes,
+}
 
 #[derive(Default)]
 struct Index {
     /// For each partition value, its items in sort order.
     partitions: BTreeMap<Value, BTreeSet<(Value, Key)>>,
-    /// Where each item currently is, to remove it when it moves.
-    positions: HashMap<Key, IndexPosition>,
+    /// Also needed to find an item's old place when it moves.
+    entries: HashMap<Key, Entry>,
 }
 
 struct IndexChange {
@@ -51,7 +56,7 @@ struct IndexChange {
     index: String,
     key: Key,
     /// `None` removes the item from the index.
-    position: Option<IndexPosition>,
+    entry: Option<Entry>,
 }
 
 impl MemoryStore {
@@ -86,16 +91,24 @@ impl MemoryStore {
     fn update_indexes(&self, state: &mut State, key: &Key, attributes: Option<&Attributes>) {
         let visible_at = (self.now)() + self.index_lag;
         for index in &self.schema.indexes {
-            let position = attributes.and_then(|attributes| {
+            let entry = attributes.and_then(|attributes| {
                 let partition = attributes.get(&index.partition_attribute)?;
                 let sort = attributes.get(&index.sort_attribute)?;
-                Some((partition.clone(), sort.clone()))
+                let included = index.included_attributes.iter().filter_map(|name| {
+                    let value = attributes.get(name)?;
+                    Some((name.clone(), value.clone()))
+                });
+                Some(Entry {
+                    partition: partition.clone(),
+                    sort: sort.clone(),
+                    included: included.collect(),
+                })
             });
             state.pending.push_back(IndexChange {
                 visible_at,
                 index: index.name.clone(),
                 key: key.clone(),
-                position,
+                entry,
             });
         }
         state.apply_visible_index_changes((self.now)());
@@ -178,23 +191,21 @@ impl State {
     fn apply_visible_index_changes(&mut self, now: SystemTime) {
         while let Some(change) = self.pending.pop_front_if(|change| change.visible_at <= now) {
             let index = self.indexes.entry(change.index).or_default();
-            if let Some((partition, sort)) = index.positions.remove(&change.key)
-                && let Some(entries) = index.partitions.get_mut(&partition)
+            if let Some(old) = index.entries.remove(&change.key)
+                && let Some(entries) = index.partitions.get_mut(&old.partition)
             {
-                entries.remove(&(sort, change.key.clone()));
+                entries.remove(&(old.sort, change.key.clone()));
                 if entries.is_empty() {
-                    index.partitions.remove(&partition);
+                    index.partitions.remove(&old.partition);
                 }
             }
-            if let Some((partition, sort)) = change.position {
-                index
-                    .positions
-                    .insert(change.key.clone(), (partition.clone(), sort.clone()));
+            if let Some(new) = change.entry {
                 index
                     .partitions
-                    .entry(partition)
+                    .entry(new.partition.clone())
                     .or_default()
-                    .insert((sort, change.key));
+                    .insert((new.sort.clone(), change.key.clone()));
+                index.entries.insert(change.key, new);
             }
         }
     }
@@ -240,17 +251,27 @@ impl KvStore for MemoryStore {
         };
         let mut state = self.lock();
         state.apply_visible_index_changes((self.now)());
-        let entries: Vec<_> = state
-            .indexes
-            .get(&query.index)
-            .and_then(|index| index.partitions.get(&query.partition))
+        let Some(contents) = state.indexes.get(&query.index) else {
+            return Ok(IndexPage {
+                entries: Vec::new(),
+                cursor: None,
+            });
+        };
+        let entries: Vec<_> = contents
+            .partitions
+            .get(&query.partition)
             .into_iter()
-            .flat_map(|entries| entries.range((after.clone(), Bound::Unbounded)))
+            .flat_map(|places| places.range((after.clone(), Bound::Unbounded)))
             .take_while(|(sort, _)| *sort <= query.up_to)
             .take(query.limit)
             .map(|(sort, key)| IndexEntry {
                 key: key.clone(),
                 sort: sort.clone(),
+                included: contents
+                    .entries
+                    .get(key)
+                    .map(|entry| entry.included.clone())
+                    .unwrap_or_default(),
             })
             .collect();
         let cursor =

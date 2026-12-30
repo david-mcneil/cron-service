@@ -135,11 +135,21 @@ impl KvStore for DynamoDbStore {
                 .into())
             })
             .transpose()?;
-        let output = self
-            .client
-            .query()
+        // DynamoDB refuses a query that names an attribute which the index does
+        // not hold. An index that was created without it is therefore an error,
+        // and does not look like an index whose items all lack it.
+        let mut wanted = "#key, #item_sort, #sort".to_owned();
+        let mut request = self.client.query();
+        for (number, name) in index.included_attributes.iter().enumerate() {
+            wanted += &format!(", #included{number}");
+            request = request.expression_attribute_names(format!("#included{number}"), name);
+        }
+        let output = request
             .table_name(&self.schema.name)
             .index_name(&index.name)
+            .projection_expression(wanted)
+            .expression_attribute_names("#key", PARTITION)
+            .expression_attribute_names("#item_sort", SORT)
             .key_condition_expression("#partition = :partition AND #sort <= :up_to")
             .expression_attribute_names("#partition", &index.partition_attribute)
             .expression_attribute_names("#sort", &index.sort_attribute)
@@ -161,7 +171,7 @@ impl KvStore for DynamoDbStore {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|item| {
-                convert::take_entry(item, &index.sort_attribute)
+                convert::take_entry(item, index)
                     .inspect_err(|error| tracing::warn!(%error, "skipped an index entry"))
                     .ok()
             })

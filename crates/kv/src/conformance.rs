@@ -29,6 +29,7 @@ pub fn schema(table_name: &str) -> TableSchema {
             name: "by-rank".to_owned(),
             partition_attribute: "group".to_owned(),
             sort_attribute: "rank".to_owned(),
+            included_attributes: vec!["note".to_owned()],
         }],
         expiry_attribute: Some("expiresAt".to_owned()),
     }
@@ -50,6 +51,7 @@ pub async fn check_all(store: &dyn KvStore) {
     pages_through_an_index_whose_items_change(store).await;
     continues_an_index_query_from_any_position(store).await;
     index_holds_only_items_with_both_attributes(store).await;
+    index_entries_carry_the_included_attributes(store).await;
     invalid_requests_are_rejected(store).await;
 }
 
@@ -416,6 +418,37 @@ async fn index_holds_only_items_with_both_attributes(store: &dyn KvStore) {
 
     store.delete(&key, &version).await.unwrap();
     wait_for_index(store, &query, &[]).await;
+}
+
+async fn index_entries_carry_the_included_attributes(store: &dyn KvStore) {
+    let key = Key::new("included", "a");
+    let query = index_query("included", 100, 10);
+    let member = [("group", "included".into()), ("rank", 1.into())];
+    let mut version = None;
+    // Any item can lack an attribute that is included. A change to one shows in
+    // the index although the item keeps its place there.
+    for note in [Some("first"), Some("second"), None] {
+        let mut item = attributes(member.clone());
+        item.insert("expiresAt".to_owned(), (1 << 40).into());
+        item.extend(note.map(|note| ("note".to_owned(), note.into())));
+        let condition = version.map_or(Condition::Absent, Condition::Unchanged);
+        version = Some(store.put(&key, item, condition).await.unwrap());
+
+        let expected = note.map(|note| ("note".to_owned(), note.into()));
+        let expected: Attributes = expected.into_iter().collect();
+        let deadline = tokio::time::Instant::now() + INDEX_DEADLINE;
+        loop {
+            let entries = store.query_index(&query).await.unwrap().entries;
+            if entries.len() == 1 && entries[0].included == expected {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the index returned {entries:?} instead of {expected:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
 }
 
 async fn invalid_requests_are_rejected(store: &dyn KvStore) {

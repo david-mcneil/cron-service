@@ -64,7 +64,17 @@ pub enum CreateOutcome {
 pub struct DueSchedule {
     pub due_at: Timestamp,
     pub key: Key,
+    pub target: DueTarget,
+}
+
+/// Where the event of a schedule goes. The same host is another target for
+/// another tenant, so that tenants cannot affect each other through it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DueTarget {
     pub tenant: Name,
+    /// Empty if the index does not say, which happens only for an item that
+    /// cannot be read as a schedule either.
+    pub host: String,
 }
 
 /// Some of the due schedules in one shard, longest due first.
@@ -397,7 +407,10 @@ mod tests {
     fn due(schedule: &Schedule, due_at: i64) -> DueSchedule {
         DueSchedule {
             key: key(schedule),
-            tenant: schedule.tenant.clone(),
+            target: DueTarget {
+                tenant: schedule.tenant.clone(),
+                host: "example.com".to_owned(),
+            },
             due_at: seconds(due_at),
         }
     }

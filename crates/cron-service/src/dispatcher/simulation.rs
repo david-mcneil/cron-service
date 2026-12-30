@@ -33,12 +33,16 @@ const SEEDS: u64 = 40;
 const SCHEDULES: usize = 40;
 const SERVERS: usize = 3;
 
+/// Hosts whose names start with this never answer.
+const HANGING: &str = "hanging";
+
 fn settings() -> Settings {
     Settings {
         poll_interval: Duration::from_secs(1),
         poll_limit: 10,
         max_in_flight: 8,
         max_in_flight_per_tenant: 5,
+        max_in_flight_per_target: 3,
         delivery_timeout: Duration::from_secs(10),
         claim_length: Duration::from_secs(30),
         lease_length: Duration::from_secs(15),
@@ -230,6 +234,9 @@ impl Deliver for RecordingTarget {
             .copied();
         let delay = fixed.unwrap_or_else(|| self.longest_answer.mul_f64(self.random.fraction()));
         tokio::time::sleep(delay).await;
+        if schedule.request.target.host().starts_with(HANGING) {
+            std::future::pending::<()>().await;
+        }
         let result = match choice {
             c if c < 0.60 => Ok(()),
             c if c < 0.85 => Err(DeliveryError::Temporary("status 503".to_owned())),
@@ -383,12 +390,10 @@ async fn simulate(seed: u64) -> Outcome {
             let start = seconds((world.random.fraction() * 600.0) as i64);
             until_answered(|| {
                 let token = Some(format!("token-{index}"));
-                service.create(
-                    tenant(index),
-                    schedule_name(index),
-                    test_request(start),
-                    token,
-                )
+                let mut request = test_request(start);
+                let host = ["one.example", "two.example", "three.example"][index % 3];
+                request.target.url.set_host(Some(host)).unwrap();
+                service.create(tenant(index), schedule_name(index), request, token)
             })
             .await
             .unwrap();
@@ -586,6 +591,7 @@ async fn events_stay_in_their_window_when_a_server_crashes() {
     let everything = Settings {
         max_in_flight: 100,
         max_in_flight_per_tenant: 100,
+        max_in_flight_per_target: 100,
         ..settings()
     };
     let (crashing, _) = world.start_server(everything.clone());
@@ -612,12 +618,13 @@ async fn events_stay_in_their_window_when_a_server_crashes() {
     }
 }
 
-/// Room for 50 deliveries of each tenant.
+/// Room for 50 deliveries of each tenant, which may all go to one target.
 fn large_server() -> Settings {
     Settings {
         poll_limit: 100,
         max_in_flight: 200,
         max_in_flight_per_tenant: 50,
+        max_in_flight_per_target: 50,
         ..settings()
     }
 }
@@ -1033,6 +1040,7 @@ async fn a_tenant_with_a_backlog_does_not_block_others() {
         poll_limit: 2,
         max_in_flight: 20,
         max_in_flight_per_tenant: 1,
+        max_in_flight_per_target: 1,
         ..settings()
     };
     let (_server, _) = world.start_server(one_at_a_time);
@@ -1040,6 +1048,75 @@ async fn a_tenant_with_a_backlog_does_not_block_others() {
     tokio::time::sleep(Duration::from_secs(60 + 60 + 5)).await;
     let attempts = world.target.attempts.lock().unwrap().clone();
     assert!(attempts.iter().any(|attempt| attempt.schedule == quick));
+}
+
+/// Some targets of a tenant never answer, and have far more events than there
+/// are slots. Returns how late the 60 events for its other target start.
+async fn delays_beside_hanging_targets(hanging: usize, per_target: usize) -> Vec<Duration> {
+    let world = World::with_target(1, true, Duration::from_millis(100));
+    let service = world.service();
+    let create = async |event: String, host: &str, time: i64| {
+        let mut request = test_request(seconds(time));
+        request.window = crate::domain::Window::new(seconds(time), Duration::ZERO).unwrap();
+        request.target.url.set_host(Some(host)).unwrap();
+        let created = service.create(name("acme"), name(&event), request, None);
+        created.await.unwrap();
+    };
+    join_all((0..1000).map(async |index| {
+        let host = format!("{HANGING}{}.example", index % hanging);
+        create(format!("bad-{index}"), &host, 1000).await;
+    }))
+    .await;
+    join_all((1030..1090).map(async |time| {
+        create(format!("good-{time}"), "good.example", time).await;
+    }))
+    .await;
+    sleep_until(&world, seconds(1000)).await;
+    let _server = world.start_server(Settings {
+        max_in_flight_per_target: per_target,
+        ..large_server()
+    });
+    sleep_until(&world, seconds(1130)).await;
+
+    let attempts = world.target.attempts.lock().unwrap();
+    attempts
+        .iter()
+        .filter_map(|attempt| {
+            let due_at = attempt.schedule.as_str().strip_prefix("good-")?;
+            Some(attempt.started.since(seconds(due_at.parse().unwrap())))
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn hanging_targets_do_not_delay_the_other_targets_of_their_tenant() {
+    // Four targets with 10 slots each leave 10 of the tenant's 50 slots.
+    let delays = delays_beside_hanging_targets(4, 10).await;
+    assert_eq!(delays.len(), 60);
+    let longest = delays.into_iter().max().unwrap();
+    assert!(longest < Duration::from_millis(200), "{longest:?}");
+    // Without a limit for each target, even one of them takes all slots.
+    let delays = delays_beside_hanging_targets(1, 50).await;
+    assert!(delays.into_iter().max().unwrap() > Duration::from_secs(5));
+}
+
+/// Enough hanging targets can use all slots of their tenant. The others then
+/// wait until slots are free, which takes one delivery timeout.
+#[tokio::test(start_paused = true)]
+async fn many_hanging_targets_delay_the_others_by_one_timeout() {
+    let delays = delays_beside_hanging_targets(20, 10).await;
+    assert_eq!(delays.len(), 60);
+    let longest = delays.into_iter().max().unwrap();
+    assert!(longest < Duration::from_secs(11), "{longest:?}");
+}
+
+/// With more hanging targets than slots, each target gets an equal share. The
+/// 50 slots allow 50 attempts every 10 seconds, so 101 targets get a turn about
+/// every 20 seconds.
+#[tokio::test(start_paused = true)]
+async fn more_hanging_targets_than_slots_leave_the_others_their_share() {
+    let delays = delays_beside_hanging_targets(100, 10).await;
+    assert!(delays.len() >= 4, "only {} events", delays.len());
 }
 
 /// The claim was stored, so the event has to be sent under it. Otherwise an

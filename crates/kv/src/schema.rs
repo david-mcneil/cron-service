@@ -32,6 +32,9 @@ pub struct IndexSchema {
     pub name: String,
     pub partition_attribute: String,
     pub sort_attribute: String,
+    /// Other attributes that the entries of the index carry, so that a query can
+    /// return them without reading the items.
+    pub included_attributes: Vec<String>,
 }
 
 impl TableSchema {
@@ -184,6 +187,7 @@ mod tests {
                 name: "by-rank".into(),
                 partition_attribute: "group".into(),
                 sort_attribute: "rank".into(),
+                included_attributes: Vec::new(),
             }],
             expiry_attribute: None,
         }
