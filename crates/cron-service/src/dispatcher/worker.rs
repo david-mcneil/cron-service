@@ -15,7 +15,7 @@ use super::backlog::Started;
 use crate::clock::Clock;
 use crate::delivery::{Deliver, DeliveryError, HeldSlots};
 use crate::domain::{ClaimId, Progress, Schedule, State, Timestamp, Transition, retry_delay};
-use crate::metrics::{AttemptOutcome, Metrics};
+use crate::metrics::{AttemptOutcome, LeftOut, Metrics};
 use crate::random::Random;
 use crate::storage::{DueSchedule, ScheduleStorage, StorageError, StoredSchedule, pick_shard};
 
@@ -208,7 +208,7 @@ impl Worker {
     fn report_left_out(&self, before: &Schedule, after: &Progress, now: Timestamp) {
         let count = before.left_out(after, now);
         if count > 0 {
-            self.metrics.runs_left_out(count);
+            self.metrics.runs_left_out(LeftOut::Behind, count);
             tracing::warn!(
                 tenant = %before.tenant,
                 schedule = %before.name,

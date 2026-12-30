@@ -107,8 +107,8 @@ Where clocks change, a `cron` rule follows the clocks of its time zone:
 
 `PUT /schedules/{Name}` takes the same body as creating a schedule, without `ClientToken`. It replaces everything: a field that is left out gets its default, and not the value it had. Repeating the call changes nothing further, so repeat it after a timeout or status 503.
 
-- **If the times stay the same** (the expression, its time zone, the window and the dates), the present run goes on. An event that is waiting for a retry is sent with the new target, input and retry policy, and its attempts so far count.
-- **If the times change,** the present run gets no further attempts, and the schedule starts again with the new times. A `rate` without a `StartDate` runs at once. If an attempt is in progress, the first new run waits until that attempt must have ended, which can take 30 seconds.
+- **If the times stay the same** (the expression, its time zone, the window and `StartDate`), the present run goes on. `EndDate` may change, but not to a time before that run. An event that is waiting for a retry is sent with the new target, input and retry policy, and its attempts so far count.
+- **If the times change,** the present run gets no further attempts, and the schedule starts again with the new times. A run whose time has come and that has not started, for example because it waits for its moment in the window, is then left out. The logs and `cron_runs_left_out_total` say so. A `rate` without a `StartDate` runs at once. If an attempt is in progress, the first new run waits until that attempt must have ended, which can take 30 seconds.
 - **The `EventId` of a one-time event stays,** also if its time changes. A target that has handled the event ignores it if it comes again after an update. A recurring schedule has another `EventId` for each run. It keeps the present one if its times stay the same.
 - **Status 409** means that the schedule has finished or was cancelled, or that a one-time event is being delivered at this moment.
 
@@ -304,7 +304,7 @@ target/release/cron-service serve --config config.toml
 | `cron_waiting` | gauge | Events in memory that wait for a slot or come due within about two poll intervals. A backlog in the store can be larger |
 | `cron_delivery_slots_in_use` | gauge | Delivery slots in use, out of the `delivery_slots` of the server |
 | `cron_attempts_total` | counter by `outcome` | Attempts to deliver, by how they ended |
-| `cron_runs_left_out_total` | counter | Runs of recurring schedules that were never attempted, because later ones had come due as well by the time the service got to them |
+| `cron_runs_left_out_total` | counter by `reason` | Runs of recurring schedules whose time came and that were never attempted. `behind`: later ones had come due as well by the time the service got to them. `update`: the caller changed the times first |
 | `cron_delivery_seconds` | histogram | How long targets took to answer an attempt, or until it was given up |
 | `cron_shards_held` | gauge | Shards that this server polls |
 | `cron_shard_polls_total` | counter by `result` | Polls that worked or failed |
@@ -322,6 +322,7 @@ Logs go to standard error, as JSON from `serve` and as plain text from `dev`. `R
 - **`handled a request`** for each API request, with the tenant if the key was valid, the method, path, status and duration.
 - **`attempted delivery`** for each attempt, with the tenant, schedule, event ID, host of the target, attempt number, outcome, duration and error. The event ID is also sent to the target, so one ID finds the event on both sides.
 - **`the shards of this server changed`**, with the shards that it now has.
+- **`an update left out runs that had not started`**, with the tenant, the schedule and how many.
 - **`started`** and **`stopping`**.
 
 A server never waits for whoever reads its logs. If they are not read fast enough, it keeps up to 20,000 lines in memory, drops any more, and counts those in `cron_log_lines_dropped_total`.

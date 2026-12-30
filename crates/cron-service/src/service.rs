@@ -18,6 +18,7 @@ use crate::domain::{
     FirstRun, ListPosition, Listed, Name, Progress, Refusal, Request, Schedule, SchedulePage,
     State, Timestamp, Timing, Transition, WindowError,
 };
+use crate::metrics::{LeftOut, Metrics};
 use crate::random::Random;
 use crate::storage::{CreateOutcome, ScheduleStorage, StorageError};
 
@@ -35,6 +36,7 @@ pub struct ScheduleService {
     schedules: Arc<ScheduleStorage>,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
+    metrics: Metrics,
 }
 
 #[derive(Debug, PartialEq, Eq, Error)]
@@ -87,11 +89,13 @@ impl ScheduleService {
         schedules: Arc<ScheduleStorage>,
         clock: Arc<dyn Clock>,
         random: Arc<Random>,
+        metrics: Metrics,
     ) -> Self {
         Self {
             schedules,
             clock,
             random,
+            metrics,
         }
     }
 
@@ -181,8 +185,9 @@ impl ScheduleService {
     /// Gives a schedule another request, which replaces all of the old one.
     /// Repeating the call changes nothing further.
     ///
-    /// If the timing stays the same, the present run goes on, and its retries
-    /// follow the new request. Otherwise the new timing starts at once.
+    /// If the timing stays the same, except perhaps for its end, the present run
+    /// goes on, and its retries follow the new request. Otherwise the new timing
+    /// starts at once.
     pub async fn update(
         &self,
         tenant: &Name,
@@ -195,7 +200,7 @@ impl ScheduleService {
             }
             current.check_update().map_err(ServiceError::CannotUpdate)?;
             let updated = if current.has_timing_of(&request) {
-                current.with_request(request.clone())
+                current.with_request(request.clone())?
             } else {
                 let first = self.first_run(&request, now)?;
                 current.with_timing(request.clone(), &first, now)
@@ -309,7 +314,10 @@ impl ScheduleService {
                 }
                 Change::Everything(updated) => {
                     let replaced = self.schedules.replace(&stored, &updated, now).await;
-                    replaced.map(|()| *updated)
+                    replaced.map(|()| {
+                        self.report_left_out(&stored.schedule, &updated, now);
+                        *updated
+                    })
                 }
             };
             match result {
@@ -318,6 +326,20 @@ impl ScheduleService {
             }
         }
         Err(StorageError::Conflict.into())
+    }
+
+    /// Without this, nobody could tell later why a run did not take place.
+    fn report_left_out(&self, before: &Schedule, updated: &Schedule, now: Timestamp) {
+        let count = before.left_out_by_update(updated, now);
+        if count > 0 {
+            self.metrics.runs_left_out(LeftOut::Update, count);
+            tracing::info!(
+                tenant = %before.tenant,
+                schedule = %before.name,
+                count,
+                "an update left out runs that had not started"
+            );
+        }
     }
 }
 
@@ -373,6 +395,7 @@ mod tests {
     struct Fixture {
         clock: Arc<ManualClock>,
         schedules: Arc<ScheduleStorage>,
+        metrics: Metrics,
         service: ScheduleService,
     }
 
@@ -382,10 +405,13 @@ mod tests {
             let store = Arc::new(MemoryStore::new(table_schema("test")).with_clock(|| UNIX_EPOCH));
             let schedules = Arc::new(ScheduleStorage::new(store, Duration::from_secs(1000)));
             let random = Arc::new(Random::from_seed(1));
-            let service = ScheduleService::new(schedules.clone(), clock.clone(), random);
+            let metrics = Metrics::new().unwrap();
+            let service =
+                ScheduleService::new(schedules.clone(), clock.clone(), random, metrics.clone());
             Self {
                 clock,
                 schedules,
+                metrics,
                 service,
             }
         }
@@ -606,6 +632,48 @@ mod tests {
         fixture.clock.set(seconds(1500));
         let too_late = fixture.update(|_| {}).await;
         assert_eq!(too_late, Err(ServiceError::Window(WindowError::Closed)));
+    }
+
+    /// The window is long, so the time of the run has come and it has not started.
+    #[tokio::test]
+    async fn only_an_update_of_other_times_than_the_end_leaves_out_a_run() {
+        let request = |rule: &str, end: Option<i64>| {
+            let mut request = test_request(seconds(0));
+            request.timing = Timing::Recurring(Recurrence {
+                rule: rule.to_owned().try_into().unwrap(),
+                start: None,
+                end: end.map(seconds),
+                window_minutes: 50,
+            });
+            request
+        };
+        for rule in ["cron(0 * * * ? *)", "rate(1 hour)"] {
+            let fixture = Fixture::new();
+            let update = async |request| {
+                let (tenant, name) = (test_name("acme"), test_name("a"));
+                fixture.service.update(&tenant, &name, request).await
+            };
+            let (tenant, name) = (test_name("acme"), test_name("a"));
+            let created = fixture
+                .service
+                .create(tenant, name, request(rule, None), None);
+            let created = created.await.unwrap();
+            fixture.clock.set(seconds(1));
+            for end in [Some(100_000), Some(0), None] {
+                let updated = update(request(rule, end)).await.unwrap();
+                assert_eq!(updated.progress, created.progress);
+                assert_eq!(updated.first_fire_at, created.first_fire_at);
+                assert_eq!(updated.timing_since, created.timing_since);
+            }
+            let too_early = update(request(rule, Some(-1))).await;
+            assert_eq!(too_early, Err(ServiceError::Window(WindowError::NeverRuns)));
+            assert!(!fixture.metrics.render().unwrap().contains("left_out"));
+
+            let updated = update(request("cron(30 * * * ? *)", None)).await.unwrap();
+            assert_eq!(updated.time(), seconds(1800));
+            let text = fixture.metrics.render().unwrap();
+            assert!(text.contains(r#"cron_runs_left_out_total{reason="update"} 1"#));
+        }
     }
 
     #[tokio::test]

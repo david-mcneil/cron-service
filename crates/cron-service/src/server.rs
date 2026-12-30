@@ -154,7 +154,7 @@ impl Server {
         let router = api::router(
             &config.api,
             api::Dependencies {
-                service: ScheduleService::new(schedules, clock, random),
+                service: ScheduleService::new(schedules, clock, random, metrics.clone()),
                 keys: keys.clone(),
                 host_rules: host_rules.clone(),
                 admin_keys: config.admin_keys,

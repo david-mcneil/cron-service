@@ -38,9 +38,9 @@ pub struct Metrics {
     oldest_due: Gauge,
     /// Attempts by outcome.
     attempts: IntCounterVec,
-    /// Runs of recurring schedules that were never attempted, because later ones
-    /// had come due as well by the time the service got to them.
-    runs_left_out: IntCounter,
+    /// Runs of recurring schedules whose time came and that were never
+    /// attempted, by reason.
+    runs_left_out: IntCounterVec,
     /// How long targets took to answer, or until an attempt was given up.
     deliveries: Histogram,
     /// Events that this server has found and not started: those that are due
@@ -97,6 +97,15 @@ pub enum PollResult {
     Error,
 }
 
+/// Why a run was left out.
+#[derive(Debug, Clone, Copy)]
+pub enum LeftOut {
+    /// Later runs had come due as well by the time the service got to it.
+    Behind,
+    /// The caller gave the schedule other times first.
+    Update,
+}
+
 impl Metrics {
     pub fn new() -> Result<Self, prometheus::Error> {
         let registry = Registry::new();
@@ -127,9 +136,12 @@ impl Metrics {
             )?,
             runs_left_out: register(
                 &registry,
-                IntCounter::new(
-                    "cron_runs_left_out_total",
-                    "Runs of recurring schedules left out because the service was behind",
+                IntCounterVec::new(
+                    Opts::new(
+                        "cron_runs_left_out_total",
+                        "Runs of recurring schedules that were never attempted, by reason",
+                    ),
+                    &["reason"],
                 ),
             )?,
             deliveries: register(
@@ -204,8 +216,13 @@ impl Metrics {
         self.attempts.with_label_values(&[outcome.as_str()]).inc();
     }
 
-    pub fn runs_left_out(&self, count: usize) {
-        self.runs_left_out.inc_by(count as u64);
+    pub fn runs_left_out(&self, reason: LeftOut, count: usize) {
+        let label = match reason {
+            LeftOut::Behind => "behind",
+            LeftOut::Update => "update",
+        };
+        let runs = self.runs_left_out.with_label_values(&[label]);
+        runs.inc_by(count as u64);
     }
 
     pub fn poll(&self, result: PollResult) {

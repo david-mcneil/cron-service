@@ -142,6 +142,16 @@ impl Recurrence {
         self.end.is_none_or(|end| next <= end).then_some(next)
     }
 
+    /// Whether `other` gives the same times, except that it may end earlier or
+    /// later.
+    pub fn differs_only_in_end(&self, other: &Self) -> bool {
+        let with_same_end = Self {
+            end: self.end,
+            ..other.clone()
+        };
+        *self == with_same_end
+    }
+
     /// The first run of a schedule that is created at `now`, given a `fraction`
     /// from 0 to 1.
     ///

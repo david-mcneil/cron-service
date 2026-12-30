@@ -994,6 +994,8 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     An update is one write to the item, on the condition that nothing else has changed it.
     If it comes during an attempt, the server that made the attempt finds its claim still in place and stores the outcome in the updated schedule.
     If the times change, the first new run waits until the claim has run out, so runs do not overlap then either.
+    A run whose time has come and that has not started is left out, and counted in the same metric.
+    A new end alone does not count as a change of the times, so the present run goes on.
   </li>
   <li>
     <strong>All runs fire equally long after their times.</strong>

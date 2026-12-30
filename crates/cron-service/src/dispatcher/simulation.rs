@@ -343,7 +343,12 @@ impl World {
     }
 
     fn service(&self) -> ScheduleService {
-        ScheduleService::new(self.storage(), self.clock.clone(), self.random.clone())
+        ScheduleService::new(
+            self.storage(),
+            self.clock.clone(),
+            self.random.clone(),
+            Metrics::new().unwrap(),
+        )
     }
 
     fn start_server(&self, settings: Settings) -> (JoinHandle<()>, CancellationToken) {
@@ -1604,7 +1609,7 @@ async fn runs_that_an_outage_leaves_out_are_counted() {
     sleep_until(&world, seconds(730)).await;
     let text = world.metrics.render().unwrap();
     for line in [
-        "cron_runs_left_out_total 8",
+        r#"cron_runs_left_out_total{reason="behind"} 8"#,
         "cron_attempts_total{outcome=\"expired\"} 1",
         "cron_attempts_total{outcome=\"delivered\"} 3",
     ] {

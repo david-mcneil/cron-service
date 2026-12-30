@@ -15,7 +15,8 @@ use thiserror::Error;
 use url::{Position, Url};
 
 use super::{
-    ClaimId, EventId, FirstRun, Name, Recurrence, RetryPolicy, ScheduleId, Timestamp, Window, Zone,
+    ClaimId, EventId, FirstRun, Name, Recurrence, RetryPolicy, ScheduleId, Timestamp, Window,
+    WindowError, Zone,
 };
 
 /// Counting has to end soon after an outage of any length. This is a week of
@@ -326,20 +327,33 @@ impl Schedule {
         }
     }
 
+    /// Whether the present run can go on with `request`. The end of a recurring
+    /// schedule may differ, because it changes nothing about the runs before it.
     pub fn has_timing_of(&self, request: &Request) -> bool {
-        self.request.timing == request.timing && self.request.zone == request.zone
+        let is_same = match (&self.request.timing, &request.timing) {
+            (Timing::Recurring(own), Timing::Recurring(other)) => own.differs_only_in_end(other),
+            (own, other) => own == other,
+        };
+        is_same && self.request.zone == request.zone
     }
 
     /// This schedule with another request that has the same timing. The present
     /// run goes on where it is, and its next attempt follows the new request.
     /// Receivers know the run by the same ID, so one that has handled it does not
     /// do so again.
-    pub fn with_request(&self, request: Request) -> Self {
-        Self {
+    ///
+    /// Fails if the new end is before the present run, since no run is left then.
+    pub fn with_request(&self, request: Request) -> Result<Self, WindowError> {
+        if let (Some(run), Timing::Recurring(recurrence)) = (&self.progress.run, &request.timing)
+            && recurrence.end.is_some_and(|end| end < run.time)
+        {
+            return Err(WindowError::NeverRuns);
+        }
+        Ok(Self {
             request,
             client_token: None,
             ..self.clone()
-        }
+        })
     }
 
     /// This schedule with another request and timing. Its present run gets no
@@ -356,7 +370,9 @@ impl Schedule {
             first_fire_at: first.fire_at,
             run_delay: first.delay,
             progress: Progress::before(first, last, not_before),
-            ..self.with_request(request)
+            request,
+            client_token: None,
+            ..self.clone()
         }
     }
 
@@ -468,7 +484,32 @@ impl Schedule {
         } else {
             return 0;
         };
-        std::iter::successors(self.next_time(run.time), |time| self.next_time(*time))
+        self.count_times(self.next_time(run.time), end)
+    }
+
+    /// How many runs will never be attempted because an update made `updated` of
+    /// this schedule at `now`: those whose time had come, and that had no attempt.
+    /// Stops counting at [`MOST_LEFT_OUT`].
+    pub fn left_out_by_update(&self, updated: &Self, now: Timestamp) -> usize {
+        let Some(run) = &self.progress.run else {
+            return 0;
+        };
+        let after_now = now.plus(Duration::from_millis(1));
+        let end = match &updated.progress.run {
+            Some(run) => run.time.min(after_now),
+            None => after_now,
+        };
+        let first = if self.progress.attempts == 0 {
+            Some(run.time)
+        } else {
+            self.next_time(run.time)
+        };
+        self.count_times(first, end)
+    }
+
+    /// How many times there are from `first` until just before `end`.
+    fn count_times(&self, first: Option<Timestamp>, end: Timestamp) -> usize {
+        std::iter::successors(first, |time| self.next_time(*time))
             .take_while(|time| *time < end)
             .take(MOST_LEFT_OUT)
             .count()
@@ -1097,7 +1138,7 @@ mod tests {
         request.target.input = "new".to_owned();
         request.retry.max_retries = 0;
         assert!(retry.has_timing_of(&request));
-        let updated = retry.with_request(request);
+        let updated = retry.with_request(request).unwrap();
         assert_eq!(updated.progress, retry.progress);
         assert_eq!(updated.event_id(), retry.event_id());
 
@@ -1105,6 +1146,58 @@ mod tests {
         let next = after(&updated, claim(), NOW + 10);
         let last = run_of(&next).1.unwrap();
         assert_eq!(last.error.unwrap(), "an update left no attempts");
+    }
+
+    #[test]
+    fn a_new_end_leaves_the_run_as_it_is_unless_it_is_before_the_run() {
+        let schedule = recurring();
+        let ending_at = |end: i64| {
+            let mut request = schedule.request.clone();
+            if let Timing::Recurring(recurrence) = &mut request.timing {
+                recurrence.end = Some(seconds(end));
+            }
+            assert!(schedule.has_timing_of(&request));
+            schedule.with_request(request)
+        };
+        assert_eq!(ending_at(NOW - 1), Err(WindowError::NeverRuns));
+        let last_run = ending_at(NOW).unwrap();
+        assert_eq!(last_run.progress, schedule.progress);
+        assert_eq!(last_run.event_id(), schedule.event_id());
+        let delivered = after(
+            &after(&last_run, claim(), NOW + 5),
+            Transition::Accept,
+            NOW + 6,
+        );
+        assert!(delivered.progress.finished_at().is_some());
+    }
+
+    #[test]
+    fn runs_that_an_update_leaves_out_are_counted() {
+        let schedule = recurring();
+        let left_out = |schedule: &Schedule, first: Option<i64>, now: i64| {
+            let first = FirstRun {
+                fire_at: seconds(first.unwrap_or(now)),
+                delay: Duration::ZERO,
+                time: first.map(seconds),
+            };
+            let updated = schedule.with_timing(schedule.request.clone(), &first, seconds(now));
+            schedule.left_out_by_update(&updated, seconds(now))
+        };
+        // Its time has not come, so the caller has only moved it.
+        assert_eq!(left_out(&schedule, Some(NOW + 900), NOW - 1), 0);
+        assert_eq!(left_out(&schedule, Some(NOW + 900), NOW), 1);
+        // The new timing has the same run.
+        assert_eq!(left_out(&schedule, Some(NOW), NOW), 0);
+        // The new timing runs once.
+        assert_eq!(left_out(&schedule, None, NOW + 1), 1);
+        // Two more have come due, and nothing was attempted.
+        assert_eq!(left_out(&schedule, Some(NOW + 900), NOW + 600), 3);
+        // One that had an attempt is not left out.
+        let retry = after(&after(&schedule, claim(), NOW + 5), fail(), NOW + 6);
+        assert_eq!(left_out(&retry, Some(NOW + 900), NOW + 7), 0);
+        // The timing stays, and so does the run.
+        let updated = schedule.with_request(schedule.request.clone()).unwrap();
+        assert_eq!(schedule.left_out_by_update(&updated, seconds(NOW + 1)), 0);
     }
 
     #[test]
