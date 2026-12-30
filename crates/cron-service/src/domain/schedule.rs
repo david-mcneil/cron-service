@@ -226,6 +226,32 @@ pub enum Refusal {
 }
 
 impl Schedule {
+    /// A schedule that is created at `now` and begins with `first`.
+    pub fn new(
+        tenant: Name,
+        name: Name,
+        request: Request,
+        client_token: Option<String>,
+        event_id: EventId,
+        first: &First,
+        now: Timestamp,
+    ) -> Self {
+        Self {
+            tenant,
+            name,
+            request,
+            client_token,
+            event_id,
+            created_at: now,
+            timing_since: now,
+            first_fire_at: first.fire_at,
+            run_delay: first.run_delay,
+            // Not due earlier than now, so that a late call does not look like an
+            // event that has been waiting.
+            progress: Progress::before(first, None, now),
+        }
+    }
+
     /// Returns the progress of the schedule after `event`. Every event has an
     /// answer in every state.
     pub fn apply(&self, event: Event, now: Timestamp) -> Result<Progress, Refusal> {
@@ -315,7 +341,7 @@ impl Schedule {
 
     /// This schedule with another request and timing. Its present run gets no
     /// further attempt.
-    pub fn with_timing(&self, request: Request, first: First, now: Timestamp) -> Self {
+    pub fn with_timing(&self, request: Request, first: &First, now: Timestamp) -> Self {
         // An attempt in progress ends before this. Runs must not overlap.
         let not_before = match self.progress.state {
             State::Delivering { claimed_until, .. } => claimed_until.max(now),
@@ -324,21 +350,10 @@ impl Schedule {
         let last = self.progress.run.as_ref().and_then(|run| run.last.clone());
         Self {
             timing_since: now,
-            ..self.with_request(request)
-        }
-        .starting(first, last, not_before)
-    }
-
-    /// This schedule before its first run, which waits until `not_before`.
-    pub fn starting(self, first: First, last: Option<PastRun>, not_before: Timestamp) -> Self {
-        Self {
             first_fire_at: first.fire_at,
             run_delay: first.run_delay,
-            progress: Progress {
-                run: first.run_time.map(|time| Run { time, last }),
-                ..Progress::waiting_until(first.fire_at.max(not_before))
-            },
-            ..self
+            progress: Progress::before(first, last, not_before),
+            ..self.with_request(request)
         }
     }
 
@@ -526,6 +541,15 @@ impl Schedule {
 }
 
 impl Progress {
+    /// Before the first run of a timing, which waits until `not_before`. `last`
+    /// is the run before it, if an update has changed the timing.
+    fn before(first: &First, last: Option<PastRun>, not_before: Timestamp) -> Self {
+        Self {
+            run: first.run_time.map(|time| Run { time, last }),
+            ..Self::waiting_until(first.fire_at.max(not_before))
+        }
+    }
+
     /// Nothing has been attempted yet.
     pub fn waiting_until(due_at: Timestamp) -> Self {
         Self {
@@ -1087,7 +1111,7 @@ mod tests {
         let mut request = schedule.request.clone();
         request.zone = crate::test_support::zone("Europe/Berlin");
         assert!(!schedule.has_timing_of(&request));
-        let updated = schedule.with_timing(request, first, seconds(NOW + 8));
+        let updated = schedule.with_timing(request, &first, seconds(NOW + 8));
         assert_eq!(updated.progress.due_at(), Some(seconds(NOW + 30)));
         assert_eq!(updated.progress.attempts, 0);
         assert_eq!(updated.timing_since, seconds(NOW + 8));

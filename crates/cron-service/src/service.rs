@@ -113,21 +113,8 @@ impl ScheduleService {
                 };
             }
         };
-        let schedule = Schedule {
-            tenant,
-            name,
-            request,
-            client_token,
-            event_id: self.random.id(),
-            created_at: now,
-            timing_since: now,
-            first_fire_at: first.fire_at,
-            run_delay: first.run_delay,
-            progress: Progress::waiting_until(first.fire_at),
-        };
-        // Not due earlier than now, so that a late call does not look like an
-        // event that has been waiting.
-        let schedule = schedule.starting(first, None, now);
+        let event_id = self.random.id();
+        let schedule = Schedule::new(tenant, name, request, client_token, event_id, &first, now);
         match self.repository.create(&schedule, now).await? {
             CreateOutcome::Created => Ok(schedule),
             CreateOutcome::Exists(existing) => match_repeat(
@@ -192,7 +179,7 @@ impl ScheduleService {
                 current.with_request(request.clone())
             } else {
                 let first = self.first_run(&request, now)?;
-                current.with_timing(request.clone(), first, now)
+                current.with_timing(request.clone(), &first, now)
             };
             Ok(Change::Everything(Box::new(updated)))
         })

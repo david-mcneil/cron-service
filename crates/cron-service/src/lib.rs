@@ -1,9 +1,9 @@
 //! Delivers events over HTTP at a requested time.
 //!
 //! ```text
-//! api ──▶ service ──▶ repository ──▶ kv (memory, DynamoDB)
-//!                         ▲
-//! dispatcher ─────────────┘
+//! api ──┬──▶ service ──▶ repository ──▶ kv (memory, DynamoDB)
+//!       └──▶ api_keys ──────▲  ▲
+//! dispatcher ──────────────────┘
 //!     └──▶ delivery ──▶ the caller's URL
 //! ```
 //!

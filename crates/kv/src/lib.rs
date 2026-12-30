@@ -8,8 +8,9 @@
 //! - Reads by key and by partition are strongly consistent.
 //! - Every write is a compare-and-swap on one item.
 //! - Indexes are sparse, eventually consistent and not unique. An index query
-//!   returns keys and sort values only, so a caller has to read the item,
-//!   strongly, before acting on it.
+//!   returns keys, sort values and the attributes that the index includes. All
+//!   of these can be out of date, so a caller has to read the item, strongly,
+//!   before acting on it.
 //! - Items past their expiry time are deleted eventually. Until then they are
 //!   still returned, so readers check the expiry themselves.
 //!
