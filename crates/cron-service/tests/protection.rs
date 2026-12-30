@@ -464,3 +464,21 @@ async fn a_call_can_be_repeated_after_its_target_was_removed() {
         refused
     );
 }
+
+#[tokio::test]
+async fn an_answer_says_when_a_host_can_get_another_code() {
+    let server = TestServer::start_with("allow_any_address = true").await;
+    let (origin, _received) = serve_target().await;
+    let register = async || {
+        let request = server.client.post(format!("{}/targets", server.url));
+        let body = json!({ "Url": format!("{origin}/hooks") });
+        let request = request.bearer_auth(ACME.0).json(&body);
+        request.send().await.unwrap()
+    };
+    for _ in 0..5 {
+        assert_eq!(register().await.status(), StatusCode::OK);
+    }
+    let refused = register().await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.headers()["retry-after"], "60");
+}

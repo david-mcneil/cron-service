@@ -54,20 +54,29 @@ impl<K: Hash + Eq + Clone> RateLimits<K> {
                 .retain(|_, bucket| self.tokens_at(bucket, now) < self.burst);
             buckets.next_cleanup = MIN_CLEANUP.max(2 * buckets.by_holder.len());
         }
-        let bucket = buckets
-            .by_holder
-            .entry(holder.clone())
-            .or_insert(TokenBucket {
-                tokens: self.burst,
-                updated: now,
-            });
-        bucket.tokens = self.tokens_at(bucket, now);
-        bucket.updated = bucket.updated.max(now);
+        let bucket = self.bucket_at(&mut buckets, holder, now);
         if bucket.tokens < 1.0 {
             return false;
         }
         bucket.tokens -= 1.0;
         true
+    }
+
+    /// The bucket of a holder, with what has been added to it until `now`.
+    fn bucket_at<'a>(
+        &self,
+        buckets: &'a mut Buckets<K>,
+        holder: &K,
+        now: Instant,
+    ) -> &'a mut TokenBucket {
+        let bucket = buckets.by_holder.entry(holder.clone());
+        let bucket = bucket.or_insert(TokenBucket {
+            tokens: self.burst,
+            updated: now,
+        });
+        bucket.tokens = self.tokens_at(bucket, now);
+        bucket.updated = bucket.updated.max(now);
+        bucket
     }
 
     fn tokens_at(&self, bucket: &TokenBucket, now: Instant) -> f64 {
@@ -79,11 +88,12 @@ impl<K: Hash + Eq + Clone> RateLimits<K> {
     /// large one. If there are not enough, later requests have to wait until
     /// they have been made up for. Refusing this one instead would refuse it
     /// for good if it costs more than a full bucket.
-    pub fn charge(&self, holder: &K, tokens: usize) {
+    ///
+    /// The request may have taken long to arrive. What was added since it was
+    /// let in is therefore counted first, or it would make up for the charge.
+    pub fn charge(&self, holder: &K, tokens: usize, now: Instant) {
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(bucket) = buckets.by_holder.get_mut(holder) {
-            bucket.tokens -= tokens as f64;
-        }
+        self.bucket_at(&mut buckets, holder, now).tokens -= tokens as f64;
     }
 }
 
@@ -122,10 +132,27 @@ mod tests {
         let take = |after_ms| limits.try_take(&name("a"), start + Duration::from_millis(after_ms));
         assert!(take(0));
         // Leaves three less than none.
-        limits.charge(&name("a"), 5);
+        limits.charge(&name("a"), 5, start);
         assert!(!take(1500));
         assert!(take(2000));
         assert!(!take(2000));
+    }
+
+    #[test]
+    fn a_request_that_arrives_slowly_costs_as_much() {
+        let limits = RateLimits::new(1.0, 10);
+        let start = Instant::now();
+        let later = start + Duration::from_secs(60);
+        let left = |holder| (0..20).filter(|_| limits.try_take(&holder, later)).count();
+        assert!(limits.try_take(&0, start));
+        limits.charge(&0, 9, later);
+        assert_eq!(left(0), 1);
+
+        // The bucket was full again and has been forgotten.
+        assert!(limits.try_take(&1, start));
+        limits.buckets.lock().unwrap().by_holder.clear();
+        limits.charge(&1, 9, later);
+        assert_eq!(left(1), 1);
     }
 
     #[test]

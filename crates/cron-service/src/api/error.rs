@@ -22,7 +22,7 @@ pub enum ApiError {
     RateLimited,
     /// The tenant has as many requests in progress as it may.
     TooManyAtOnce,
-    /// It takes about a minute until this host can get another code.
+    /// It takes up to about a minute until another code can be sent.
     TooManyCodes(String),
     Overloaded,
     /// The request may or may not have taken effect.
@@ -65,7 +65,9 @@ impl From<TargetError> for ApiError {
             | TargetError::TooMany => Self::Validation(error.to_string()),
             TargetError::TenantBusy => Self::TooManyAtOnce,
             TargetError::ServerBusy => Self::Overloaded,
-            TargetError::HostBusy => Self::TooManyCodes(error.to_string()),
+            TargetError::HostBusy | TargetError::TooManyCodes => {
+                Self::TooManyCodes(error.to_string())
+            }
             TargetError::Storage(error) => error.into(),
         }
     }

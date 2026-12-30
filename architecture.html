@@ -1174,6 +1174,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   The request says what it is about, and that ignoring it is enough.
   Each server sends only a few codes to one host: 5 for a tenant and then one a minute, and 20 for all tenants together and then 12 a minute.
   The limit for a tenant is lower, so one tenant alone cannot keep the others from registering targets on a host.
+  Any number of host names can lead to one place, so a tenant is also limited over all hosts: to 20 codes and then 6 a minute.
 </p>
 
 <h3>What an operator can decide</h3>

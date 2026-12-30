@@ -9,6 +9,7 @@ use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 
 use super::error::ApiError;
 use super::json::parse_url;
@@ -72,7 +73,8 @@ pub async fn register(
     body: Body,
 ) -> Result<Json<TargetBody>, ApiError> {
     // It has been counted as one request already.
-    api.rate_limits.charge(&tenant, REQUESTS_PER_CODE - 1);
+    let more = REQUESTS_PER_CODE - 1;
+    api.rate_limits.charge(&tenant, more, Instant::now());
     let body: TargetUrl = parse(body)?;
     let url = parse_url(&body.url, &api.target_policy)?;
     Ok(Json(api.targets.register(&tenant, url).await?.into()))

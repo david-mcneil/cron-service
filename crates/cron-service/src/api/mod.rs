@@ -379,7 +379,7 @@ async fn list_schedules(
     let request = read_query(query)?.parse()?;
     // It has been counted as one request already.
     let more = request.limit.div_ceil(READS_PER_REQUEST) - 1;
-    api.rate_limits.charge(&tenant, more);
+    api.rate_limits.charge(&tenant, more, Instant::now());
     api.list(&tenant, &request).await
 }
 

@@ -33,6 +33,10 @@ async fn add_key(server: &Server) {
 }
 
 fn config(table: &str, create_table: bool) -> Config {
+    config_with(table, create_table, false)
+}
+
+fn config_with(table: &str, create_table: bool, require_registered_targets: bool) -> Config {
     let endpoint = std::env::var("DYNAMODB_ENDPOINT")
         .expect("DYNAMODB_ENDPOINT must be set to the address of DynamoDB Local");
     Config::parse(&format!(
@@ -47,7 +51,7 @@ fn config(table: &str, create_table: bool) -> Config {
         create_table = {create_table}
         [delivery]
         allow_any_address = true
-        require_registered_targets = false
+        require_registered_targets = {require_registered_targets}
         "#
     ))
     .unwrap()
@@ -292,4 +296,98 @@ async fn schedules_are_updated_listed_and_stopped() {
     assert_eq!(stopped.await, json!({ "Stopped": 3 }));
     let schedule = send(Method::GET, "/schedules/b", json!({})).await;
     assert_eq!(schedule["State"], "CANCELLED");
+}
+
+/// Two servers share the targets and the rules for hosts.
+#[tokio::test]
+#[ignore = "needs DynamoDB Local"]
+async fn targets_and_host_rules_are_shared() {
+    let (sender, mut received) = mpsc::channel(10);
+    let hook = post(async move |body: String| {
+        let body: Value = serde_json::from_str(&body).unwrap();
+        sender.send(body).await.unwrap();
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let router = Router::new().route("/hook", hook);
+    tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let nanos = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let table = format!("cron-service-targets-{nanos}");
+    let first = Server::start(config_with(&table, true, true))
+        .await
+        .unwrap();
+    add_key(&first).await;
+    let second = Server::start(config_with(&table, false, true))
+        .await
+        .unwrap();
+    let client = Client::builder().no_proxy().build().unwrap();
+    let call = async |server: &Server, method: Method, path: &str, body: Value| {
+        let request = client.request(method, format!("http://{}{path}", server.address()));
+        let request = request.bearer_auth("secret").json(&body);
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        (
+            status,
+            serde_json::from_str::<Value>(&text).unwrap_or_default(),
+        )
+    };
+    let ok = StatusCode::OK;
+    // Two days, so that it lies ahead even if midnight passes now.
+    let start = jiff::Timestamp::now() + Duration::from_secs(2 * 24 * 60 * 60);
+    let schedule = json!({
+        "ScheduleExpression": "rate(1 day)",
+        "StartDate": start.strftime("%Y-%m-%dT00:00:00").to_string(),
+        "FlexibleTimeWindow": { "Mode": "OFF" },
+        "Target": { "Url": url }
+    });
+    let create = async |server: &Server, name: &str| {
+        let path = format!("/schedules/{name}");
+        call(server, Method::POST, &path, schedule.clone()).await.0
+    };
+
+    // The second code replaces the first one.
+    for _ in 0..2 {
+        let answer = call(&first, Method::POST, "/targets", json!({ "Url": url })).await;
+        assert_eq!((answer.0, &answer.1["State"]), (ok, &json!("PENDING")));
+    }
+    let codes =
+        [received.recv().await, received.recv().await].map(|sent| sent.unwrap()["Code"].clone());
+    assert_eq!(create(&second, "a").await, StatusCode::BAD_REQUEST);
+    for (code, expected) in codes.iter().zip([StatusCode::BAD_REQUEST, ok]) {
+        let body = json!({ "Url": url, "Code": code });
+        let answer = call(&second, Method::POST, "/targets/confirm", body).await;
+        assert_eq!(answer.0, expected);
+    }
+    let (_, listed) = call(&first, Method::GET, "/targets", Value::Null).await;
+    assert_eq!(listed["Targets"][0]["State"], "CONFIRMED");
+    assert_eq!(listed["Targets"][0].get("ExpirationTime"), None);
+    assert_eq!(create(&first, "a").await, ok);
+
+    let rule = "/admin/hosts/127.0.0.1";
+    for access in ["ALLOWED", "BLOCKED"] {
+        let answer = call(&first, Method::PUT, rule, json!({ "Access": access })).await;
+        assert_eq!(answer.0, ok);
+        // Reading the list also brings the second server up to date.
+        let (_, listed) = call(&second, Method::GET, "/admin/hosts", Value::Null).await;
+        assert_eq!(listed["Hosts"][0]["Access"], access);
+    }
+    assert_eq!(create(&second, "b").await, StatusCode::BAD_REQUEST);
+    let removed = [
+        call(&first, Method::DELETE, rule, Value::Null).await.0,
+        call(
+            &first,
+            Method::DELETE,
+            &format!("/targets?Url={url}"),
+            Value::Null,
+        )
+        .await
+        .0,
+    ];
+    assert_eq!(removed, [StatusCode::NO_CONTENT; 2]);
+    let (_, listed) = call(&second, Method::GET, "/admin/hosts", Value::Null).await;
+    assert_eq!(listed["Hosts"], json!([]));
+    let (_, listed) = call(&second, Method::GET, "/targets", Value::Null).await;
+    assert_eq!(listed["Targets"], json!([]));
 }

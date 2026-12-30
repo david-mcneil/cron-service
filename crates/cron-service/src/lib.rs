@@ -1,11 +1,13 @@
 //! Delivers events over HTTP at a requested time.
 //!
 //! ```text
-//! api ──┬──▶ service ──▶ storage ──▶ kv (memory, DynamoDB)
-//!       └──▶ api_keys ──────▲  ▲
-//! dispatcher ──────────────────┘
-//!     └──▶ delivery ──▶ the caller's URL
+//! api ──▶ service, api_keys, host_rules, targets ──▶ storage
+//! dispatcher ──▶ storage ──▶ kv (memory, DynamoDB)
+//! dispatcher, targets ──▶ delivery ──▶ the caller's URL
 //! ```
+//!
+//! `delivery` asks `host_rules` whether the operator allows a host, and has
+//! `signing` sign every request.
 //!
 //! `domain` holds the rules that all of these use and depends on none of them.
 //! The API and the dispatcher exchange nothing except through the store, so any

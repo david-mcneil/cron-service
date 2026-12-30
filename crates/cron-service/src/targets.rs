@@ -39,11 +39,14 @@ const CODES_AT_ONCE_PER_HOST: usize = 10;
 
 /// How often a server sends codes to one host. Whoever runs it may not want them.
 /// The second pair is for each tenant. It is lower, so that one tenant alone
-/// cannot keep the others from registering targets there.
+/// cannot keep the others from registering targets there. The third pair is for
+/// all hosts of a tenant, because any number of names can lead to one place.
 const CODES_PER_HOST_BURST: u32 = 20;
 const CODES_PER_HOST_AND_MINUTE: f64 = 12.0;
 const CODES_PER_HOST_OF_TENANT_BURST: u32 = 5;
 const CODES_PER_HOST_OF_TENANT_AND_MINUTE: f64 = 1.0;
+const CODES_PER_TENANT_BURST: u32 = 20;
+const CODES_PER_TENANT_AND_MINUTE: f64 = 6.0;
 
 pub struct Targets {
     storage: TargetStorage,
@@ -56,6 +59,7 @@ pub struct Targets {
     host_slots: Slots<Host>,
     host_rates: RateLimits<Host>,
     tenant_host_rates: RateLimits<(Name, Host)>,
+    tenant_rates: RateLimits<Name>,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
 }
@@ -84,6 +88,8 @@ pub enum TargetError {
     ServerBusy,
     #[error("too many codes have been sent to this host; try again in a minute")]
     HostBusy,
+    #[error("the tenant has asked for too many codes; try again in a minute")]
+    TooManyCodes,
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
@@ -109,6 +115,10 @@ impl Targets {
             tenant_host_rates: RateLimits::new(
                 CODES_PER_HOST_OF_TENANT_AND_MINUTE / 60.0,
                 CODES_PER_HOST_OF_TENANT_BURST,
+            ),
+            tenant_rates: RateLimits::new(
+                CODES_PER_TENANT_AND_MINUTE / 60.0,
+                CODES_PER_TENANT_BURST,
             ),
             clock,
             random,
@@ -178,29 +188,39 @@ impl Targets {
         let sent = tokio::time::timeout(CODE_TIMEOUT, sending).await;
         let no_answer = || DeliveryError::Temporary("the target did not answer in time".to_owned());
         let sent = sent.unwrap_or_else(|_| Err(no_answer()));
-        tracing::info!(
-            %tenant,
-            host = message.host(),
-            error = sent.as_ref().err().map(ToString::to_string),
-            "sent a code to a target"
-        );
+        let host = message.host();
+        match &sent {
+            Ok(()) => tracing::info!(%tenant, host, "a target accepted a code"),
+            Err(error) => tracing::info!(%tenant, host, %error, "a target did not accept a code"),
+        }
         sent.map_err(TargetError::NotAccepted)?;
         Ok(target)
     }
 
-    /// Counts a code that is about to be sent to the host of `url`, unless that has
-    /// had too many.
+    /// Counts a code that is about to be sent to the host of `url`, unless there
+    /// have been too many.
     fn admit_code(&self, tenant: &Name, url: &Url) -> Result<Slot<Host>, TargetError> {
         // Every URL that the policy lets through has a host.
         let host = Host::of(url).ok_or(TargetError::HostBusy)?;
         let slot = self.host_slots.try_take(&host);
         let slot = slot.ok_or(TargetError::HostBusy)?;
+        // Tenants can then send events to any host, so this would protect nobody.
+        if !self.is_required {
+            return Ok(slot);
+        }
         let now = Instant::now();
         let tenant_and_host = (tenant.clone(), host.clone());
-        // What the tenant may not send must not count for the host.
-        let is_admitted = self.tenant_host_rates.try_take(&tenant_and_host, now)
-            && self.host_rates.try_take(&host, now);
-        is_admitted.then_some(slot).ok_or(TargetError::HostBusy)
+        if !self.tenant_host_rates.try_take(&tenant_and_host, now) {
+            return Err(TargetError::HostBusy);
+        }
+        if !self.tenant_rates.try_take(tenant, now) {
+            return Err(TargetError::TooManyCodes);
+        }
+        // Comes last, because what the tenant may not send must not count here.
+        if !self.host_rates.try_take(&host, now) {
+            return Err(TargetError::HostBusy);
+        }
+        Ok(slot)
     }
 
     /// Confirms a target with the code that arrived there. Repeating the call
@@ -270,6 +290,10 @@ mod tests {
     use crate::test_support::{name, seconds};
 
     fn new_targets() -> Targets {
+        new_targets_with(true)
+    }
+
+    fn new_targets_with(is_required: bool) -> Targets {
         let policy = TargetPolicy::with(AllowedAddresses::Any);
         let clock = Arc::new(TokioClock::starting_at(seconds(1000)));
         let random = Arc::new(Random::from_seed(1));
@@ -288,7 +312,14 @@ mod tests {
         let store = MemoryStore::new(table_schema("test"));
         let store = store.with_clock(|| std::time::UNIX_EPOCH);
         let storage = TargetStorage::new(Arc::new(store));
-        Targets::new(storage, Arc::new(delivery), policy, true, clock, random)
+        Targets::new(
+            storage,
+            Arc::new(delivery),
+            policy,
+            is_required,
+            clock,
+            random,
+        )
     }
 
     /// A URL that refuses every connection.
@@ -347,6 +378,28 @@ mod tests {
         assert_eq!(sent[..4], [5; 4]);
         let total = sent.iter().sum::<u32>();
         assert!(total <= most(20, CODES_PER_HOST_AND_MINUTE), "{sent:?}");
+    }
+
+    /// A domain can accept every name below it, and all of them can lead to one
+    /// place.
+    #[tokio::test]
+    async fn a_tenant_gets_few_codes_whatever_the_hosts_are() {
+        let ask = |targets: &Targets, tenant: &str| {
+            let admit = |number: &u32| {
+                let url = format!("https://x{number}.example.com/").parse().unwrap();
+                match targets.admit_code(&name(tenant), &url) {
+                    Ok(_) => true,
+                    Err(TargetError::TooManyCodes) => false,
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            (0..100).filter(admit).count()
+        };
+        let targets = new_targets();
+        assert_eq!(ask(&targets, "a"), 20);
+        assert_eq!(ask(&targets, "b"), 20);
+        // Where events can go anywhere, there is nothing to protect.
+        assert_eq!(ask(&new_targets_with(false), "a"), 100);
     }
 
     #[tokio::test]

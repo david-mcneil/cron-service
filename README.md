@@ -71,7 +71,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 - Times in requests are whole minutes: their seconds have to be `00`.
 - An event is still accepted up to two minutes after its time or the end of its window, and is then delivered at once.
 - Unknown fields are errors.
-- **Status 429 means that a tenant sends too much.** With the default settings, each server takes 50 requests per second from a tenant, or 100 at once after a pause, and works on at most 100 of them at the same time. Status 503 means that the server is busy or could not reach its store. Both come with a `Retry-After` header: wait that many seconds, then repeat the request.
+- **Status 429 means that a tenant sends too much,** or that a host has [been sent enough codes](#registering-a-target). With the default settings, each server takes 50 requests per second from a tenant, or 100 at once after a pause, and works on at most 100 of them at the same time. Status 503 means that the server is busy or could not reach its store. Both come with a `Retry-After` header: wait that many seconds, then repeat the request.
 - With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, it fires at the given time. An event created, or due for a retry, less than about two seconds ahead can start up to about a second late, because a poll has to find it first.
 - An event that fires late because its create call arrived late still gets its full `MaximumEventAgeInSeconds`.
 - Without a `RetryPolicy`, an event is attempted up to 11 times, spread over about 7 to 14 minutes plus the time that the attempts take. `MaximumRetryAttempts` can be up to 20.
@@ -137,7 +137,7 @@ curl "$server/targets/confirm" -H "Authorization: Bearer $key" -d '{"Url":"https
 - Creating or updating a schedule for any other URL is refused with status 400.
 - Removing a target does not stop the schedules that use it. A create or update call that was accepted before can still be repeated.
 - A tenant can have 100 targets. Registering one counts as 10 requests for the rate limit.
-- A host gets few codes, because whoever runs it may not want them. A tenant can have 5 sent to one host and then one a minute, on each server. All tenants together can have 20 and then 12 a minute. Beyond that, the call gets status 429.
+- A host gets few codes, because whoever runs it may not want them. A tenant can have 5 sent to one host and then one a minute, on each server. All tenants together can have 20 and then 12 a minute. Over all hosts, a tenant can have 20 and then 6 a minute. Beyond that, the call gets status 429. Without `require_registered_targets`, these limits do not apply.
 - Some services show nobody what they receive, so no code can be read there. An operator can [allow such a host](#allowing-and-blocking-hosts), and then no tenant has to register it.
 - `delivery.require_registered_targets = false` turns this off, as in development mode. Registering works there too, for trying it out.
 

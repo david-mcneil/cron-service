@@ -603,13 +603,11 @@ async fn a_code_can_be_returned_even_if_the_target_refused_it() {
     let confirmed = post("/targets/confirm", body).await;
     assert_eq!(confirmed.status(), StatusCode::OK);
 
-    // Codes to one host are limited, and the answer says when to come back.
-    for _ in 0..4 {
-        post("/targets", json!({ "Url": format!("{url}&a") })).await;
+    // Development mode does not limit how many codes a host gets.
+    for _ in 0..30 {
+        let again = post("/targets", json!({ "Url": format!("{url}&a") })).await;
+        assert_eq!(again.status(), StatusCode::BAD_REQUEST);
     }
-    let limited = post("/targets", json!({ "Url": format!("{url}&a") })).await;
-    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(limited.headers()["retry-after"], "60");
 }
 
 /// The target accepts connections and never answers.
