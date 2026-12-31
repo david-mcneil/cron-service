@@ -5,6 +5,7 @@
 //! tests can implement. A test can then let a day pass in milliseconds, and
 //! gets the same result every time.
 
+#[cfg(feature = "server")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::domain::Timestamp;
@@ -14,8 +15,10 @@ pub trait Clock: Send + Sync {
     fn now(&self) -> Timestamp;
 }
 
+#[cfg(feature = "server")]
 pub struct SystemClock;
 
+#[cfg(feature = "server")]
 impl Clock for SystemClock {
     fn now(&self) -> Timestamp {
         let elapsed = SystemTime::now()
@@ -25,15 +28,15 @@ impl Clock for SystemClock {
     }
 }
 
-/// Follows Tokio's timer. In a test with paused time, both move together and
-/// only when every task is waiting, so hours pass in milliseconds.
-#[cfg(test)]
+/// Follows Tokio's timer. If that is paused, as in most tests, both move together
+/// and only when every task is waiting, so hours pass in milliseconds.
+#[cfg(any(test, feature = "try-it"))]
 pub struct TokioClock {
     started: tokio::time::Instant,
     start_time: Timestamp,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "try-it"))]
 impl TokioClock {
     pub fn starting_at(start_time: Timestamp) -> Self {
         Self {
@@ -43,7 +46,7 @@ impl TokioClock {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "try-it"))]
 impl Clock for TokioClock {
     fn now(&self) -> Timestamp {
         self.start_time.plus(self.started.elapsed())

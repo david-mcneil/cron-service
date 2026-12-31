@@ -16,11 +16,12 @@ use rand::{Rng, SeedableRng};
 pub struct Random(Mutex<StdRng>);
 
 impl Random {
+    #[cfg(feature = "server")]
     pub fn from_system() -> Self {
         Self(Mutex::new(StdRng::from_os_rng()))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "try-it"))]
     pub fn from_seed(seed: u64) -> Self {
         Self(Mutex::new(StdRng::seed_from_u64(seed)))
     }

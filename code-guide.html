@@ -93,6 +93,9 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   It accepts the API key <code>dev</code>, and it has an inbox that can serve as a target and shows what it was sent.
   The code of both is in <a href="crates/cron-service/src/dev.rs"><code>dev.rs</code></a>.
 </p>
+<p>
+  To watch several servers at work, with crashes and retries, build <a href="#try-it">the page that runs the service</a>.
+</p>
 
 <h2 id="parts"><span class="no">Stage 2</span> The parts</h2>
 <p>
@@ -1011,6 +1014,44 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     </tbody>
   </table>
 </div>
+<h3 id="try-it">crates/try-it: the page that runs the service</h3>
+<p>
+  <a href="scripts/build-try-it-page.sh"><code>scripts/build-try-it-page.sh</code></a> compiles the service to WebAssembly, a format that browsers can run, and puts it into one HTML file.
+  A browser has no sockets, files or threads, so the service is built without its feature <code>server</code>, which has everything that needs them.
+  The servers are put together by <code>parts.rs</code>, as in production.
+</p>
+<div class="scroll">
+  <table style="min-width:680px">
+    <thead>
+      <tr>
+        <th style="width:30%">File</th>
+        <th>What it holds</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><a href="crates/cron-service/src/try_it.rs"><code>cron-service/src/try_it.rs</code></a></td>
+        <td>Starts, stops and kills servers on a simulated clock, and reads the table. Only with the feature <code>try-it</code>.</td>
+      </tr>
+      <tr>
+        <td><a href="crates/try-it/src/world.rs"><code>try-it/src/world.rs</code></a></td>
+        <td>The servers, the store, the targets and the clock of one page, and the commands for them.</td>
+      </tr>
+      <tr>
+        <td><a href="crates/try-it/src/store.rs"><code>store.rs</code></a>, <a href="crates/try-it/src/targets.rs"><code>targets.rs</code></a></td>
+        <td>A store that can be slow or fail, and the targets with their behaviour.</td>
+      </tr>
+      <tr>
+        <td><a href="crates/try-it/src/lib.rs"><code>lib.rs</code></a>, <a href="crates/try-it/src/happenings.rs"><code>happenings.rs</code></a></td>
+        <td>How the page and this crate exchange JSON, and the requests since the last time.</td>
+      </tr>
+      <tr>
+        <td><a href="crates/try-it/page/index.html"><code>page/</code></a></td>
+        <td>The page: HTML, styles, and plain JavaScript without any library. The guides are in <a href="crates/try-it/page/guides.js"><code>guides.js</code></a>.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
 
 <h2 id="conventions"><span class="no">Stage 8</span> Rules that hold everywhere</h2>
 <h3>Storing</h3>
@@ -1401,6 +1442,14 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td><code>uuid</code></td>
         <td>A random version for every write to DynamoDB.</td>
         <td><a href="crates/kv-dynamodb/src/lib.rs"><code>kv-dynamodb/src/lib.rs</code></a></td>
+      </tr>
+      <tr>
+        <th colspan="3" scope="rowgroup" style="padding-top:1.2rem">Only in the page</th>
+      </tr>
+      <tr>
+        <td><code>tower</code></td>
+        <td>Passes a request to the routes of a server without a connection. <code>axum</code> is built on it.</td>
+        <td><a href="crates/try-it/src/world.rs"><code>try-it/src/world.rs</code></a></td>
       </tr>
       <tr>
         <th colspan="3" scope="rowgroup" style="padding-top:1.2rem">Only in tests</th>

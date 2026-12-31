@@ -8,25 +8,51 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+default = ["server"]
+# What needs a network, files or threads. Without it, the service still runs
+# wherever Tokio does, for example in a web page.
+server = [
+    "axum/default",
+    "dep:clap",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:reqwest",
+    "dep:tracing-appender",
+    "dep:tracing-subscriber",
+    "tokio/net",
+    "tokio/rt-multi-thread",
+    "tokio/signal",
+]
 # Off by default because the AWS SDK makes development builds much slower.
-dynamodb = ["dep:kv-dynamodb"]
+dynamodb = ["server", "dep:kv-dynamodb"]
+# Servers on a clock that the program moves, for the page that shows how they work.
+try-it = ["tokio/test-util"]
+
+[[bin]]
+name = "cron-service"
+path = "src/main.rs"
+required-features = ["server"]
+
+[[example]]
+name = "load"
+required-features = ["server"]
 
 [dependencies]
 async-trait.workspace = true
-axum = "0.8"
+axum = { version = "0.8", default-features = false, features = ["json", "matched-path", "original-uri", "query"] }
 base64 = "0.23"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive"], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 hmac = "0.13"
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["server-graceful", "service", "tokio"] }
+hyper = { version = "1", features = ["http1", "server"], optional = true }
+hyper-util = { version = "0.1", features = ["server-graceful", "service", "tokio"], optional = true }
 ipnet = { version = "2", features = ["serde"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 kv = { path = "../kv" }
 kv-dynamodb = { path = "../kv-dynamodb", optional = true }
 prometheus = { version = "0.14", default-features = false }
 rand = "0.9"
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
@@ -35,8 +61,8 @@ tokio.workspace = true
 tokio-util = "0.7"
 toml = "0.9"
 tracing = "0.1"
-tracing-appender = "0.2.6"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-appender = { version = "0.2.6", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"], optional = true }
 url = { version = "2", features = ["serde"] }
 
 [dev-dependencies]

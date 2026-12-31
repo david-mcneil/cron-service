@@ -5,6 +5,7 @@ Schedules events and delivers them by HTTP POST, at least once, at some moment w
 | You want to | Read |
 |---|---|
 | Try it, use the API, or run it | This file |
+| Watch it work in a browser, with crashes, retries and slow targets | [The page to try it](#in-a-browser) |
 | See why something is late, lost or refused | [When something is wrong](#when-something-is-wrong) |
 | Understand how the running system works, and what happens when parts of it fail | [`architecture.html`](architecture.html), in stages. You can stop after any of them. |
 | Find your way in the code | [`code-guide.html`](code-guide.html) |
@@ -38,6 +39,17 @@ curl localhost:8080/dev/inbox                                        # what was 
 Schedules are for whole minutes. This one is for the current minute, which has begun, so the event is delivered at once.
 
 The inbox is a target built into development mode. Add `?status=503&times=2` to its URL to make the first two attempts fail. `DELETE /dev/inbox` empties it.
+
+### In a browser
+
+A page can run whole servers by itself and shows what they do. You click to create schedules, make a target slow or silent, kill a server, or let the clock run faster. Guides lead through a retry, a crash, a tenant that floods the service, and more.
+
+```sh
+rustup target add wasm32-wasip1   # once
+scripts/build-try-it-page.sh
+```
+
+This makes one file, `target/try-it.html`. It opens without a server or a connection, so you can also send it to somebody. The servers in it are the code of this repository. The clock, the store, the targets and the network between them are simulated.
 
 ### In automated tests
 
@@ -298,13 +310,14 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 | `.../delivery` | Makes one delivery attempt; decides which addresses are allowed |
 | `.../targets.rs` | Has tenants show that a target is theirs |
 | `.../signing.rs` | Signs what is sent to targets |
+| `crates/try-it` | [The page](#in-a-browser) that runs servers in a browser |
 
 To add a store, implement `KvStore` and run `kv::conformance::check_all` against it.
 
 ## Tests
 
 ```sh
-cargo test                                           # everything that needs no other service
+cargo test --workspace                               # everything that needs no other service
 DYNAMODB_LOCAL_DIR=<directory> scripts/test-dynamodb.sh   # the DynamoDB tests; needs Java
 SIMULATION_SEED=17 cargo test simulation             # replay one simulated run
 ```

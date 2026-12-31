@@ -36,10 +36,11 @@ How the code has to be built. Each principle says what breaks without it, and wh
 | P-STR-12 | No program, test or script here can delete a table, a backup or many items at once, or turn off what protects them. | A command that was meant for a test reaches the table of the tenants. | `check.py` |
 | P-STR-13 | Tests of a store run only against one on the same machine. They refuse any other address. | A wrong variable points a test at the table of the tenants. | `check.py`, and the script and the tests themselves |
 | P-STR-14 | The access rights that the README gives a server do not let it delete a schedule or a table. Items that a server deletes are in other partitions than schedules, because access rights can only tell partitions apart. | A mistake that gets past the guard still deletes schedules. | `check.py`, for the text in the README |
+| P-STR-15 | Everything that needs a network, files or threads is behind the feature `server` of `cron-service`. `parts` puts a server together, for production and for the page in `crates/try-it`. | The page shows something else than the service that runs in production, or can no longer be built. | `scripts/build-try-it-page.sh`, which GitHub runs |
 
 ### Which module uses which
 
-This table belongs to P-STR-10. A name such as `storage::StorageError` allows only that item. `parts`, `server`, `config`, `dev` and `main` put a server together or run one, so they are not listed, and no listed module may use them. The code guide has [a drawing](../code-guide.html#uses) of the same, which `check.py` compares with the table.
+This table belongs to P-STR-10. A name such as `storage::StorageError` allows only that item. `parts`, `server`, `config`, `dev`, `main` and `try_it` put a server together or run one, so they are not listed, and no listed module may use them. The code guide has [a drawing](../code-guide.html#uses) of the same, which `check.py` compares with the table.
 
 | Module | Uses |
 |---|---|
@@ -68,7 +69,7 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 | ID | Principle | Without it | Checked by |
 |---|---|---|---|
 | P-CODE-1 | Time and random numbers come from `Clock` and `Random`. | A failed simulation cannot be repeated. | `check.py`, `a_seed_always_gives_the_same_run` |
-| P-CODE-2 | No `unsafe`, and no `unwrap` or `expect` outside tests. | A panic takes a task or a server down. | Lints in `Cargo.toml` |
+| P-CODE-2 | No `unsafe`, and no `unwrap` or `expect` outside tests. The one exception is the attribute that gives the functions of `crates/try-it` a name for the page. | A panic takes a task or a server down. | Lints in the `Cargo.toml` files |
 | P-CODE-3 | Different things have different types, even if both are text. | One ID is passed where another is meant. | The compiler, review |
 | P-CODE-4 | Nothing that blocks runs on a thread that runs tasks. | One slow call holds up everything on that thread. | Review |
 | P-CODE-5 | Every task has a permit or an owner that waits for it, and can be dropped at any moment. | Tasks pile up, or stopping loses work. | Review |

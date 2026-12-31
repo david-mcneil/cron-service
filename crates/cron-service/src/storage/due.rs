@@ -19,6 +19,14 @@ pub struct DueSchedule {
     pub shard: u32,
 }
 
+#[cfg(feature = "try-it")]
+impl DueSchedule {
+    /// The tenant and the name of the schedule.
+    pub fn schedule(&self) -> Option<(Name, Name)> {
+        super::keys::schedule_of(&self.key)
+    }
+}
+
 /// Where the event of a schedule goes. The same host is another target for
 /// another tenant, so that tenants cannot affect each other through it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

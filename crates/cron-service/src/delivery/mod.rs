@@ -3,7 +3,9 @@
 //! This module makes one attempt and reports how it went. Whether and when to
 //! try again is decided by the [`dispatcher`](crate::dispatcher).
 
+#[cfg(feature = "server")]
 mod http;
+#[cfg(feature = "server")]
 mod lookup;
 mod policy;
 mod request;
@@ -15,11 +17,14 @@ use thiserror::Error;
 
 use crate::domain::Schedule;
 
+#[cfg(feature = "server")]
 pub use http::{HttpClient, Settings};
 pub use policy::{AllowedAddresses, TargetNotAllowed, TargetPolicy};
-pub use request::{
-    HttpDelivery, IDEMPOTENCY_KEY, SCHEDULE_ATTEMPT, SCHEDULE_NAME, SCHEDULE_TIME, SendRequest,
-};
+#[cfg(feature = "try-it")]
+pub use request::OutgoingRequest;
+pub use request::{HttpDelivery, SendRequest};
+#[cfg(feature = "server")]
+pub use request::{IDEMPOTENCY_KEY, SCHEDULE_ATTEMPT, SCHEDULE_NAME, SCHEDULE_TIME};
 
 /// Something that can deliver events. Another kind of target, such as a queue,
 /// is another implementation of this trait.

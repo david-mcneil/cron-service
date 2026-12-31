@@ -13,6 +13,7 @@ use prometheus::{
     Opts, Registry, TextEncoder,
 };
 
+#[cfg(feature = "server")]
 use crate::logs;
 
 /// Upper bounds in seconds for how long calls take. The last one is the default
@@ -62,6 +63,10 @@ pub struct Metrics {
     /// means that somebody else was faster.
     store_calls: HistogramVec,
     /// Lines that were not logged because nobody read the ones before them.
+    #[cfg_attr(
+        not(feature = "server"),
+        expect(dead_code, reason = "only `logs` drops lines")
+    )]
     log_lines_dropped: IntCounter,
 }
 
@@ -272,6 +277,7 @@ impl Metrics {
 
     /// Everything in the Prometheus text format.
     pub fn render(&self) -> Result<String, prometheus::Error> {
+        #[cfg(feature = "server")]
         self.log_lines_dropped.inc_by(logs::newly_dropped() as u64);
         let mut buffer = Vec::new();
         TextEncoder::new().encode(&self.registry.gather(), &mut buffer)?;

@@ -26,18 +26,22 @@ mod api;
 mod api_keys;
 mod clock;
 mod config;
+#[cfg(feature = "server")]
 mod connections;
 mod delivery;
+#[cfg(feature = "server")]
 pub mod dev;
 mod dispatcher;
 mod domain;
 mod host_rules;
+#[cfg(feature = "server")]
 pub mod logs;
 mod metered_store;
 mod metrics;
 mod parts;
 mod random;
 mod rate_limit;
+#[cfg(feature = "server")]
 mod server;
 mod service;
 mod settings;
@@ -47,7 +51,10 @@ mod storage;
 mod targets;
 #[cfg(test)]
 mod test_support;
+#[cfg(feature = "try-it")]
+pub mod try_it;
 
 pub use config::{Config, ConfigError};
+#[cfg(feature = "server")]
 pub use server::{Server, StartError};
 pub use storage::table_schema;

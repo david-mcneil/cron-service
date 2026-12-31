@@ -52,6 +52,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::clock::Clock;
 use crate::delivery::Deliver;
+#[cfg(feature = "try-it")]
+use crate::domain::ServerId;
 use crate::metrics::Metrics;
 use crate::random::Random;
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
@@ -241,6 +243,12 @@ impl Dispatcher {
             clock,
             metrics,
         }
+    }
+
+    /// Which of the servers in the leases this one is.
+    #[cfg(feature = "try-it")]
+    pub fn server_id(&self) -> &ServerId {
+        self.leases.id()
     }
 
     /// Runs until `stop` is cancelled, and then until the other servers have

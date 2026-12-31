@@ -1,0 +1,9 @@
+# The settings of the servers in the page. All others have their defaults. The
+# keys are no secrets, because nothing outside the page accepts them.
+
+listen = "127.0.0.1:0" # Not used. The page passes requests to the servers itself.
+admin_keys = ["8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918"] # The hash of "admin".
+signing_keys = ["0101010101010101010101010101010101010101010101010101010101010101"]
+
+[store]
+kind = "memory" # Not used either. All servers of the page share the store in `store.rs`.

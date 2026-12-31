@@ -1,0 +1,320 @@
+// Guides: each shows one behaviour of the service, step by step.
+//
+// A step runs something and then says what has happened. `say` is shown while it
+// runs, `then` afterwards. Both can use what the steps before have kept in `kept`.
+
+const p = (...texts) => texts.map(text => `<p>${text}</p>`).join("");
+const at = time => `<b>${clockTime(time)}</b>`;
+const seconds = milliseconds => `${(milliseconds / 1000).toFixed(milliseconds < 10000 ? 1 : 0)} s`;
+const server = number => `server ${number + 1}`;
+const eventsOf = name => session.exchanges.filter(e => e.kind === "event" && e.schedule === name);
+const stored = name => session.view.schedules.find(s => s.name === name);
+const list = items => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+const lateness = milliseconds => milliseconds < 1 ? "exactly at its time" : `${milliseconds} milliseconds after its time`;
+const once = () => { const due = nextMinute(); return { due, when: { ScheduleExpression: `at(${minuteOf(due)})` } }; };
+const hasPassed = time => () => session.view.now >= time;
+
+const GUIDES = [
+  {
+    name: "From a request to an event",
+    span: "1 min",
+    about: "How a schedule gets into the table, and who sends its event",
+    steps: [
+      {
+        mark: ["#tenant-acme", "#server-0", "#table"],
+        run: async kept => {
+          Object.assign(kept, once());
+          kept.call = await createSchedule({ tenant: "acme", name: "first", when: kept.when, url: urlOf("shop.example"), server: 0 });
+          showExchange(kept.call);
+        },
+        then: kept => p(
+          `The tenant acme asked ${server(0)} for one event at ${at(kept.due)}. The request and its answer are under <b>Messages</b>.`,
+          `Server 1 stored the <b>schedule</b> in the table before it answered with status 200. No server has to remember it, so any of them could stop now and the event would still be sent.`),
+      },
+      {
+        mark: ["#table"],
+        run: async kept => { kept.shard = stored("first").shard; kept.poller = session.view.shards[kept.shard]; },
+        then: kept => p(
+          `The table has an index of the times at which schedules are due. It is split into ${session.view.shards.length} parts, called <b>shards</b>. This schedule is in shard ${kept.shard}, which has a dot below.`,
+          `Every shard has one server that asks it about once a second what is due. This is a <b>poll</b>. The server has a <b>lease</b> on the shard, which is the right to poll it for some seconds, and renews it as long as it runs. Shard ${kept.shard} belongs to ${server(kept.poller)}.`),
+      },
+      {
+        mark: ["#servers", "#target-shop-example"],
+        say: kept => p(`The clock runs until ${at(kept.due)}. It slows down shortly before the event.`),
+        run: async kept => { await runUntil(() => eventsOf("first").length, 10); setRunning(false); kept.sent = eventsOf("first")[0]; showExchange(kept.sent); },
+        then: kept => p(
+          `${server(kept.sent.server).replace("s", "S")} sent the event ${lateness(kept.sent.at - kept.due)}. It had found the schedule with a poll before, and waited for the moment.`,
+          `Before it sent anything, it wrote to the table that it makes this attempt. This is a <b>claim</b>. It keeps the other servers from sending the same event.`,
+          `The store in this page answers without any delay. A real one needs some milliseconds for the claim, and the event is late by that much.`),
+      },
+      {
+        mark: ["#target-shop-example", "#times"],
+        run: async () => { await runUntil(() => stored("first").state === "delivered", 1); setRunning(false); },
+        then: () => p(
+          `The target answered with status 200, so the event is <b>delivered</b>. The server wrote that to the table, and the schedule has no work left.`,
+          `The row under <b>Schedules over time</b> shows the attempt in the colour of the server, with a tick for its outcome. Point at it to see its times.`),
+      },
+    ],
+  },
+  {
+    name: "Registering a target",
+    span: "3 min",
+    about: "Why a tenant cannot send events to just any URL",
+    steps: [
+      {
+        mark: ["#target-new-example", "#messages"],
+        run: async kept => { Object.assign(kept, once(), { url: urlOf("new.example") }); showExchange(await createSchedule({ tenant: "acme", name: "early", when: kept.when, url: kept.url })); },
+        then: () => p(
+          `acme asked for an event to new.example, and got status 400 with the reason <code>TARGET_NOT_REGISTERED</code>.`,
+          `Without this rule, anybody with an API key could have the service send requests to the servers of other people. So a tenant first has to show that a target is its own.`),
+      },
+      {
+        mark: ["#target-new-example", "#messages"],
+        run: async kept => { const sent = sendCode("acme", kept.url); await runUntil(() => codeFor("acme", kept.url), 1); await runUntil(() => ![...session.open.values()].length, 1); setRunning(false); await sent; showExchange(session.exchanges.findLast(e => e.kind === "event")); },
+        then: kept => p(
+          `acme sent <code>POST /targets</code> with the URL. The service then sent a code to that URL, and to nobody else: <code>${escape(codeFor("acme", kept.url))}</code>`,
+          `Only somebody who can read what new.example receives knows this code. The answer to acme does not have it.`),
+      },
+      {
+        mark: ["#target-new-example"],
+        run: async kept => { showExchange(await confirmCode("acme", kept.url)); },
+        then: () => p(`acme read the code at its target and returned it with <code>POST /targets/confirm</code>. The target is now registered for acme, with all paths below the URL. The other tenants still cannot use it.`),
+      },
+      {
+        mark: ["#times"],
+        run: async kept => { Object.assign(kept, once()); await createSchedule({ tenant: "acme", name: "allowed", when: kept.when, url: kept.url }); await runUntil(() => stored("allowed")?.state === "delivered", 10); setRunning(false); },
+        then: kept => p(`The same request as at the beginning was accepted this time, and the event arrived at ${at(kept.due)}.`),
+      },
+    ],
+  },
+  {
+    name: "A target that fails for a while",
+    span: "1 min",
+    about: "How the service repeats an event until it is accepted",
+    steps: [
+      {
+        mark: ["#target-shop-example"],
+        run: async kept => { setTarget("shop.example", "failing"); Object.assign(kept, once()); await createSchedule({ tenant: "acme", name: "patient", when: kept.when, url: urlOf("shop.example") }); },
+        then: kept => p(`shop.example now answers every request with status 503. acme has an event for it at ${at(kept.due)}.`),
+      },
+      {
+        mark: ["#times"],
+        say: () => p("The clock runs until some attempts have failed."),
+        run: async kept => {
+          await runUntil(() => eventsOf("patient").filter(e => e.endedAt).length >= 5 && stored("patient").state === "scheduled", 10); setRunning(false);
+          const all = eventsOf("patient"); kept.gaps = all.slice(1).map((e, n) => seconds(e.at - all[n].endedAt));
+          showExchange(all.at(-1));
+        },
+        then: kept => p(
+          `Status 503 can pass, so the service tries again. The pauses were ${list(kept.gaps)}.`,
+          `The longest possible pause doubles after each attempt, from 1 second up to 5 minutes. The service picks a random time between half of it and all of it. Many events that failed together then do not all come back at the same moment.`,
+          `The dashed circle is the next retry, at ${at(stored("patient").at)}. A retry goes to a random shard, which another server probably polls. So if the network of one server is broken, it does not make all the attempts of an event.`),
+      },
+      {
+        mark: ["#times", "#target-shop-example"],
+        run: async kept => { setTarget("shop.example", "ok"); await runUntil(() => stored("patient").state === "delivered", 10); setRunning(false); kept.all = eventsOf("patient"); showExchange(kept.all.at(-1)); },
+        then: kept => p(
+          `shop.example works again, and attempt ${kept.all.length} was accepted ${seconds(kept.all.at(-1).endedAt - kept.due)} after the time of the event.`,
+          `All ${kept.all.length} requests had the same <code>Idempotency-Key</code>, so a target can tell that they are one event.`,
+          `Status 400 would have ended it at once, because another attempt could not help. You can try that with <b>refuses, status 400</b>.`),
+      },
+    ],
+  },
+  {
+    name: "A server crashes while it sends",
+    span: "1 min",
+    about: "Who takes over, and why an event can arrive twice",
+    steps: [
+      {
+        mark: ["#servers", "#target-shop-example"],
+        say: () => p("The clock runs until a server has sent an event to a target that needs 3 seconds to answer."),
+        run: async kept => {
+          setTarget("shop.example", "slow"); Object.assign(kept, once());
+          await createSchedule({ tenant: "acme", name: "order", when: kept.when, url: urlOf("shop.example") });
+          await runUntil(() => eventsOf("order").length, 10);
+          const { at: sentAt, server: sender } = eventsOf("order")[0];
+          await runUntil(hasPassed(sentAt + 1200), 1); setRunning(false);
+          Object.assign(kept, { sentAt, sender });
+        },
+        then: kept => p(`${server(kept.sender).replace("s", "S")} has sent the event and waits for the answer. shop.example needs 3 seconds for it. The next step kills the server.`),
+      },
+      {
+        mark: ["#servers", "#times"],
+        run: async kept => { kept.held = session.view.shards.filter(s => s === kept.sender).length; command({ do: "kill_server", server: kept.sender }); kept.until = stored("order").at; },
+        then: kept => p(
+          `${server(kept.sender).replace("s", "S")} is gone, and nobody knows whether shop.example got the event.`,
+          `The table still has two things from it: the leases on ${kept.held} shards, and the claim on this schedule until ${at(kept.until)}. The others leave both alone until they run out. From their side, a crashed server looks the same as a slow one.`),
+      },
+      {
+        mark: ["#table", "#servers"],
+        say: () => p("The clock runs until the leases have run out."),
+        run: async kept => {
+          const from = session.view.now; clock.slowsDown = false;
+          await runUntil(() => session.view.shards.every(s => s !== null && s !== kept.sender), 1); setRunning(false);
+          clock.slowsDown = $("#slows").checked; kept.pause = session.view.now - from;
+        },
+        then: kept => p(
+          `After ${seconds(kept.pause)}, the other servers had all its shards. A lease lasts 15 seconds, so events in these shards can be late by about that much after a crash.`,
+          `A server that is stopped in a planned way hands its shards over first, and no event is late. You can compare with <b>Stop</b>.`),
+      },
+      {
+        mark: ["#times", "#target-shop-example"],
+        run: async kept => { await runUntil(() => stored("order").state === "delivered", 10); setRunning(false); kept.all = eventsOf("order"); showExchange(kept.all.at(-1)); },
+        then: kept => p(
+          `When the claim had run out, ${server(kept.all.at(-1).server)} sent the event again, and it was accepted.`,
+          `shop.example has now received it twice. The service promises to deliver <b>at least once</b>: it repeats an event if it cannot be sure. The target finds the same <code>Idempotency-Key</code> in both requests and can ignore the second.`),
+      },
+    ],
+  },
+  {
+    name: "A slow target beside a healthy one",
+    span: "1 min",
+    about: "How a target that never answers is kept from delaying others",
+    steps: [
+      {
+        mark: ["#target-mail-example", "#times"],
+        run: async kept => {
+          setTarget("mail.example", "silent"); Object.assign(kept, once());
+          for (let n = 1; n <= 60; n++) await createSchedule({ tenant: "acme", name: `mail-${n}`, when: kept.when, url: urlOf("mail.example") });
+          for (let n = 1; n <= 3; n++) await createSchedule({ tenant: "acme", name: `shop-${n}`, when: kept.when, url: urlOf("shop.example") });
+        },
+        then: kept => p(
+          `mail.example now takes requests and never answers them. acme has 60 events for it at ${at(kept.due)}, and 3 for shop.example at the same moment.`,
+          `The 60 share one row, because they are so many.`),
+      },
+      {
+        mark: ["#times", "#servers"],
+        run: async kept => {
+          await runUntil(() => [1, 2, 3].every(n => stored(`shop-${n}`).state === "delivered") && session.view.now > kept.due + 2500, 10); setRunning(false);
+          kept.late = Math.max(...[1, 2, 3].map(n => eventsOf(`shop-${n}`)[0].at - kept.due));
+          kept.open = [...session.open.values()].filter(e => e.kind === "event").length;
+        },
+        then: kept => p(
+          `All 3 events for shop.example were sent ${kept.late < 1 ? "exactly at their time" : `within ${kept.late} milliseconds of their time`}.`,
+          `Only ${kept.open} of the 60 are on their way to mail.example. Each server makes at most 10 deliveries at once to one target of a tenant. These limits are called <b>slots</b>. The other events wait, and leave room for everybody else.`),
+      },
+      {
+        mark: ["#times"],
+        run: async kept => { await runUntil(hasPassed(kept.due + 45000), 10); setRunning(false); kept.waits = session.view.schedules.filter(s => s.name.startsWith("mail-") && s.state === "scheduled").length; },
+        then: () => p(
+          `A target has 10 seconds to answer. Then the server gives up the attempt, and its slot goes to the next event. Those that failed are tried again later, with growing pauses.`,
+          `Set mail.example to <b>accepts events</b> and let the clock run, and all of them arrive.`),
+      },
+    ],
+  },
+  {
+    name: "A tenant that floods the service",
+    span: "30 s",
+    about: "What keeps one tenant from taking everything",
+    steps: [
+      {
+        mark: ["#tenant-initech", "#messages"],
+        run: async kept => {
+          setTarget("shop.example", "slow"); Object.assign(kept, once());
+          await createSchedule({ tenant: "globex", name: "globex-report", when: kept.when, url: urlOf("mail.example") });
+          const all = [];
+          for (let n = 1; n <= 250; n++) all.push(await createSchedule({ tenant: "initech", name: `flood-${n}`, when: kept.when, url: urlOf("shop.example"), server: 0 }));
+          kept.refused = all.filter(e => !e.isOk); showExchange(kept.refused[0]);
+        },
+        then: kept => p(
+          `initech sent 250 requests to server 1 at the same moment. The first ${250 - kept.refused.length} were accepted, and the other ${kept.refused.length} got status 429.`,
+          `Each server accepts 50 requests a second from a tenant, and up to 100 at once after a quiet time. The requests of other tenants do not count towards that. globex has asked for one event at the same minute.`),
+      },
+      {
+        mark: ["#times", "#servers"],
+        run: async kept => {
+          await runUntil(() => stored("globex-report").state === "delivered" && session.view.now > kept.due + 1500, 10); setRunning(false);
+          kept.late = eventsOf("globex-report")[0].at - kept.due; kept.open = [...session.open.values()].filter(e => e.schedule?.startsWith("flood")).length;
+        },
+        then: kept => p(
+          `The event of globex was sent ${lateness(kept.late)}. Of the ${250 - kept.refused.length} events of initech, ${kept.open} are on their way and the others wait for a slot.`,
+          `The servers go through the tenants in turn, so a long queue of one tenant does not stand before the events of another.`),
+      },
+      {
+        mark: ["#times"],
+        run: async kept => { const mine = () => session.view.schedules.filter(s => s.name.startsWith("flood")); await runUntil(() => mine().every(isFinished), 10); setRunning(false); kept.took = Math.max(...mine().map(s => s.at)) - kept.due; },
+        then: kept => p(`The events of initech have all arrived, the last ${seconds(kept.took)} after its time. Its target needs 3 seconds for each, so initech has to wait for its own target, and nobody else does.`),
+      },
+    ],
+  },
+  {
+    name: "The store fails for a while",
+    span: "3 min",
+    about: "What happens when no server can read or write the table",
+    steps: [
+      {
+        mark: ["#table"],
+        run: async kept => { Object.assign(kept, once()); await createSchedule({ tenant: "acme", name: "report", when: { ScheduleExpression: "cron(* * * * ? *)" }, url: urlOf("shop.example") }); await runUntil(() => eventsOf("report").some(e => e.endedAt), 10); await runUntil(hasPassed(kept.due + 20000), 10); command({ do: "set_store", behaviour: "fails" }); setRunning(false); kept.failed = session.view.now; },
+        then: kept => p(`acme gets an event every minute, and the first has arrived. At ${at(kept.failed)} the store began to fail: every call to it ends with an error.`),
+      },
+      {
+        mark: ["#messages", "#table"],
+        run: async kept => {
+          let answer; const body = scheduleBody({ ScheduleExpression: "rate(1 hour)" }, urlOf("shop.example"), {});
+          call({ method: "POST", path: "/schedules/other", tenant: "acme", body }).then(e => { answer = e; });
+          await runUntil(() => answer && session.view.now > kept.failed + 100000, 10); setRunning(false); showExchange(answer);
+        },
+        then: kept => p(
+          `A new schedule got status 503. The service only says that it has accepted a schedule once it is stored, so here the caller knows that it has to ask again.`,
+          `No event has been sent since then. A server that cannot write its claim does not send, because another one could be sending the same event. The leases have run out too, so the shards have lost their colours.`),
+      },
+      {
+        mark: ["#table", "#times"],
+        run: async kept => { command({ do: "set_store", behaviour: "works" }); kept.back = session.view.now; const known = eventsOf("report").length; clock.slowsDown = false; await runUntil(() => eventsOf("report").filter(e => e.endedAt).length > known && session.view.shards.every(s => s !== null), 1); setRunning(false); clock.slowsDown = $("#slows").checked; kept.all = eventsOf("report").slice(known); showExchange(kept.all[0]); },
+        then: kept => p(
+          `The store works again since ${at(kept.back)}. The servers took their shards, found what was due, and sent the event of <b>${kept.all[0].headers["x-schedule-time"].slice(11, 19)}</b>.`,
+          `Nothing was lost, because everything that matters is in the table. If a schedule has missed several runs, the service makes up the latest one and leaves out the others.`),
+      },
+    ],
+  },
+];
+
+const guide = { current: null, step: 0, kept: null, turn: 0 };
+
+function drawGuides() {
+  const box = $("#guides");
+  box.innerHTML = `<h2>Guides</h2><p class="note">Each shows one behaviour, step by step, and begins with a new set of servers.</p><ul></ul>`;
+  box.querySelector("ul").append(...GUIDES.map(one => {
+    const item = make("li", {}, `<button type="button"><b>${one.name}</b><span>${one.about}</span></button>`);
+    item.firstChild.addEventListener("click", () => startGuide(one));
+    return item;
+  }));
+}
+
+function mark(selectors) {
+  document.querySelectorAll(".is-marked").forEach(element => element.classList.remove("is-marked"));
+  for (const selector of selectors) $(selector)?.classList.add("is-marked");
+}
+
+function leaveGuide() {
+  guide.current = null; guide.turn++;
+  clock.until = null; clock.slowsDown = $("#slows").checked;
+  setRunning(false); mark([]); drawGuides();
+}
+
+async function startGuide(one) {
+  leaveGuide();
+  Object.assign(timeline, { chosen: null, isChosen: true, span: one.span, lanes: new Map() });
+  messages.shown = null;
+  setHtml($("#detail"), "");
+  await startAgain(); buildStage(); buildCreate();
+  Object.assign(guide, { current: one, step: 0, kept: {} });
+  await runStep();
+}
+
+async function runStep() {
+  const { current, step, kept } = guide, turn = ++guide.turn, { steps, name } = current, { say: before, run, then, mark: marked } = steps[step];
+  const box = $("#guides"), isLast = step === steps.length - 1;
+  box.innerHTML = `<h2>${name}</h2><p class="step">Step ${step + 1} of ${steps.length}</p><div class="text busy" aria-live="polite"></div><div class="buttons"><button type="button" class="main" disabled>${isLast ? "Finish" : "Next"}</button><button type="button">Leave the guide</button></div>`;
+  const text = box.querySelector(".text"), [next, leave] = box.querySelectorAll("button");
+  text.innerHTML = before?.(kept) ?? p("The clock runs.");
+  leave.addEventListener("click", leaveGuide);
+  mark(marked);
+  await run(kept);
+  if (turn !== guide.turn) return;
+  text.innerHTML = then(kept);
+  text.classList.remove("busy");
+  next.disabled = false;
+  next.addEventListener("click", () => { if (isLast) return leaveGuide(); guide.step++; runStep(); });
+  next.focus({ preventScroll: true });
+}

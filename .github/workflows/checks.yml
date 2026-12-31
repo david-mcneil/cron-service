@@ -29,6 +29,10 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      # The page in which the service runs. Fails if the service needs something
+      # that a browser does not have.
+      - run: rustup target add wasm32-wasip1
+      - run: scripts/build-try-it-page.sh
 
   dynamodb:
     runs-on: ubuntu-latest

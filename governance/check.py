@@ -100,14 +100,14 @@ BORDERS = {
     "HTTP": (
         r"\b(?:axum|hyper|hyper_util|reqwest)::|\bStatusCode\b|\bHeader(?:Map|Name|Value)\b"
         r"|\b(?:GET|POST|PUT|DELETE|PATCH) /",
-        ("api/", "connections.rs", "delivery/http.rs", "delivery/request.rs", "dev.rs", "parts.rs", "server.rs"),
+        ("api/", "connections.rs", "delivery/http.rs", "delivery/request.rs", "dev.rs", "parts.rs", "server.rs", "try_it.rs"),
     ),
     "the JSON of the API": (
         r"\b(?:ClientToken|NextToken|MaxResults|ScheduleExpression\w*|FlexibleTimeWindow"
         r"|StartDate|EndDate|\w+Exception)\b",
         ("api/",),
     ),
-    "the kv crate": (r"\bkv(?:_dynamodb)?::", ("metered_store.rs", "parts.rs", "server.rs", "storage/")),
+    "the kv crate": (r"\bkv(?:_dynamodb)?::", ("metered_store.rs", "parts.rs", "server.rs", "storage/", "try_it.rs")),
 }
 
 # Which module may use which (P-STR-10). The table names no more than is used,
@@ -134,7 +134,7 @@ for path, text in code.items():
             for number, line in enumerate(places, 1):
                 if re.search(pattern, line):
                     problems.append(f"{file}:{number}: knows {what} (P-STR-9)")
-    if module in ("config", "dev", "lib", "main", "parts", "server"):
+    if module in ("config", "dev", "lib", "main", "parts", "server", "try_it"):
         continue
     if module not in allowed:
         problems.append(f"principles.md: the table does not name the module {module} (P-STR-10)")

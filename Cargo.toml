@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/kv", "crates/kv-dynamodb", "crates/cron-service"]
+members = ["crates/kv", "crates/kv-dynamodb", "crates/cron-service", "crates/try-it"]
+# Not the page in crates/try-it, which needs a build of the service without a network.
+default-members = ["crates/kv", "crates/kv-dynamodb", "crates/cron-service"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,7 +16,7 @@ async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "signal"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

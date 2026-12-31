@@ -32,7 +32,15 @@ const OTHER_BLOCKING_THREADS: usize = 50 + CODES_AT_ONCE;
 /// The settings of a server. A value of this type has passed all checks.
 #[derive(Debug, Clone)]
 pub struct Config {
+    #[cfg_attr(
+        not(feature = "server"),
+        expect(dead_code, reason = "only `server` listens")
+    )]
     pub(crate) listen: SocketAddr,
+    #[cfg_attr(
+        not(feature = "server"),
+        expect(dead_code, reason = "only `server` opens a store")
+    )]
     pub(crate) store: StoreConfig,
     /// The keys that can manage the tenants' API keys.
     pub(crate) admin_keys: HashSet<KeyHash>,

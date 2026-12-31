@@ -29,6 +29,7 @@ GitHub runs all of these for every push to `main` and every pull request, and `c
 | T-KIND-8 | Structure only | The same tests as before, unchanged except for names |
 | T-KIND-9 | A defect | A test that shows the defect first |
 | T-KIND-10 | A rule about schedules, targets, API keys or hosts | A test that breaks the rule by calling the module itself, without HTTP |
+| T-KIND-11 | `crates/try-it`, or how a server is put together | `scripts/build-try-it-page.sh`, and every guide in the page run to its end |
 
 ## Rules for tests
 
