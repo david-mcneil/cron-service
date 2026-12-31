@@ -20,6 +20,7 @@ h3{font-size:1.05rem;margin:1.8rem 0 .4rem}
 .lead{font-size:1.1rem;color:var(--mut)}
 a{color:var(--link);text-decoration:none}a:hover,a:focus-visible{text-decoration:underline}
 code{font:.87em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code);padding:.1em .32em;border-radius:4px}
+pre{background:var(--code);padding:.8rem 1rem;border-radius:8px;overflow-x:auto;font:.87rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 nav{display:flex;flex-wrap:wrap;gap:.35rem 1.2rem;margin:1.4rem 0 0;font-size:.94rem}
 .scroll{overflow-x:auto;margin:1.2rem 0}
 figure{margin:1.4rem 0}figure .scroll{margin:0;background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:14px}
@@ -44,7 +45,7 @@ ol.steps .where{display:block;font-size:.92rem}
 .zone{fill:none;stroke:var(--mut);stroke-dasharray:3 4}.w{fill:none;stroke:var(--ink);stroke-width:1.7}.dash{stroke-dasharray:6 4}
 .x{stroke:var(--fail);stroke-width:3;fill:none;stroke-linecap:round}.down{fill:none;stroke:var(--fail);stroke-width:1.6;stroke-dasharray:6 4}
 .grid{stroke:var(--rule);stroke-width:1}.cp{fill:var(--card);stroke:var(--fail);stroke-width:2}
-.st{white-space:nowrap}tbody th{color:var(--ink)}tr.g th{padding-top:1.6rem;font-size:1rem}
+.at{display:block;color:var(--mut);font-size:.86rem}.st{white-space:nowrap}tbody th{color:var(--ink)}tr.g th{padding-top:1.6rem;font-size:1rem}
 .no{display:block;font-size:.84rem;font-weight:650;color:var(--srv);letter-spacing:.02em}
 .why{max-width:46rem;margin:1rem 0 1.4rem;padding:.9rem 1.1rem;background:var(--card);border:1px solid var(--rule);border-radius:10px;display:grid;grid-template-columns:7.5rem 1fr;gap:.55rem 1rem}
 .why dt{font-weight:650}.why dt:first-of-type{color:var(--fail)}.why dt:last-of-type{color:var(--data)}.why dd{margin:0}
@@ -1552,7 +1553,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     Only an update by the caller writes <code>schedule</code> again.
     An input of more than 4 KB is not in the JSON.
     It has an item of its own, which is not drawn here.
-    The <a href="#table">table reference</a> has the exact layout.
+    The <a href="#table">table reference</a> has the exact layout, and <a href="#sample">a table with sample values</a>.
     Each schedule has a partition key of its own, so writes spread over the table even if one tenant has most of the schedules.
   </figcaption>
 </figure>
@@ -1922,6 +1923,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   There is one table.
   Its name is the setting <code>table</code> under <code>[store]</code>, and is <code>cron-service</code> in the example configuration.
   You need this section to look at the table by hand, or to create it with a tool of your own.
+  <a href="#sample">Sample values</a> come after the general description.
   With <code>create_table = true</code>, a server creates all of it, with deletion protection and point-in-time recovery.
 </p>
 <p>
@@ -2281,6 +2283,307 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   Avoid changing items by hand while servers run.
   A server that is about to write to an item does not notice such a change unless <code>_version</code> has changed too.
 </p>
+
+<h3 id="sample">The table with sample values</h3>
+<p>
+  This is what the table holds for tenant <code>acme</code> on 31 December 2026 at 13:05.
+  The tenant has created three schedules:
+</p>
+<ul>
+  <li><code>daily-report</code> repeats, on weekdays at 9:00 in Berlin. Today’s run is over, and it waits for the next one.</li>
+  <li><code>reminder-17</code> is the event of the <a href="#example">example above</a>. It was delivered at the second attempt.</li>
+  <li><code>invoice-9</code> has failed, because its target answered with status 410. Its input has more than 4 KB.</li>
+</ul>
+<p>
+  Times are in UTC, and written out below each number.
+  The tables have only the first digits of hashes, IDs and versions.
+  A dash means that the item does not have the attribute.
+</p>
+<div class="scroll">
+  <table style="min-width:900px">
+    <thead>
+      <tr>
+        <th style="width:16%">Attribute</th>
+        <th style="width:28%">daily-report, which waits</th>
+        <th style="width:28%">reminder-17, delivered</th>
+        <th style="width:28%">invoice-9, failed</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>_pk</code></td>
+        <td><code>schedule~acme~daily-report</code></td>
+        <td><code>schedule~acme~reminder-17</code></td>
+        <td><code>schedule~acme~invoice-9</code></td>
+      </tr>
+      <tr>
+        <td><code>_sk</code></td>
+        <td><code>schedule</code></td>
+        <td><code>schedule</code></td>
+        <td><code>schedule</code></td>
+      </tr>
+      <tr>
+        <td><code>_version</code></td>
+        <td><code>0b8f6c1e…</code></td>
+        <td><code>d41a97e0…</code></td>
+        <td><code>73c2f58b…</code></td>
+      </tr>
+      <tr>
+        <td><code>tenant</code></td>
+        <td><code>acme</code></td>
+        <td><code>acme</code></td>
+        <td><code>acme</code></td>
+      </tr>
+      <tr>
+        <td><code>state</code></td>
+        <td><code>scheduled</code></td>
+        <td><code>delivered</code></td>
+        <td><code>failed</code></td>
+      </tr>
+      <tr>
+        <td><code>createdAt</code></td>
+        <td><code>1797243127318</code><span class="at">14 December, 10:12:07.318</span></td>
+        <td><code>1798721400000</code><span class="at">31 December, 12:50:00</span></td>
+        <td><code>1798720200000</code><span class="at">31 December, 12:30:00</span></td>
+      </tr>
+      <tr>
+        <td><code>targetHost</code></td>
+        <td><code>reports.example</code></td>
+        <td><code>shop.example</code></td>
+        <td><code>partner.example</code></td>
+      </tr>
+      <tr>
+        <td><code>dueShard</code></td>
+        <td><code>73</code></td>
+        <td><code>201</code></td>
+        <td><code>248</code></td>
+      </tr>
+      <tr>
+        <td><code>dueAt</code></td>
+        <td><code>1798790643600</code><span class="at">1 January 2027, 08:04:03.600</span></td>
+        <td>–</td>
+        <td>–</td>
+      </tr>
+      <tr>
+        <td><code>unfinishedSince</code></td>
+        <td><code>1797243127318</code><span class="at">14 December, 10:12:07.318</span></td>
+        <td>–</td>
+        <td>–</td>
+      </tr>
+      <tr>
+        <td><code>failedOrder</code></td>
+        <td>–</td>
+        <td>–</td>
+        <td><code>-1798720800131</code><span class="at">31 December, 12:40:00.131</span></td>
+      </tr>
+      <tr>
+        <td><code>expiresAt</code></td>
+        <td>–</td>
+        <td><code>1799326801</code><span class="at">7 January 2027, 13:00:01</span></td>
+        <td><code>1799325600</code><span class="at">7 January 2027, 12:40:00</span></td>
+      </tr>
+      <tr>
+        <td><code>inputKey</code></td>
+        <td>–</td>
+        <td>–</td>
+        <td><code>input32c1fb58…</code></td>
+      </tr>
+      <tr>
+        <td>schedule, progress</td>
+        <td>JSON, shown below</td>
+        <td>JSON</td>
+        <td>JSON, without the input</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<ul>
+  <li><strong>What an item does not have matters as much as what it has.</strong> Only a schedule with work left has <code>dueAt</code>, so only that one can be found as due. Only a finished one has <code>expiresAt</code>, so DynamoDB never deletes one with work left.</li>
+  <li><strong><code>dueShard</code> follows from the tenant and the name at first.</strong> <code>reminder-17</code> was moved to another shard for its retry.</li>
+</ul>
+<p>
+  This is the <code>schedule</code> of <code>daily-report</code>, with line breaks added.
+  The caller allowed a window of 15 minutes, and the service picked a delay of 243.6 seconds in it.
+  Every run fires that long after its time.
+</p>
+<pre>{
+  "tenant": "acme",
+  "name": "daily-report",
+  "request": {
+    "recurrence": {"rule": "cron(0 9 ? * MON-FRI *)", "window_minutes": 15},
+    "zone": "Europe/Berlin",
+    "target": {"url": "https://reports.example/daily", "input": "{\"report\":\"sales\"}"},
+    "retry": {"max_retries": 10, "max_age_seconds": 3600}
+  },
+  "client_token": "7f3a",
+  "id": "e91bf0bd726d98dcd7d44a65ea83bb7a",
+  "created_at": 1797243127318,
+  "fire_at": 1797321843600,
+  "run_delay_ms": 243600
+}</pre>
+<p>
+  And this is its <code>progress</code>.
+  The run that it waits for is that of 1 January, 9:00 in Berlin, and <code>due_at</code> is 243.6 seconds later.
+  <code>last</code> says how the run before it went.
+</p>
+<pre>{
+  "attempts": 0,
+  "last_error": null,
+  "state": {"Scheduled": {"due_at": 1798790643600}},
+  "run": {
+    "time": 1798790400000,
+    "last": {
+      "time": 1798704000000,
+      "attempts": 1,
+      "finished_at": 1798704243787,
+      "error": null
+    }
+  }
+}</pre>
+<p>The other kinds of item:</p>
+<div class="scroll">
+  <table style="min-width:900px">
+    <thead>
+      <tr>
+        <th style="width:15%">Item</th>
+        <th style="width:23%">_pk and _sk</th>
+        <th style="width:34%">Attributes</th>
+        <th style="width:28%">What it says</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Shard lease</td>
+        <td><code>servers</code><br><code>shard73</code></td>
+        <td>
+          <div><code>leaseOwner</code> <code>b3eacd33…</code></div>
+          <div><code>leaseUntil</code> <code>1798722311402</code><span class="at">31 December, 13:05:11.402</span></div>
+        </td>
+        <td>The server with this ID polls the shard of daily-report until that time, and renews the lease before then.</td>
+      </tr>
+      <tr>
+        <td>Running server</td>
+        <td><code>servers</code><br><code>serverb3eacd33…</code></td>
+        <td>
+          <div><code>leaseUntil</code> <code>1798722311402</code><span class="at">31 December, 13:05:11.402</span></div>
+          <div><code>runningSince</code> <code>1798696802115</code><span class="at">31 December, 06:00:02.115</span></div>
+        </td>
+        <td>The same server, in the list from which every server works out how many shards it should have.</td>
+      </tr>
+      <tr>
+        <td>API key</td>
+        <td><code>api-keys~8</code><br><code>8edd5515…</code></td>
+        <td>
+          <div><code>createdAt</code> <code>1797242320000</code><span class="at">14 December, 09:58:40</span></div>
+          <div><code>keyTenant</code> <code>acme</code></div>
+        </td>
+        <td>The caller sends the key itself. Its hash begins with the digit in the partition key.</td>
+      </tr>
+      <tr>
+        <td>Registered target</td>
+        <td><code>targets~acme</code><br><code>097d5636…</code></td>
+        <td>
+          <div><code>createdAt</code> <code>1797242635000</code><span class="at">14 December, 10:03:55</span></div>
+          <div><code>targetUrl</code> <code>https://shop.example/hooks</code></div>
+        </td>
+        <td>Confirmed: there is no codeHash or expiresAt. It covers the URL of reminder-17.</td>
+      </tr>
+      <tr>
+        <td>Registered target</td>
+        <td><code>targets~acme</code><br><code>40e3c53a…</code></td>
+        <td>
+          <div><code>codeHash</code> <code>26ea0894…</code></div>
+          <div><code>createdAt</code> <code>1798721539000</code><span class="at">31 December, 12:52:19</span></div>
+          <div><code>expiresAt</code> <code>1798725139</code><span class="at">31 December, 13:52:19</span></div>
+          <div><code>targetUrl</code> <code>https://new.example/</code></div>
+        </td>
+        <td>Not confirmed yet. If the tenant does not send back the code within the hour, the item expires.</td>
+      </tr>
+      <tr>
+        <td>Rule for a host</td>
+        <td><code>hosts</code><br><code>8bb6634a…</code></td>
+        <td>
+          <div><code>createdAt</code> <code>1797783600000</code><span class="at">20 December, 16:20:00</span></div>
+          <div><code>host</code> <code>spam.example</code></div>
+          <div><code>hostAccess</code> <code>blocked</code></div>
+        </td>
+        <td>Events to this host and all names below it are refused.</td>
+      </tr>
+      <tr>
+        <td>Large input</td>
+        <td><code>input~acme~invoice-9</code><br><code>input32c1fb58…</code></td>
+        <td>
+          <div><code>expiresAt</code> <code>1801921200</code><span class="at">6 February 2027, 13:40:00</span></div>
+          <div><code>input</code> <code>{"invoice":9,"lines":["o…</code></div>
+        </td>
+        <td>It outlasts the schedule on purpose. The schedule finds it by its inputKey.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<p>
+  DynamoDB fills the indexes from these items.
+  <code>daily-report</code> is in three of them, because it has work left.
+  <code>reminder-17</code> is only in <code>created</code>, so no poll finds it again.
+  <code>invoice-9</code> is also in <code>failed</code>, where its tenant can look for it.
+</p>
+<div class="scroll">
+  <table style="min-width:900px">
+    <thead>
+      <tr>
+        <th style="width:14%">Index</th>
+        <th style="width:16%">Partition key</th>
+        <th style="width:26%">Sort key</th>
+        <th style="width:26%">Item</th>
+        <th style="width:18%">Target host</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>due</code></td>
+        <td><code>73</code></td>
+        <td><code>1798790643600</code><span class="at">1 January 2027, 08:04:03.600</span></td>
+        <td><code>schedule~acme~daily-report</code></td>
+        <td><code>reports.example</code></td>
+      </tr>
+      <tr>
+        <td><code>failed</code></td>
+        <td><code>acme</code></td>
+        <td><code>-1798720800131</code><span class="at">31 December, 12:40:00.131</span></td>
+        <td><code>schedule~acme~invoice-9</code></td>
+        <td>–</td>
+      </tr>
+      <tr>
+        <td><code>created</code></td>
+        <td><code>acme</code></td>
+        <td><code>1797243127318</code><span class="at">14 December, 10:12:07.318</span></td>
+        <td><code>schedule~acme~daily-report</code></td>
+        <td>–</td>
+      </tr>
+      <tr>
+        <td><code>created</code></td>
+        <td><code>acme</code></td>
+        <td><code>1798720200000</code><span class="at">31 December, 12:30:00</span></td>
+        <td><code>schedule~acme~invoice-9</code></td>
+        <td>–</td>
+      </tr>
+      <tr>
+        <td><code>created</code></td>
+        <td><code>acme</code></td>
+        <td><code>1798721400000</code><span class="at">31 December, 12:50:00</span></td>
+        <td><code>schedule~acme~reminder-17</code></td>
+        <td>–</td>
+      </tr>
+      <tr>
+        <td><code>unfinished</code></td>
+        <td><code>acme</code></td>
+        <td><code>1797243127318</code><span class="at">14 December, 10:12:07.318</span></td>
+        <td><code>schedule~acme~daily-report</code></td>
+        <td>–</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
 
 <h2 id="failures">Failure modes</h2>
 <div class="scroll">

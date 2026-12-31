@@ -57,6 +57,8 @@ mod inputs;
 mod keys;
 mod leases;
 mod lists;
+#[cfg(test)]
+mod samples;
 mod schedules;
 mod targets;
 #[cfg(test)]
