@@ -44,6 +44,18 @@ for name, text in documents.items():
         if identifier not in ids:
             problems.append(f"{name}: there is no {identifier}")
 
+# The words of the service are in alphabetical order, here and in the architecture.
+page = (ROOT / "architecture.html").read_text().split('<h2 id="terms">')[1].split("</table>")[0]
+for name, words in {
+    "terms.md": re.findall(r"^\| ([^|]+?) \|", documents["terms.md"], re.M)[1:],
+    "architecture.html": re.findall(r"<tr>\s*<td[^>]*>(?:<[^>]+>)*([^<]+)", page),
+}.items():
+    if not words:
+        problems.append(f"{name}: its terms were not found")
+    for before, after in zip(words, words[1:]):
+        if before.lower() > after.lower():
+            problems.append(f"{name}: {after!r} belongs before {before!r}")
+
 # Every test that is named exists. Names of tests are sentences, so three words
 # or more tell them from other code. "conforms" is the exception.
 tests = set()

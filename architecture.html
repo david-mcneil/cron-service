@@ -1682,13 +1682,23 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     </thead>
     <tbody>
       <tr>
-        <td>Tenant</td>
-        <td>A customer of the service. Its API keys give access to its own schedules only.</td>
-        <td>1</td>
+        <td>Attempt</td>
+        <td>One request to the target, with its outcome.</td>
+        <td>3</td>
       </tr>
       <tr>
-        <td>Schedule</td>
-        <td>What a caller asked for: when, where to and what. One item in the table, whether it runs once or repeats.</td>
+        <td>Backlog</td>
+        <td>The events that a server has found and not started, in its memory.</td>
+        <td>6</td>
+      </tr>
+      <tr>
+        <td>Claim</td>
+        <td>The right of one server to make one attempt, for a limited time.</td>
+        <td>2</td>
+      </tr>
+      <tr>
+        <td>Due time</td>
+        <td>When a server has to look at a schedule next: for a first attempt, a retry, or because a claim has run out.</td>
         <td>1</td>
       </tr>
       <tr>
@@ -1697,34 +1707,9 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>1</td>
       </tr>
       <tr>
-        <td>Target</td>
-        <td>The URL that an event is sent to. For the limits, one tenant’s events to one host count as one target.</td>
-        <td>1</td>
-      </tr>
-      <tr>
-        <td>Due time</td>
-        <td>When a server has to look at a schedule next: for a first attempt, a retry, or because a claim has run out.</td>
-        <td>1</td>
-      </tr>
-      <tr>
         <td>Fire time</td>
         <td>When an event should be sent for the first time. It lies within the window that the caller allows.</td>
         <td>1</td>
-      </tr>
-      <tr>
-        <td>Claim</td>
-        <td>The right of one server to make one attempt, for a limited time.</td>
-        <td>2</td>
-      </tr>
-      <tr>
-        <td>Attempt</td>
-        <td>One request to the target, with its outcome.</td>
-        <td>3</td>
-      </tr>
-      <tr>
-        <td>Shard</td>
-        <td>One of 256 parts of the due index.</td>
-        <td>4</td>
       </tr>
       <tr>
         <td>Lease</td>
@@ -1732,14 +1717,9 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>4</td>
       </tr>
       <tr>
-        <td>Slot</td>
-        <td>Permission to have one delivery in progress. Requests to the API have slots too.</td>
-        <td>5</td>
-      </tr>
-      <tr>
-        <td>Backlog</td>
-        <td>The events that a server has found and not started, in its memory.</td>
-        <td>6</td>
+        <td>Registered target</td>
+        <td>A URL that a tenant has confirmed with a code that was sent there. It covers the paths below it.</td>
+        <td>8</td>
       </tr>
       <tr>
         <td>Run</td>
@@ -1747,9 +1727,14 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>7</td>
       </tr>
       <tr>
-        <td>Registered target</td>
-        <td>A URL that a tenant has confirmed with a code that was sent there. It covers the paths below it.</td>
-        <td>8</td>
+        <td>Schedule</td>
+        <td>What a caller asked for: when, where to and what. One item in the table, whether it runs once or repeats.</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td>Shard</td>
+        <td>One of 256 parts of the due index.</td>
+        <td>4</td>
       </tr>
       <tr>
         <td>Signing secret</td>
@@ -1757,8 +1742,23 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>8</td>
       </tr>
       <tr>
+        <td>Slot</td>
+        <td>Permission to have one delivery in progress. Requests to the API have slots too.</td>
+        <td>5</td>
+      </tr>
+      <tr>
         <td>Store</td>
         <td>The key-value store under the service: DynamoDB, or memory in development.</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td>Target</td>
+        <td>The URL that an event is sent to. For the limits, one tenant’s events to one host count as one target.</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td>Tenant</td>
+        <td>A customer of the service. Its API keys give access to its own schedules only.</td>
         <td>1</td>
       </tr>
     </tbody>
