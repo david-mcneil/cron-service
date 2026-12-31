@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ipnet::IpNet;
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 use crate::api;
@@ -52,8 +53,10 @@ struct ConfigFile {
     /// was forgotten would look healthy until its next restart.
     store: StoreConfig,
     /// The SHA-256 hashes of the keys that can manage the tenants' API keys.
+    #[serde(deserialize_with = "keys")]
     admin_keys: Vec<String>,
     /// The only secrets in the file, each of 64 hexadecimal digits.
+    #[serde(deserialize_with = "keys")]
     signing_keys: Vec<String>,
     #[serde(default)]
     api: api::Settings,
@@ -82,6 +85,13 @@ pub enum StoreConfig {
         )]
         call_timeout: Duration,
     },
+}
+
+/// Reads a list of keys. The error that the library would make repeats what was
+/// written, and errors go to the log.
+fn keys<'de, D: Deserializer<'de>>(value: D) -> Result<Vec<String>, D::Error> {
+    Vec::deserialize(value)
+        .map_err(|_| D::Error::custom("this has to be a list of texts, such as [\"...\"]"))
 }
 
 fn default_call_timeout() -> Duration {
@@ -145,8 +155,10 @@ impl DeliverySettings {
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
-    #[error(transparent)]
-    Syntax(#[from] toml::de::Error),
+    /// Does not quote the line, as the library would. It can have a key in it,
+    /// and errors go to the log.
+    #[error("line {line} of the configuration: {message}")]
+    Unreadable { line: usize, message: String },
     #[error("{0}")]
     Invalid(String),
 }
@@ -155,7 +167,15 @@ impl Config {
     /// Reads the text of a configuration file. A mistake in it stops the
     /// server at startup and not during an incident.
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
-        toml::from_str::<ConfigFile>(text)?.try_into()
+        let file: ConfigFile = toml::from_str(text).map_err(|error| {
+            let start = error.span().map_or(0, |span| span.start);
+            let line_ends = text.bytes().take(start).filter(|byte| *byte == b'\n');
+            ConfigError::Unreadable {
+                line: line_ends.count() + 1,
+                message: error.message().to_owned(),
+            }
+        })?;
+        file.try_into()
     }
 
     /// How many threads the Tokio runtime needs for blocking calls.
@@ -297,6 +317,44 @@ mod tests {
         let error = Config::parse(&with_admin_key()).unwrap_err().to_string();
         assert!(error.contains("signing_keys"), "{error}");
         assert!(!error.contains("REPLACE"), "{error}");
+    }
+
+    /// The error goes to the log, whatever is wrong with the line.
+    #[test]
+    fn a_mistake_in_the_file_does_not_show_its_keys() {
+        let text = example_text();
+        for (name, part) in [("admin_keys", "abababab"), ("signing_keys", "cdcdcdcd")] {
+            let start = text.find(&format!("\n{name} = [")).unwrap() + 1;
+            let end = start + text[start..].find(']').unwrap() + 1;
+            let line = text[..start].lines().count() + 1;
+            let mut errors = 0;
+            for place in start..end {
+                for other in ["", " ", "\"", "'", "[", "]", "=", ",", ".", "#", "\\", "\n"] {
+                    let changed = format!("{}{other}{}", &text[..place], &text[place + 1..]);
+                    if let Err(error) = Config::parse(&changed) {
+                        let error = error.to_string();
+                        assert!(!error.contains(part), "{error}");
+                        errors += 1;
+                    }
+                }
+            }
+            assert!(errors > 500, "{errors}");
+
+            let with = |value: &str| {
+                let value = value.replace("KEY", &part.repeat(8));
+                let changed = format!("{}{value}{}", &text[..start], &text[end..]);
+                Config::parse(&changed).unwrap_err().to_string()
+            };
+            let message = with(&format!("{name} = \"KEY\""));
+            let expected = format!("line {line} of the configuration: this has to be a list");
+            assert!(message.starts_with(&expected), "{message}");
+            let message = with(&format!("{name} = [\n  \"KEY\"\n  \"KEY\"\n]"));
+            assert!(message.contains("missing comma"), "{message}");
+            assert!(!message.contains(part), "{message}");
+            let message = with(&format!("{name}x = [\"KEY\"]"));
+            assert!(message.contains(&format!("`{name}x`")), "{message}");
+            assert!(!message.contains(part), "{message}");
+        }
     }
 
     #[test]
