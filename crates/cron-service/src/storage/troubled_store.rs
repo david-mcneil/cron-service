@@ -15,6 +15,8 @@ pub enum Trouble {
     None,
     /// As if the table was throttled.
     PutsFail,
+    /// Those of a partition. Queries of an index work.
+    QueriesFail,
     /// They are stored, and the caller does not hear of it.
     UpdatesLoseTheirAnswers,
     /// They never end.
@@ -52,6 +54,9 @@ impl KvStore for TroubledStore {
     }
 
     async fn query(&self, query: &PartitionQuery) -> Result<Page, KvError> {
+        if self.has(Trouble::QueriesFail) {
+            return Err(KvError::Unavailable("throttled".to_owned()));
+        }
         self.store.query(query).await
     }
 

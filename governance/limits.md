@@ -38,7 +38,7 @@ All of these hold for each server. The total of a fleet is the limit times the n
 | L-DEL-7 | Time between polls of a shard | `poll_interval_ms = 1000` | |
 | L-DEL-8 | Length of a claim | `claim_ms = 30000` | Has to outlast L-DEL-1 and four calls of L-STO-1 |
 | L-DEL-9 | Length of a shard lease | `lease_ms = 15000` | Another server has to take over within L-FIX-9 |
-| L-DEL-10 | Time to finish deliveries when stopping | `drain_timeout_ms = 15000` | |
+| L-DEL-10 | Time to finish deliveries when stopping, after the other servers have taken over | `drain_timeout_ms = 15000` | |
 | L-DEL-11 | How long a finished schedule can be read | `retention_days = 7` | |
 | L-DEL-12 | Events found and not started, in memory | `backlog_limit = 100000` | Three servers can hold 300,000, and L-LOAD-2 can bring 240,000 to one full minute. What does not fit is found again later. |
 
@@ -88,7 +88,7 @@ All of these hold for each server. The total of a fleet is the limit times the n
 | L-FIX-40 | Runs left out by an outage that are counted | `MOST_LEFT_OUT: usize = 7 * 24 * 60` | A week with a run every minute |
 | L-FIX-41 | How much longer an input is kept than its schedule should need it | `INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60)` | Half of it covers an outage of the service |
 
-These constants are no limits, or only the code notices them. They can change without an engineer: `ACCEPT_PAUSE`, `CHANGE_ATTEMPTS`, `CLEANUP_INTERVAL`, `DAY`, `DEFAULT_RESULTS`, `DELETED_PER_CALL`, `KEY_PARTS`, `LARGE_INPUT`, `LEFTOVERS_PER_REFRESH`, `LEFTOVER_AFTER`, `MAX_JOIN_AGE`, `MAX_LAST_WRITE`, `MAX_LOGGED_PATH`, `MAX_WAIT`, `MINUTE`, `MIN_CLEANUP`, `MOST_REQUESTS`, `OTHER_BLOCKING_THREADS`, `SHARDS_IN_USE`.
+These constants are no limits, or only the code notices them. They can change without an engineer: `ACCEPT_PAUSE`, `CHANGE_ATTEMPTS`, `CLEANUP_INTERVAL`, `DAY`, `DEFAULT_RESULTS`, `DELETED_PER_CALL`, `HANDOVER_CHECK_INTERVAL`, `KEY_PARTS`, `LARGE_INPUT`, `LEFTOVERS_PER_REFRESH`, `LEFTOVER_AFTER`, `MAX_JOIN_AGE`, `MAX_LAST_WRITE`, `MAX_LOGGED_PATH`, `MAX_WAIT`, `MINUTE`, `MIN_CLEANUP`, `MOST_REQUESTS`, `OTHER_BLOCKING_THREADS`, `SHARDS_IN_USE`.
 
 Limits that depend on each other are checked together when a server starts. `a_claim_has_to_outlast_a_delivery`, `a_lease_has_to_outlast_its_renewal`, `a_takeover_has_to_fit_in_the_margin_of_a_window`, `one_tenant_cannot_have_every_slot` and `a_full_backlog_has_to_fill_every_slot` test those checks.
 

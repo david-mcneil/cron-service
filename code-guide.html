@@ -274,7 +274,8 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 <ol class="steps run">
   <li>
     Every few seconds, renew this server’s shard leases, and take shards that are free or that a server with more than its share holds.
-    A shard is one of 256 parts of the due index, and a lease is a claim on it that runs out unless renewed.<span class="where"><a href="crates/cron-service/src/dispatcher/shards.rs"><code>dispatcher/shards.rs · ShardLeases::run</code></a></span>
+    A shard is one of 256 parts of the due index, and a lease is a claim on it that runs out unless renewed.
+    A server that is told to stop goes on with all these steps until the others have taken its shards.<span class="where"><a href="crates/cron-service/src/dispatcher/shards.rs"><code>dispatcher/shards.rs · ShardLeases::run</code></a></span>
   </li>
   <li>
     About once a second, query each leased shard for schedules that are due now or within two poll intervals, starting where the last query ended.

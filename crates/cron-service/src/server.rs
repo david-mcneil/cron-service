@@ -74,6 +74,10 @@ pub struct Server {
     keys: JoinHandle<()>,
     /// Keeps the rules for hosts up to date.
     host_rules: JoinHandle<()>,
+    /// Ends that when it is dropped. The dispatcher goes on sending events for a
+    /// while after it was told to stop, and must not send any to a host that was
+    /// blocked meanwhile.
+    stop_host_rules: DropGuard,
     drain_timeout: Duration,
 }
 
@@ -124,7 +128,7 @@ impl Server {
         let host_rules = HostRules::load(host_rules, clock.clone(), random.clone()).await?;
         let host_rules = Arc::new(host_rules);
         let target_policy = Arc::new(config.delivery.target_policy(host_rules.known()));
-        let stop = CancellationToken::new();
+        let (stop, stop_host_rules) = (CancellationToken::new(), CancellationToken::new());
         let schedules = Arc::new(ScheduleStorage::new(
             store.clone(),
             config.delivery.retention,
@@ -205,7 +209,8 @@ impl Server {
             api,
             dispatcher: tokio::spawn(dispatcher.run(stop.clone())),
             keys: tokio::spawn(keys.run(stop.clone())),
-            host_rules: tokio::spawn(host_rules.run(stop.clone())),
+            host_rules: tokio::spawn(host_rules.run(stop_host_rules.clone())),
+            stop_host_rules: stop_host_rules.drop_guard(),
             stop: stop.drop_guard(),
             drain_timeout,
         })
@@ -230,7 +235,8 @@ impl Server {
         }
     }
 
-    /// Stops taking work and gives work in progress some time to finish.
+    /// Stops taking requests, goes on sending events until the other servers have
+    /// taken over, and gives work in progress some time to finish.
     ///
     /// This only makes a planned stop smoother. Nothing is lost if the process
     /// is killed instead: callers repeat unanswered requests, and unfinished
@@ -246,11 +252,12 @@ impl Server {
             }
         };
         // The dispatcher limits its own time: a few store calls, each with a
-        // timeout, and then the drain.
+        // timeout, one lease length at most, and then the drain.
         let (_, dispatcher) = tokio::join!(close_connections, self.dispatcher);
         if let Err(error) = dispatcher {
             tracing::error!(%error, "the dispatcher did not stop in an orderly way");
         }
+        drop(self.stop_host_rules);
     }
 }
 

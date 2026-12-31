@@ -71,10 +71,10 @@ struct FaultyStore {
     answers_to_lose: Mutex<u32>,
     /// Fails every write of a schedule, as if the table was throttled.
     refuses_writes: AtomicBool,
+    /// Lets every write of a lease take this long to answer.
+    lease_answers: Mutex<Duration>,
     /// Lets queries of the leases and polls of this shard take long and fail.
     slow_shard: Mutex<Option<u32>>,
-    /// Is cancelled as soon as a server polls.
-    stop_at_poll: Mutex<Option<CancellationToken>>,
     counts: Counts,
 }
 
@@ -128,6 +128,10 @@ impl FaultyStore {
             }
         }
         let version = self.call(operation).await?;
+        if !is_schedule {
+            let answer = *self.lease_answers.lock().unwrap();
+            tokio::time::sleep(answer).await;
+        }
         let mut answers_to_lose = self.answers_to_lose.lock().unwrap();
         if *answers_to_lose > 0 && is_schedule {
             *answers_to_lose -= 1;
@@ -169,9 +173,6 @@ impl KvStore for FaultyStore {
 
     async fn query_index(&self, query: &IndexQuery) -> Result<IndexPage, KvError> {
         self.counts.index_queries.fetch_add(1, Relaxed);
-        if let Some(stop) = self.stop_at_poll.lock().unwrap().take() {
-            stop.cancel();
-        }
         let slow_shard = *self.slow_shard.lock().unwrap();
         if slow_shard.is_some_and(|shard| query.partition == i64::from(shard).into()) {
             return Self::time_out().await;
@@ -319,8 +320,8 @@ impl World {
                 has_recovered: AtomicBool::new(false),
                 answers_to_lose: Mutex::new(0),
                 refuses_writes: AtomicBool::new(false),
+                lease_answers: Mutex::default(),
                 slow_shard: Mutex::default(),
-                stop_at_poll: Mutex::default(),
                 counts: Counts::default(),
             }),
             target: Arc::new(RecordingTarget {
@@ -1102,16 +1103,59 @@ async fn the_metric_shows_how_long_the_oldest_event_has_waited() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn nothing_starts_after_a_server_was_told_to_stop() {
-    let world = World::new(1, true);
-    create_many(&world, "acme", 100, 1000).await;
-    sleep_until(&world, seconds(1000)).await;
-    let (server, stop) = world.start_server(large_server());
-    *world.store.stop_at_poll.lock().unwrap() = Some(stop);
-    server.await.unwrap();
-    assert!(world.store.counts.index_queries.load(Relaxed) > 0);
-    assert_eq!(world.target.attempts.lock().unwrap().len(), 0);
+/// It goes on until the others have its shards, and not much longer. Whatever it
+/// has started by then, it finishes.
+#[test]
+fn a_server_that_stops_hands_its_work_over() {
+    std::thread::scope(|scope| {
+        for seed in 0..5 {
+            scope.spawn(move || block_on(check_handover(seed, Duration::ZERO)));
+            // The new holder has the leases some time before it knows.
+            scope.spawn(move || block_on(check_handover(seed, Duration::from_millis(800))));
+        }
+    });
+}
+
+async fn check_handover(seed: u64, lease_answers: Duration) {
+    let world = World::with_target(seed, true, Duration::from_millis(200));
+    *world.store.lease_answers.lock().unwrap() = lease_answers;
+    for time in 1000..1060 {
+        create_many(&world, &format!("tenant-{time}"), 20, time).await;
+    }
+    sleep_until(&world, seconds(970)).await;
+    // Records what the one that stops has sent.
+    let own = Arc::new(RecordingTarget {
+        attempts: Mutex::default(),
+        clock: world.clock.clone(),
+        random: world.random.clone(),
+        healthy: true,
+        longest_answer: world.target.longest_answer,
+        answer_times: Mutex::default(),
+    });
+    let (stopping, stop) = world.start_server_with(own.clone(), large_server());
+    let _staying = [(); 2].map(|()| world.start_server(large_server()));
+    sleep_until(&world, seconds(1020)).await;
+    let before = own.attempts.lock().unwrap().len();
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(10), stopping)
+        .await
+        .expect("stops soon")
+        .unwrap();
+    let sent = own.attempts.lock().unwrap().clone();
+    assert!(sent.len() > before, "seed {seed}: nothing after the signal");
+    assert!(sent.iter().all(|attempt| attempt.result == Some(Ok(()))));
+
+    sleep_until(&world, seconds(1070)).await;
+    let all = [sent, world.target.attempts.lock().unwrap().clone()].concat();
+    assert_eq!(all.len(), 60 * 20, "seed {seed}");
+    let late = all
+        .iter()
+        .map(|attempt| attempt.started.since(attempt.fire_at));
+    let latest = late.max().unwrap();
+    assert!(
+        latest < Duration::from_millis(300),
+        "{latest:?}, seed {seed}"
+    );
 }
 
 /// Servers join, stop and crash at random while the store misbehaves. Once that
@@ -1318,11 +1362,11 @@ async fn lateness_while(replacing: Replacing, seed: u64) -> Vec<Duration> {
 fn few_events_are_late_while_servers_are_replaced() {
     use Replacing::*;
     // At most this many of 12,000 events start more than a second late, and
-    // none starts later than this many seconds.
+    // none starts later than this many seconds. A planned stop delays nothing.
     let expected = [
         (Nothing, 0, 1),
-        (OneByOne, 150, 7),
-        (AllAtOnce, 150, 7),
+        (OneByOne, 0, 1),
+        (AllAtOnce, 0, 1),
         (AfterCrashes, 1200, 23),
     ];
     let check = |(replacing, most, seconds), seed| {

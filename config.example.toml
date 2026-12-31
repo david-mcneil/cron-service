@@ -55,4 +55,4 @@ delivery_slots_per_host = 1000 # For all tenants together. Must be less than del
 backlog_limit = 100000 # Events in memory that are due and wait for a slot. The others are found again later.
 claim_ms = 30000 # Must outlast a delivery and four store calls.
 lease_ms = 15000 # The longest time a shard goes unpolled after a crash, plus a third. At least six store calls.
-drain_timeout_ms = 15000
+drain_timeout_ms = 15000 # For the last deliveries of a server that stops, once the others have its shards.

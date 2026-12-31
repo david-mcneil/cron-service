@@ -458,6 +458,11 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     One that keeps crashing soon after its start therefore takes no shards with it.
     Servers that start together, such as a new fleet, divide the shards from the beginning.
   </li>
+  <li>
+    <strong>A server that is told to stop leaves the list first.</strong>
+    Its quota is then zero, so the others take its shards at their next renewal.
+    It goes on polling and sending events until they have, for 15 seconds at most.
+  </li>
 </ul>
 <figure>
   <div class="scroll">
@@ -2271,12 +2276,15 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       </tr>
       <tr>
         <td>A server is stopped for a deploy</td>
-        <td>Its shards wait up to about 7 seconds.</td>
-        <td>It gives up its leases, then has 15 seconds to finish deliveries.</td>
+        <td>None. Events start on time.</td>
         <td>
-          Take it out of the load balancer first, and allow it 25 seconds to stop.
+          It leaves the list of running servers and works on until the others have its shards, usually for less than 8 seconds.
+          Then it has 15 seconds to finish deliveries.
+        </td>
+        <td>
+          Take it out of the load balancer first, and allow it 40 seconds to stop.
           Leave about 20 seconds between servers, because a new one does not take over shards from running servers until then.
-          In a simulated deploy of six servers, replacing one every 3 to 5 seconds left only three of them delivering for up to 13 seconds.
+          If they are replaced faster, few servers make all the deliveries for a while.
         </td>
       </tr>
       <tr>

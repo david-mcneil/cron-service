@@ -90,7 +90,8 @@ pub struct Settings {
     pub claim_length: Duration,
     #[serde(rename = "lease_ms", deserialize_with = "milliseconds")]
     pub lease_length: Duration,
-    /// How long deliveries may take to finish when the service is stopping.
+    /// How long deliveries may take to finish when the service is stopping, once
+    /// the other servers have taken over its shards.
     #[serde(rename = "drain_timeout_ms", deserialize_with = "milliseconds")]
     pub drain_timeout: Duration,
 }
@@ -237,8 +238,10 @@ impl Dispatcher {
         }
     }
 
-    /// Runs until `stop` is cancelled. Dropping the returned future stops the
-    /// server and its deliveries on the spot, which loses nothing.
+    /// Runs until `stop` is cancelled, and then until the other servers have
+    /// taken over and the last deliveries have ended. Dropping the returned
+    /// future stops the server and its deliveries on the spot, which loses
+    /// nothing.
     pub async fn run(self, stop: CancellationToken) {
         let Self {
             settings,
@@ -258,7 +261,7 @@ impl Dispatcher {
             let (mut leases_changed, mut first_lease_end) = (true, None);
             // Everything that calls the store or a target runs beside this loop,
             // so nothing slow can keep a due event from starting.
-            while !stop.is_cancelled() {
+            loop {
                 let now = clock.now();
                 if leases_changed || first_lease_end.is_some_and(|end| end <= now) {
                     leases_changed = false;
@@ -270,7 +273,7 @@ impl Dispatcher {
                 }
                 polls.start_due(&mut backlog);
                 // This is the only place that starts deliveries, so none starts
-                // once the server has been told to stop.
+                // once this loop has ended.
                 while let Ok(server_slot) = delivery_slots.clone().try_acquire_owned()
                     && let Some(started) = backlog.next_to_deliver(now)
                 {
@@ -290,8 +293,12 @@ impl Dispatcher {
                 let wake = next_due.into_iter().chain(next_poll).min();
                 tokio::select! {
                     biased;
-                    () = stop.cancelled() => {}
-                    Ok(()) = held_leases.changed() => leases_changed = true,
+                    changed = held_leases.changed() => match changed {
+                        Ok(()) => leases_changed = true,
+                        // The server was told to stop, and the others have its
+                        // shards.
+                        Err(_) => break,
+                    },
                     Some(found) = polls.next_finished() => backlog.add(found),
                     () = sleep_until(wake) => {}
                     // This can be later than the end of the delivery.
@@ -317,8 +324,8 @@ impl Dispatcher {
                 tracing::warn!("stopped before all deliveries finished; they will be repeated");
             }
         };
-        // The leases are given up while the last deliveries finish, so another
-        // server can take the shards at once.
+        // The last leases are given up while the deliveries finish, so another
+        // server can take those shards at once.
         join(leases.run(held_sender, &stop), work).await;
     }
 }

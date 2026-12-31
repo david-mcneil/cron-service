@@ -3,7 +3,8 @@
 //! A shard is one of the parts that the index of due schedules is split into. A
 //! server polls only the shards on which it has a lease, which is a right that
 //! runs out unless it is renewed. When a server crashes, its leases run out,
-//! and the others take over its shards.
+//! and the others take over its shards. One that is told to stop goes on polling
+//! until the others have them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -27,6 +28,11 @@ const LEFTOVER_AFTER: Duration = Duration::from_secs(60);
 /// The most entries of crashed servers that one refresh removes.
 const LEFTOVERS_PER_REFRESH: usize = 10;
 
+/// How often a server that was told to stop looks whether the others have taken
+/// its shards. It goes on for this long after the last one is gone, so that the
+/// new holder has time for its first poll.
+const HANDOVER_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
 /// The shards that this server polls.
 ///
 /// Every server keeps an entry in a list of running servers. From that list,
@@ -37,7 +43,9 @@ const LEFTOVERS_PER_REFRESH: usize = 10;
 ///   shard is therefore never left alone to keep the numbers even.
 /// - A server below its quota takes shards from servers above theirs. The
 ///   previous holder goes on polling until it notices, so there is no gap.
-/// - A server never gives up a shard in the hope that another will take it.
+/// - A server never gives up a shard in the hope that another will take it. To
+///   stop, it leaves the list, which makes its quota zero, and goes on polling
+///   until the others have taken its shards.
 /// - A server that has just started has to prove itself first, see [`quotas`].
 ///
 /// A server that crashes stops renewing its entry and its leases, and they run
@@ -109,8 +117,9 @@ impl ShardLeases {
         }
     }
 
-    /// Keeps the leases until `stop` is cancelled and then gives them up.
-    /// Announces in `held` what this server holds.
+    /// Keeps the leases until `stop` is cancelled, and then hands the shards over
+    /// to the other servers. Announces in `held` what this server holds, and
+    /// drops it when this server has to stop polling.
     pub async fn run(mut self, held: watch::Sender<HeldShards>, stop: &CancellationToken) {
         while !stop.is_cancelled() {
             // Is not interrupted, because an unfinished write could leave a
@@ -120,7 +129,47 @@ impl ShardLeases {
             let next_refresh = tokio::time::sleep_until(self.next_refresh);
             stop.run_until_cancelled(next_refresh).await;
         }
+        // For the last time, so the others have a whole lease length to take the
+        // shards, and this server stops when that has passed at the latest.
+        self.next_refresh = Instant::now();
+        self.refresh_if_due().await;
+        while self.hand_over().await {
+            held.send_replace(self.held());
+            tokio::time::sleep(HANDOVER_CHECK_INTERVAL).await;
+        }
+        tracing::info!(not_taken = self.held.len(), "handed over the shards");
+        drop(held);
         self.release().await;
+    }
+
+    /// Leaves the list of running servers, and finds out which shards the others
+    /// have taken since. Returns whether this server has to go on polling.
+    async fn hand_over(&mut self) -> bool {
+        if self.held().at(self.clock.now()).is_empty() {
+            return false;
+        }
+        let stored = match self.storage.list().await {
+            Ok(stored) => stored,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the shard leases");
+                return true;
+            }
+        };
+        let now = self.clock.now();
+        let mut others = stored.servers.iter().filter(|(id, _)| **id != self.id);
+        if !others.any(|(_, other)| now < other.presence.until) {
+            return false;
+        }
+        if let Some(entry) = stored.servers.get(&self.id)
+            && let Err(error) = self.storage.delete_server(&self.id, &entry.version).await
+        {
+            tracing::warn!(%error, "could not remove this server's entry");
+        }
+        self.held.retain(|shard, _| {
+            let current = stored.shards.get(shard);
+            current.is_some_and(|current| current.lease.owner == self.id)
+        });
+        true
     }
 
     fn held(&self) -> HeldShards {
@@ -274,8 +323,8 @@ impl ShardLeases {
         }
     }
 
-    /// Gives up all shards and leaves the list of running servers. Whatever
-    /// fails here runs out by itself.
+    /// Gives up the shards that nobody has taken and leaves the list of running
+    /// servers. Whatever fails here runs out by itself.
     async fn release(&mut self) {
         let held = std::mem::take(&mut self.held);
         let entry = self.entry.take();
@@ -353,6 +402,7 @@ fn in_ranges(shards: impl Iterator<Item = u32>) -> String {
 #[cfg(test)]
 mod tests {
     use kv::MemoryStore;
+    use tokio::task::JoinHandle;
 
     use super::*;
     use crate::clock::TokioClock;
@@ -410,7 +460,7 @@ mod tests {
             for server in servers.iter_mut() {
                 server.refresh_if_due().await;
             }
-            gaps.observe(servers);
+            gaps.observe(&*servers);
             tokio::time::advance(Duration::from_secs(1)).await;
         }
         gaps.longest
@@ -424,8 +474,8 @@ mod tests {
     }
 
     impl Gaps {
-        fn observe(&mut self, servers: &[ShardLeases]) {
-            let all = all_held(servers);
+        fn observe<'a>(&mut self, servers: impl IntoIterator<Item = &'a ShardLeases>) {
+            let all: BTreeSet<_> = servers.into_iter().flat_map(held_now).collect();
             for shard in 0..SHARDS {
                 let gap = self.current.entry(shard).or_default();
                 *gap = if all.contains(&shard) { 0 } else { *gap + 1 };
@@ -574,17 +624,134 @@ mod tests {
         assert_eq!(shares(&servers), [6, 5, 5]);
     }
 
+    /// A server that runs on its own, as it does in production.
+    struct Running {
+        held: watch::Receiver<HeldShards>,
+        stop: CancellationToken,
+        task: JoinHandle<()>,
+    }
+
+    impl Running {
+        fn start(server: ShardLeases) -> Self {
+            let (sender, held) = watch::channel(HeldShards::default());
+            let stop = CancellationToken::new();
+            let stopped = stop.clone();
+            let task = tokio::spawn(async move { server.run(sender, &stopped).await });
+            Self { held, stop, task }
+        }
+
+        /// The shards that the dispatcher would poll.
+        fn polled(&self, now: Timestamp) -> BTreeSet<u32> {
+            match self.held.has_changed() {
+                Ok(_) => self.held.borrow().at(now),
+                Err(_) => BTreeSet::new(),
+            }
+        }
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn the_others_take_over_sooner_after_an_orderly_stop() {
+    async fn a_planned_stop_leaves_no_shard_without_a_holder() {
+        for (seed, stops) in (0..30).flat_map(|seed| [(seed, 1), (seed, 2)]) {
+            let mut fixture = Fixture::new();
+            fixture.random = Arc::new(Random::from_seed(seed));
+            let servers = [(); 3].map(|()| Running::start(fixture.server()));
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let (stopping, staying) = servers.split_at(stops);
+            for server in stopping {
+                server.stop.cancel();
+            }
+            for tenth in 0..120 {
+                let now = fixture.clock.now();
+                let polled = servers.iter().flat_map(|server| server.polled(now));
+                let polled: BTreeSet<_> = polled.collect();
+                assert_eq!(polled.len(), 16, "seed {seed}, after {tenth} tenths");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                // The next refresh of the others, and one more check.
+                let has_ended = stopping.iter().all(|server| server.task.is_finished());
+                assert!(has_ended || tenth < 80, "seed {seed}");
+            }
+            let now = fixture.clock.now();
+            let shares = staying.iter().map(|server| server.polled(now).len());
+            assert!(shares.into_iter().all(|share| share == 16 / staying.len()));
+            for server in staying {
+                server.task.abort();
+            }
+        }
+    }
+
+    /// The leases are renewed when a server is told to stop, because the rest of
+    /// their time could be too short for a second try.
+    #[tokio::test(start_paused = true)]
+    async fn a_planned_stop_leaves_no_gap_if_the_others_fail_at_first() {
+        for seed in 0..30 {
+            let mut fixture = Fixture::new();
+            fixture.random = Arc::new(Random::from_seed(seed));
+            let store = Arc::new(TroubledStore::new(fixture.store.clone()));
+            let staying = Running::start(ShardLeases {
+                storage: LeaseStorage::new(store.clone()),
+                ..fixture.server()
+            });
+            let stopping = Running::start(fixture.server());
+            // At any time between two refreshes.
+            tokio::time::sleep(Duration::from_millis(30_000 + 200 * seed)).await;
+            let handed_over = stopping.polled(fixture.clock.now());
+            assert_eq!(handed_over.len(), 8);
+            store.set(Trouble::PutsFail);
+            stopping.stop.cancel();
+            for tenth in 0..150 {
+                if tenth == 55 {
+                    store.set(Trouble::None);
+                }
+                let now = fixture.clock.now();
+                let polled = &staying.polled(now) | &stopping.polled(now);
+                assert!(
+                    polled.is_superset(&handed_over),
+                    "seed {seed}, after {tenth} tenths"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(stopping.task.is_finished());
+            staying.task.abort();
+        }
+    }
+
+    /// Without anybody to hand over to, waiting would be in vain.
+    #[tokio::test(start_paused = true)]
+    async fn servers_that_all_stop_do_not_wait_for_each_other() {
+        for count in 1..=3 {
+            let fixture = Fixture::new();
+            let servers: Vec<_> = (0..count)
+                .map(|_| Running::start(fixture.server()))
+                .collect();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            for server in &servers {
+                server.stop.cancel();
+            }
+            for server in servers {
+                let end = tokio::time::timeout(Duration::from_secs(2), server.task);
+                end.await.unwrap().unwrap();
+            }
+            let left = LeaseStorage::new(fixture.store.clone()).list().await;
+            assert_eq!(left.unwrap(), Leases::default(), "{count} servers");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_cannot_hand_over_stops_when_its_leases_run_out() {
         let fixture = Fixture::new();
-        let mut servers = vec![fixture.server(), fixture.server()];
-        run(&mut servers, Duration::from_secs(30)).await;
-        let mut stopping = servers.remove(0);
-        stopping.release().await;
-        assert!(held_now(&stopping).is_empty());
-        let gap = run(&mut servers, Duration::from_secs(7)).await;
-        assert!(gap <= 6, "{gap} s");
-        assert_eq!(shares(&servers), [16]);
+        let store = Arc::new(TroubledStore::new(fixture.store.clone()));
+        let cut_off = Running::start(ShardLeases {
+            storage: LeaseStorage::new(store.clone()),
+            ..fixture.server()
+        });
+        let other = Running::start(fixture.server());
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        store.set(Trouble::QueriesFail);
+        cut_off.stop.cancel();
+        let end = tokio::time::timeout(LEASE + Duration::from_secs(1), cut_off.task);
+        end.await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(other.polled(fixture.clock.now()).len(), 16);
     }
 
     /// A server that crashes soon after every start, each time with a new ID,
@@ -617,6 +784,7 @@ mod tests {
             fixture.random = Arc::new(Random::from_seed(seed));
             // One that never stops, so that somebody is there to take over.
             let mut servers = vec![fixture.server()];
+            let mut stopping: Vec<ShardLeases> = Vec::new();
             let mut gaps = Gaps::default();
             for _ in 0..600 {
                 if fixture.random.fraction() < 0.1 {
@@ -627,13 +795,21 @@ mod tests {
                     let index = 1 + (fixture.random.fraction() * last as f64) as usize;
                     let mut stopped = servers.remove(index);
                     if fixture.random.fraction() < 0.5 {
-                        stopped.release().await;
+                        stopped.refresh(fixture.clock.now()).await.unwrap();
+                        stopping.push(stopped);
+                    }
+                }
+                for mut server in std::mem::take(&mut stopping) {
+                    if server.hand_over().await {
+                        stopping.push(server);
+                    } else {
+                        server.release().await;
                     }
                 }
                 for server in &mut servers {
                     server.refresh_if_due().await;
                 }
-                gaps.observe(&servers);
+                gaps.observe(servers.iter().chain(&stopping));
                 tokio::time::advance(Duration::from_secs(1)).await;
             }
             assert!(gaps.longest <= 21, "{} s, seed {seed}", gaps.longest);
@@ -672,12 +848,21 @@ mod tests {
         let mut servers = vec![fixture.server(), fixture.server(), fixture.server()];
         run(&mut servers, Duration::from_secs(30)).await;
         for index in 0..servers.len() {
-            servers[index].release().await;
-            servers[index] = fixture.server();
-            servers[index].shard_count = 2 * SHARDS;
+            let mut added = fixture.server();
+            added.shard_count = 2 * SHARDS;
+            let mut stopping = std::mem::replace(&mut servers[index], added);
             // Only counts the shards that old servers know.
-            let gap = run(&mut servers, JOIN).await;
-            assert!(gap <= 6, "{gap} s");
+            let mut gaps = Gaps::default();
+            for _ in 0..JOIN.as_secs() {
+                if !stopping.hand_over().await {
+                    stopping.release().await;
+                }
+                run(&mut servers, Duration::from_secs(1)).await;
+                gaps.observe(servers.iter().chain([&stopping]));
+            }
+            // The new servers have enough shards by their own count, so some
+            // wait until the lease of the one that stops has run out.
+            assert!(gaps.longest <= 6, "{} s", gaps.longest);
         }
         run(&mut servers, JOIN).await;
         assert_eq!(shares(&servers), [11, 11, 10]);
