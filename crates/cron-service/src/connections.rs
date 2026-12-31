@@ -35,6 +35,14 @@ pub struct Limits {
 /// one first, the balancer could be sending a request on it at that moment.
 pub const HEADER_TIMEOUT: Duration = Duration::from_secs(75);
 
+/// The most that the first line and the headers of a request can have. The longest
+/// that a call needs is about 7 KB, for a URL of a target with all of its characters
+/// escaped, and what is in front of the service may add some headers.
+///
+/// Each connection has a buffer that can grow to this size before anybody knows who
+/// the client is. All of them together have to fit into memory.
+const MAX_HEAD_BYTES: usize = 32 * 1024;
+
 /// How long a client may take to read what has been sent to it.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -49,7 +57,8 @@ pub async fn serve(listener: TcpListener, router: Router, limits: Limits, stop: 
     let shutdown = GracefulShutdown::new();
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new())
-        .header_read_timeout(limits.header_timeout);
+        .header_read_timeout(limits.header_timeout)
+        .max_buf_size(MAX_HEAD_BYTES);
 
     while let Some(Some((stream, slot))) = stop.run_until_cancelled(accept(&listener, &slots)).await
     {
@@ -222,6 +231,25 @@ mod tests {
         let closed = stream.read_to_end(&mut rest);
         let closed = tokio::time::timeout(Duration::from_secs(10), closed).await;
         assert!(closed.is_ok(), "the connection stayed open");
+    }
+
+    /// The client does not send the end of them, so nothing else would stop it.
+    #[tokio::test]
+    async fn headers_that_are_too_long_are_refused() {
+        let address = start(limits(10)).await;
+        for (length, expected) in [(30_000, "200 OK"), (40_000, "431 Request Header Fields")] {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            let head = format!("GET / HTTP/1.1\r\nhost: x\r\na: {}", "a".repeat(length));
+            stream.write_all(head.as_bytes()).await.unwrap();
+            if length < MAX_HEAD_BYTES {
+                stream.write_all(b"\r\n\r\n").await.unwrap();
+            }
+            let mut answer = [0; 40];
+            let read = stream.read(&mut answer);
+            let read = tokio::time::timeout(Duration::from_secs(10), read).await;
+            let answer = String::from_utf8_lossy(&answer[..read.unwrap().unwrap()]).into_owned();
+            assert!(answer.contains(expected), "{length}: {answer}");
+        }
     }
 
     #[tokio::test]

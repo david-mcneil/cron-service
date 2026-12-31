@@ -189,7 +189,7 @@ fn a_panic_is_logged_and_waits_for_nobody() {
 #[tokio::test]
 async fn no_request_makes_a_long_line() {
     let (process, url) = start();
-    let long = "a".repeat(60_000);
+    let long = "a".repeat(20_000);
     for (method, path) in [
         (Method::GET, format!("/schedules/{long}")),
         (Method::GET, format!("/{long}")),
