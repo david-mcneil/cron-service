@@ -16,9 +16,8 @@ use url::Url;
 use super::error::ApiError;
 use super::strict_json;
 use crate::domain::{
-    ClientToken, EventId, ListPosition, Listed, MAX_URL_LENGTH, Name, PastRun, Recurrence, Request,
-    RequestError, RetryPolicy, Rule, Schedule, SchedulePage, State, Target, Timestamp, Timing,
-    Window, Zone,
+    ClientToken, EventId, ListPosition, Listed, Name, PastRun, Recurrence, Request, RetryPolicy,
+    Rule, Schedule, SchedulePage, State, Target, Timestamp, Timing, Window, Zone, parse_url,
 };
 use crate::service::Stopped;
 use crate::signing::SigningSecret;
@@ -225,31 +224,6 @@ impl TargetBody {
     }
 }
 
-/// Whether events can go to the URL is checked in `targets`.
-///
-/// The parser follows the rules of browsers and repairs a lot. It leaves out
-/// tabs and line ends, takes a backslash for a slash, and adds slashes that are
-/// missing. The service would then use a URL that its caller has never written,
-/// so a URL that needs any of this is an error.
-pub fn parse_url(text: &str) -> Result<Url, ApiError> {
-    // The time that parsing takes grows with the length.
-    if text.len() > MAX_URL_LENGTH {
-        return Err(RequestError::UrlTooLong.into());
-    }
-    if text.contains(|c: char| c.is_control() || c == ' ' || c == '\\') {
-        return Err(invalid(
-            "Url must not contain spaces, control characters or backslashes",
-        ));
-    }
-    let has_two_slashes = text
-        .split_once(':')
-        .is_some_and(|(_, rest)| rest.starts_with("//") && !rest.starts_with("///"));
-    has_two_slashes
-        .then(|| text.parse().ok())
-        .flatten()
-        .ok_or_else(|| invalid("Url is not a valid URL"))
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct SigningSecretsQuery {
@@ -259,7 +233,7 @@ pub struct SigningSecretsQuery {
 impl SigningSecretsQuery {
     /// The URL for which a tenant asks for its signing secrets.
     pub fn parse(&self) -> Result<Url, ApiError> {
-        parse_url(&self.url)
+        Ok(parse_url(&self.url)?)
     }
 }
 
@@ -553,7 +527,6 @@ impl From<Schedule> for ScheduleBody {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::super::error::Reason;
     use super::*;
     use crate::domain::Run;
     use crate::test_support::{test_request, test_schedule};
@@ -739,45 +712,6 @@ mod tests {
         assert!(error_with("/ClientToken", json!("a b")).contains("ClientToken"));
         assert!(error_with("/ClientToken", json!("")).contains("ClientToken"));
         assert!(error_with("/Target/Url", json!("nonsense")).contains("Url"));
-    }
-
-    #[test]
-    fn a_url_is_not_repaired() {
-        let is_valid = |url: &str| match parse_url(url) {
-            Ok(_) => true,
-            Err(ApiError::Validation(_)) => false,
-            Err(other) => panic!("unexpected error {other:?}"),
-        };
-        for url in [
-            "https://example.com",
-            "https://example.com:8443/a%20b?c=d:e",
-            "https://b\u{fc}cher.example/\u{e4}",
-        ] {
-            assert!(is_valid(url), "{url:?}");
-        }
-        for url in [
-            " https://example.com/",
-            "https://example.com/\n",
-            "https://exam\tple.com/",
-            "https://example.com/a b",
-            "https://example.com/\0",
-            "https://example.com/\u{85}",
-            r"https:\\example.com\a",
-            r"https://example.com\a",
-            "https:example.com",
-            "https:/example.com",
-            "https:///example.com",
-            "//example.com",
-            "https://",
-        ] {
-            assert!(!is_valid(url), "{url:?}");
-        }
-        // The parser would leave most of this out.
-        let long = format!("https://example.com/{}", "a/../".repeat(1000));
-        assert!(matches!(
-            parse_url(&long),
-            Err(ApiError::Refused(Reason::TargetNotAllowed, _))
-        ));
     }
 
     #[test]

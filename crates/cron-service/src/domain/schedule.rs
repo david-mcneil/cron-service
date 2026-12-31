@@ -15,12 +15,11 @@ use thiserror::Error;
 use url::{Position, Url};
 
 use super::{
-    ClaimId, ClientToken, EventId, FirstRun, MAX_AGE_SECONDS, MAX_RETRIES, Name, Recurrence,
-    RetryPolicy, ScheduleId, Timestamp, Window, WindowError, Zone,
+    ClaimId, ClientToken, EventId, FirstRun, MAX_AGE_SECONDS, MAX_RETRIES, MAX_URL_LENGTH, Name,
+    Recurrence, RetryPolicy, ScheduleId, Timestamp, Window, WindowError, Zone,
 };
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
-pub const MAX_URL_LENGTH: usize = 2048;
 
 /// Counting has to end soon after an outage of any length. This is a week of
 /// runs, one per minute.
@@ -47,6 +46,10 @@ pub enum RequestError {
     InputTooLong,
     #[error("the target URL is longer than {MAX_URL_LENGTH} characters")]
     UrlTooLong,
+    #[error("the target URL must not contain spaces, control characters or backslashes")]
+    UrlNeedsRepair,
+    #[error("the target URL is not a valid URL")]
+    UrlInvalid,
     #[error("an event can have at most {MAX_RETRIES} retries")]
     TooManyRetries,
     #[error(

@@ -19,6 +19,7 @@ mod recurrence;
 mod registered_target;
 mod retry;
 mod schedule;
+mod target_url;
 mod time;
 mod window;
 mod zone;
@@ -34,11 +35,12 @@ pub use recurrence::{FirstRun, Recurrence, Rule};
 pub use registered_target::{RegisteredTarget, Registration};
 pub use retry::{MAX_AGE_SECONDS, MAX_RETRIES, RetryPolicy, retry_delay};
 pub use schedule::{
-    MAX_INPUT_BYTES, MAX_URL_LENGTH, PastRun, Progress, Refusal, Request, RequestError, Schedule,
-    State, Target, Timing, Transition,
+    MAX_INPUT_BYTES, PastRun, Progress, Refusal, Request, RequestError, Schedule, State, Target,
+    Timing, Transition,
 };
 #[cfg(test)]
 pub use schedule::{ReplacedRun, Run};
+pub use target_url::{MAX_URL_LENGTH, parse_url};
 pub use time::Timestamp;
 pub use window::{END_MARGIN, Window, WindowError};
 pub use zone::Zone;

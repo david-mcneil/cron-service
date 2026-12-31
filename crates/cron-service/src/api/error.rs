@@ -129,6 +129,10 @@ impl From<RequestError> for ApiError {
             RequestError::UrlTooLong => {
                 return Self::Refused(Reason::TargetNotAllowed, error.to_string());
             }
+            RequestError::UrlNeedsRepair => {
+                "Url must not contain spaces, control characters or backslashes".to_owned()
+            }
+            RequestError::UrlInvalid => "Url is not a valid URL".to_owned(),
             RequestError::InputTooLong => {
                 format!("Target.Input is longer than {MAX_INPUT_BYTES} bytes")
             }
@@ -348,6 +352,8 @@ mod tests {
                 vec![
                     ApiError::Validation(String::new()),
                     RequestError::InputTooLong.into(),
+                    RequestError::UrlNeedsRepair.into(),
+                    RequestError::UrlInvalid.into(),
                     RequestError::TooManyRetries.into(),
                     RequestError::AgeOutOfRange.into(),
                     ServiceError::Window(WindowError::TooLong).into(),

@@ -15,9 +15,8 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::error::ApiError;
-use super::json::parse_url;
 use super::{Api, read_query, strict_json};
-use crate::domain::{Name, RegisteredTarget, Registration};
+use crate::domain::{Name, RegisteredTarget, Registration, parse_url};
 
 /// Sending a code makes a request to somebody who may not want it, so it uses up
 /// more of the rate limit than other calls.
