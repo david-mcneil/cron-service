@@ -79,6 +79,9 @@ impl Window {
         }
     }
 
+    /// Refuses a time that is so far ahead that it is probably a mistake. The
+    /// start of a recurring schedule only has to pass this check, because it
+    /// may be in the past.
     pub fn check_not_too_far(&self, now: Timestamp) -> Result<(), WindowError> {
         if self.start > now.plus(MAX_AHEAD) {
             Err(WindowError::TooFarAhead)

@@ -144,6 +144,7 @@ pub fn decode_item(item: &StoredItem) -> Result<Schedule, StorageError> {
     })
 }
 
+/// An attribute without which an item cannot be read.
 pub fn text<'a>(item: &'a StoredItem, name: &str) -> Result<&'a str, StorageError> {
     item.attributes
         .get(name)
@@ -151,6 +152,8 @@ pub fn text<'a>(item: &'a StoredItem, name: &str) -> Result<&'a str, StorageErro
         .ok_or_else(|| unreadable(item, format!("it has no {name:?}")))
 }
 
+/// The error for an item that this service cannot have written like this. It
+/// names the key, so that an operator can find the item.
 pub fn unreadable(item: &StoredItem, reason: String) -> StorageError {
     StorageError::Unreadable {
         key: item.key.clone(),
@@ -179,6 +182,8 @@ fn to_json(value: &impl Serialize) -> Result<String, KvError> {
     serde_json::to_string(value).map_err(|error| KvError::Invalid(error.to_string()))
 }
 
+/// Whether an item counts as deleted. The store deletes it in its own time,
+/// which can take days.
 pub fn has_expired(item: &StoredItem, now: Timestamp) -> bool {
     item.attributes
         .get(attribute::EXPIRES_AT)

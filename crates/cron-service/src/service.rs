@@ -150,6 +150,7 @@ impl ScheduleService {
         }
     }
 
+    /// Picks the moment in the window at which the first event fires.
     fn first_run(&self, request: &Request, now: Timestamp) -> Result<FirstRun, WindowError> {
         let fraction = self.random.fraction();
         match &request.timing {
@@ -165,6 +166,8 @@ impl ScheduleService {
         }
     }
 
+    /// Shows a tenant one of its schedules, and how far the service has got
+    /// with it.
     pub async fn get(&self, tenant: &Name, name: &Name) -> Result<Schedule, ServiceError> {
         self.schedules
             .get(tenant, name, self.clock.now())
@@ -270,6 +273,7 @@ impl ScheduleService {
         })
     }
 
+    /// What cancelling by a tenant and stopping by an operator have in common.
     async fn end(
         &self,
         tenant: &Name,

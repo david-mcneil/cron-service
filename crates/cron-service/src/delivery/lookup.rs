@@ -103,6 +103,7 @@ impl Lookups {
             .unwrap_or(Err(Failed))
     }
 
+    /// Lets the attempts that go to one host at the same time share one lookup.
     fn join_or_start(&self, name: &str, slots: HeldSlots) -> Lookup {
         let now = Instant::now();
         let mut hosts = self.lock();

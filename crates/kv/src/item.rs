@@ -33,6 +33,7 @@ pub enum Value {
 }
 
 impl Value {
+    /// The type that a schema has to name for an attribute with this value.
     pub fn value_type(&self) -> ValueType {
         match self {
             Value::String(_) => ValueType::String,

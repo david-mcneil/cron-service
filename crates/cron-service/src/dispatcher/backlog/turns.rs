@@ -44,6 +44,8 @@ impl Turns {
         self.candidates.remove(tenant);
     }
 
+    /// Ends the turn of a tenant, whose schedule has just started. The next
+    /// turn goes to the tenant after it.
     pub fn served(&mut self, tenant: &Name) {
         self.last_served = Some(tenant.clone());
     }

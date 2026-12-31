@@ -28,6 +28,8 @@ pub struct KeyHash([u8; 32]);
 pub struct InvalidHash;
 
 impl KeyHash {
+    /// Hashes an API key, or the code that registers a target, to store it or
+    /// to compare it with what is stored.
     pub fn of(key: &str) -> Self {
         Self(Sha256::digest(key).into())
     }

@@ -41,6 +41,8 @@ impl Random {
         interval.mul_f64(0.9 + 0.2 * self.fraction())
     }
 
+    /// Mixes the order of things to choose from, such as shards, so that
+    /// several servers do not all begin with the same one.
     pub fn shuffle<T>(&self, items: &mut [T]) {
         items.shuffle(&mut *self.rng());
     }

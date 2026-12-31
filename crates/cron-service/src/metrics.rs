@@ -212,10 +212,12 @@ impl Metrics {
         })
     }
 
+    /// Counts an attempt by what became of it.
     pub fn attempt(&self, outcome: AttemptOutcome) {
         self.attempts.with_label_values(&[outcome.as_str()]).inc();
     }
 
+    /// Counts runs that never get an attempt.
     pub fn runs_left_out(&self, reason: LeftOut, count: usize) {
         let label = match reason {
             LeftOut::Behind => "behind",
@@ -225,6 +227,7 @@ impl Metrics {
         runs.inc_by(count as u64);
     }
 
+    /// Counts a poll of a shard. While polls fail, due events are not found.
     pub fn poll(&self, result: PollResult) {
         let label = match result {
             PollResult::Ok => "ok",
@@ -233,16 +236,21 @@ impl Metrics {
         self.polls.with_label_values(&[label]).inc();
     }
 
+    /// Records how long a target took to answer an attempt.
     pub fn delivery(&self, took: Duration) {
         self.deliveries.observe(took.as_secs_f64());
     }
 
+    /// Records a call to the store.
+    /// [`MeteredStore`](crate::metered_store::MeteredStore) does this for all
+    /// of them.
     pub fn store_call(&self, operation: &str, result: &str, took: Duration) {
         self.store_calls
             .with_label_values(&[operation, result])
             .observe(took.as_secs_f64());
     }
 
+    /// Records an answer of the API, also one that refuses the call.
     pub fn request(&self, status: u16, took: Duration) {
         self.request_times.observe(took.as_secs_f64());
         self.requests
@@ -250,10 +258,14 @@ impl Metrics {
             .inc();
     }
 
+    /// Records how late an event got its first attempt, or was given up without
+    /// one.
     pub fn lateness(&self, delay: Duration) {
         self.lateness.observe(delay.as_secs_f64());
     }
 
+    /// Shows how long the schedule that has waited longest has been due. This
+    /// also grows when nothing is attempted, which the lateness does not show.
     pub fn oldest_due(&self, age: Duration) {
         self.oldest_due.set(age.as_secs_f64());
     }

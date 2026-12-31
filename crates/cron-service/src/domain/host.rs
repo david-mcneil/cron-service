@@ -43,6 +43,8 @@ impl Host {
         &self.0
     }
 
+    /// The host that events for `url` go to. `None` if it has no valid name,
+    /// and then no rule could be made for it.
     pub fn of(url: &Url) -> Option<Self> {
         url.host_str()?.try_into().ok()
     }

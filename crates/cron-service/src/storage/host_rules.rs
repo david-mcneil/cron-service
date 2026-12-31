@@ -29,6 +29,7 @@ impl HostRuleStorage {
         Self { store }
     }
 
+    /// Reads the rules for all hosts, which every server keeps in memory.
     pub async fn list(&self) -> Result<Vec<HostRule>, StorageError> {
         let mut rules = Vec::new();
         let mut query = PartitionQuery {

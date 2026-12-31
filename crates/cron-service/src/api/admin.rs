@@ -49,6 +49,8 @@ impl From<ApiKey> for KeyBody {
 
 type Hash = Result<Path<String>, PathRejection>;
 
+/// Gives a tenant an API key. The operator sends only its hash, which is all
+/// that is stored.
 pub async fn add_key(
     State(api): State<Arc<Api>>,
     hash: Hash,
@@ -66,12 +68,15 @@ pub async fn add_key(
     }
 }
 
+/// Tells an operator which tenant a key belongs to.
 pub async fn get_key(State(api): State<Arc<Api>>, hash: Hash) -> Result<Json<KeyBody>, ApiError> {
     let key = api.keys.get(&parse_hash(hash)?).await?;
     key.map(|key| Json(key.into()))
         .ok_or_else(|| ApiError::NotFound("there is no such key".to_owned()))
 }
 
+/// Ends a tenant's access with a key: on this server at once, and on the others
+/// when they next read the keys.
 pub async fn remove_key(State(api): State<Arc<Api>>, hash: Hash) -> Result<StatusCode, ApiError> {
     api.keys.remove(&parse_hash(hash)?).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -119,6 +124,7 @@ impl From<HostRule> for HostBody {
 
 type HostInPath = Result<Path<String>, PathRejection>;
 
+/// Shows an operator all rules for hosts.
 pub async fn list_hosts(State(api): State<Arc<Api>>) -> Result<Json<HostsBody>, ApiError> {
     let mut rules = api.host_rules.list().await?;
     rules.sort_by(|a, b| a.host.cmp(&b.host));
@@ -126,6 +132,7 @@ pub async fn list_hosts(State(api): State<Arc<Api>>) -> Result<Json<HostsBody>, 
     Ok(Json(HostsBody { hosts }))
 }
 
+/// Allows or blocks a host for all tenants, in place of the rule that it had.
 pub async fn set_host(
     State(api): State<Arc<Api>>,
     host: HostInPath,
@@ -141,6 +148,8 @@ pub async fn set_host(
     Ok(Json(api.host_rules.set(host, access).await?.into()))
 }
 
+/// Removes the rule for a host. Whether events can go there then depends on the
+/// rules for the names above it and on the configuration.
 pub async fn remove_host(
     State(api): State<Arc<Api>>,
     host: HostInPath,
@@ -151,6 +160,8 @@ pub async fn remove_host(
 
 type Tenant = Result<Path<String>, PathRejection>;
 
+/// Shows an operator the schedules of any tenant, for example those that
+/// failed.
 pub async fn list_schedules(
     State(api): State<Arc<Api>>,
     tenant: Tenant,

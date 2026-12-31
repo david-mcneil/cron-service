@@ -72,6 +72,8 @@ impl ScheduleStorage {
         outcome
     }
 
+    /// Takes the name for a schedule, or finds out which schedule has it. One
+    /// that has expired gives way.
     async fn create_item(
         &self,
         schedule: &Schedule,
@@ -107,6 +109,8 @@ impl ScheduleStorage {
         Ok(CreateOutcome::Created)
     }
 
+    /// Reads a schedule with its input. One that has expired counts as deleted,
+    /// even if the store still has it.
     pub async fn get(
         &self,
         tenant: &Name,
@@ -188,6 +192,8 @@ impl ScheduleStorage {
         Ok(())
     }
 
+    /// What the updates of a schedule's progress have in common. The schedule
+    /// is only changed if it is still as it was read.
     async fn write(
         &self,
         current: &StoredSchedule,

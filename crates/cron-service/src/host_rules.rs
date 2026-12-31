@@ -81,6 +81,8 @@ impl HostRules {
         stop.run_until_cancelled(refreshes).await;
     }
 
+    /// The rules in memory, against which each URL is checked. They follow
+    /// every change that this server makes or reads.
     pub fn known(&self) -> Arc<KnownHosts> {
         self.known.clone()
     }

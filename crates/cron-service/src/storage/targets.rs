@@ -95,6 +95,8 @@ impl TargetStorage {
         }
     }
 
+    /// Reads the target that a tenant has registered with exactly this URL,
+    /// unless its code has run out.
     pub async fn get(
         &self,
         tenant: &Name,

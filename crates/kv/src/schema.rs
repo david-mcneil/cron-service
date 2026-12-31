@@ -45,6 +45,8 @@ pub struct IndexSchema {
 }
 
 impl TableSchema {
+    /// The index that a query names. A name that the schema does not have is an
+    /// error of the caller.
     pub fn index(&self, name: &str) -> Result<&IndexSchema, KvError> {
         self.indexes
             .iter()
@@ -52,11 +54,14 @@ impl TableSchema {
             .ok_or_else(|| invalid(format!("there is no index named {name:?}")))
     }
 
+    /// Checks that every supported store can keep an item under this key.
     pub fn check_key(&self, key: &Key) -> Result<(), KvError> {
         check_partition_key(&key.partition)?;
         check_key_part("sort key", &key.sort, "")
     }
 
+    /// Checks that every supported store can keep an item like this: its key,
+    /// its size and the type of each attribute.
     pub fn check_put(&self, key: &Key, attributes: &Attributes) -> Result<(), KvError> {
         self.check_key(key)?;
         let mut size = key.partition.len() + key.sort.len();
@@ -91,6 +96,8 @@ impl TableSchema {
         Ok(())
     }
 
+    /// Checks that every supported store can answer a query, and returns the
+    /// index that it is about.
     pub fn check_index_query(&self, query: &IndexQuery) -> Result<&IndexSchema, KvError> {
         let index = self.index(&query.index)?;
         self.check_attribute(&index.partition_attribute, &query.partition)?;

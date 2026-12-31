@@ -64,6 +64,8 @@ impl LeaseStorage {
         Self { store }
     }
 
+    /// Reads which servers are running and who polls which shard. A server
+    /// decides from this which shards to take.
     pub async fn list(&self) -> Result<Leases, StorageError> {
         let mut leases = Leases::default();
         let mut query = PartitionQuery {
@@ -114,6 +116,8 @@ impl LeaseStorage {
         self.put(&server_key(id), attributes, current).await
     }
 
+    /// Writes an entry only if it still is as this server has last seen it. If
+    /// two servers want the same shard, one of them therefore fails.
     async fn put(
         &self,
         key: &Key,
@@ -143,6 +147,8 @@ impl LeaseStorage {
 }
 
 impl Leases {
+    /// Adds an item to the shards or to the servers. One that is damaged counts
+    /// as run out, so that a server can replace or remove it.
     fn add(&mut self, item: StoredItem) {
         let sort = item.key.sort.as_str();
         let version = item.version;

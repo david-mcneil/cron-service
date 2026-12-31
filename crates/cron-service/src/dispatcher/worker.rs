@@ -111,6 +111,8 @@ impl Worker {
         Arc::new((server_slot, started.slots(), when_free))
     }
 
+    /// The steps of [`Self::handle`]: reads the schedule, claims it, calls the
+    /// target and stores how that went.
     async fn try_handle(
         &self,
         due: &DueSchedule,

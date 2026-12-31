@@ -14,6 +14,7 @@ use crate::{PARTITION, SORT, VERSION, string};
 
 type Item = HashMap<String, AttributeValue>;
 
+/// A value in the form of DynamoDB, which takes numbers as text.
 pub fn to_attribute(value: &Value) -> AttributeValue {
     match value {
         Value::String(text) => string(text),
@@ -21,6 +22,8 @@ pub fn to_attribute(value: &Value) -> AttributeValue {
     }
 }
 
+/// A whole item in the form of DynamoDB, where the key and the version are
+/// attributes like the others.
 pub fn to_dynamodb(key: &Key, attributes: &Attributes, version: &Version) -> Item {
     let mut item: Item = attributes
         .iter()
@@ -52,6 +55,8 @@ pub fn from_dynamodb(mut item: Item) -> Result<StoredItem, KvError> {
     })
 }
 
+/// Takes the key out of an item, so that only the attributes of the caller stay
+/// in it.
 pub fn take_key(item: &mut Item) -> Result<Key, KvError> {
     Ok(Key {
         partition: take_string(item, PARTITION)?,
@@ -59,6 +64,8 @@ pub fn take_key(item: &mut Item) -> Result<Key, KvError> {
     })
 }
 
+/// Reads what an index says about an item. Without the value that it is sorted
+/// by, an entry is of no use, so that is an error.
 pub fn take_entry(mut item: Item, index: &IndexSchema) -> Result<IndexEntry, KvError> {
     let sort_attribute = &index.sort_attribute;
     let sort = item.remove(sort_attribute).and_then(from_attribute);
@@ -90,6 +97,8 @@ pub fn take_index_cursor(mut item: Item, sort_attribute: &str) -> Result<Cursor,
     Ok(Cursor::in_index(&sort, &take_key(&mut item)?))
 }
 
+/// Takes a text out of an item that every item must have, such as a part of its
+/// key.
 pub fn take_string(item: &mut Item, name: &str) -> Result<String, KvError> {
     match item.remove(name) {
         Some(AttributeValue::S(text)) => Ok(text),

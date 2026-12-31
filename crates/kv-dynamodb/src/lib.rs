@@ -278,6 +278,8 @@ fn to_limit(limit: usize) -> Result<i32, KvError> {
     i32::try_from(limit).map_err(|_| KvError::Invalid("the limit is too large".to_owned()))
 }
 
+/// Decides which kind of error the caller sees, and so whether it reads the
+/// item again, corrects the call or tries later.
 fn to_kv_error<E>(error: SdkError<E>) -> KvError
 where
     E: ProvideErrorMetadata + std::error::Error + 'static,

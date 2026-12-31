@@ -132,6 +132,9 @@ impl Default for DeliverySettings {
 }
 
 impl DeliverySettings {
+    /// The rules for target URLs, which come from this section and from
+    /// `hosts`, the rules that operators have made. Later changes of those
+    /// count too.
     pub fn target_policy(&self, hosts: Arc<KnownHosts>) -> TargetPolicy {
         TargetPolicy {
             addresses: if self.allow_any_address {

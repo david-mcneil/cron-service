@@ -29,6 +29,7 @@ pub struct RetryPolicy {
 }
 
 impl RetryPolicy {
+    /// The first attempt and all retries together.
     pub fn max_attempts(&self) -> u32 {
         self.max_retries.saturating_add(1)
     }

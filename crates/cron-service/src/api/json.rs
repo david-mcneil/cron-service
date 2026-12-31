@@ -84,6 +84,8 @@ impl Default for RetryPolicyBody {
 }
 
 impl ScheduleRequestBody {
+    /// Reads the body of a create or update call. An unknown field is an error,
+    /// so that a misspelt one is noticed.
     pub fn parse(body: &[u8]) -> Result<Self, ApiError> {
         serde_json::from_slice(body).map_err(|error| invalid(error.to_string()))
     }
@@ -118,6 +120,8 @@ impl ScheduleRequestBody {
         Ok((request, client_token))
     }
 
+    /// Puts together what several fields say about when events fire. A field
+    /// that makes no sense with the expression is an error.
     fn timing(&self, zone: &Zone) -> Result<Timing, ApiError> {
         let window_minutes = self.flexible_time_window.minutes()?;
         let expression = &self.schedule_expression;
@@ -229,6 +233,7 @@ pub struct SigningSecretsQuery {
 }
 
 impl SigningSecretsQuery {
+    /// The URL for which a tenant asks for its signing secrets.
     pub fn parse(&self) -> Result<Url, ApiError> {
         parse_url(&self.url)
     }
@@ -275,6 +280,8 @@ pub struct ListRequest {
 }
 
 impl ListSchedulesQuery {
+    /// Checks what a caller asks for, and turns the token of an earlier answer
+    /// back into a position in the list.
     pub fn parse(self) -> Result<ListRequest, ApiError> {
         let parse_since = |text: String| {
             Timestamp::parse_utc(&text)
@@ -354,6 +361,7 @@ pub struct StopSchedulesQuery {
 }
 
 impl StopSchedulesQuery {
+    /// Where to go on, if an earlier call has not stopped all schedules.
     pub fn parse(self) -> Result<Option<ListPosition>, ApiError> {
         let after = self.next_token.as_deref().map(parse_next_token);
         after.transpose()

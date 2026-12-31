@@ -34,6 +34,7 @@ pub enum Registration {
 const AMBIGUOUS: [&str; 5] = ["..", "%2e", "%2f", "%5c", "%25"];
 
 impl RegisteredTarget {
+    /// Whether the tenant has returned the code, so that events can go here.
     pub fn is_confirmed(&self) -> bool {
         self.state == Registration::Confirmed
     }

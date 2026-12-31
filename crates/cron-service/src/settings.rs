@@ -9,10 +9,12 @@ use serde::{Deserialize, Deserializer};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Reads a setting whose name ends in `_ms`.
 pub fn milliseconds<'de, D: Deserializer<'de>>(value: D) -> Result<Duration, D::Error> {
     u64::deserialize(value).map(Duration::from_millis)
 }
 
+/// Reads a setting whose name ends in `_days`.
 pub fn days<'de, D: Deserializer<'de>>(value: D) -> Result<Duration, D::Error> {
     u32::deserialize(value).map(|days| days * DAY)
 }
@@ -31,6 +33,7 @@ pub fn require_positive(settings: &[(&str, bool)]) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks a setting against the most that a server can work with.
 pub fn require_at_most(name: &str, value: usize, most: usize) -> Result<(), String> {
     require(value <= most, || format!("{name} must be at most {most}"))
 }

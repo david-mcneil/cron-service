@@ -87,6 +87,9 @@ impl TargetPolicy {
         }
     }
 
+    /// Whether events can go to an address. Every new connection asks this about
+    /// the addresses of its host, because a name can lead somewhere else than it
+    /// did when the schedule was created.
     pub fn allows(&self, address: IpAddr) -> bool {
         let address = address.to_canonical();
         let is_in_range = match (self.addresses, address) {

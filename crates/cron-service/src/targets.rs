@@ -289,6 +289,8 @@ impl Targets {
         Ok(confirmed)
     }
 
+    /// The targets of a tenant, both confirmed ones and those that wait for
+    /// their code.
     pub async fn list(&self, tenant: &Name) -> Result<Vec<RegisteredTarget>, StorageError> {
         self.storage.list(tenant, self.clock.now()).await
     }

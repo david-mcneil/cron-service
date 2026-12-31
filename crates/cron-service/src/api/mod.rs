@@ -95,6 +95,8 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Refuses settings with which the API could not work, or with which one
+    /// tenant could keep the others out. The server then does not start.
     pub fn check(&self) -> Result<(), String> {
         let (all, tenant) = (
             self.max_concurrent_requests,
@@ -143,6 +145,9 @@ struct Api {
     metrics: Metrics,
 }
 
+/// Builds the API: its routes, and around them the checks that every call has
+/// to pass, such as its key, the rate of the tenant and the number of calls in
+/// progress.
 pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
     let Dependencies {
         service,
@@ -214,6 +219,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
 }
 
 impl Api {
+    /// What the lists for tenants and for operators have in common.
     async fn list(
         &self,
         tenant: &Name,
@@ -397,6 +403,8 @@ async fn render_metrics(State(api): State<Arc<Api>>) -> Result<String, ApiError>
         .map_err(|error| ApiError::Internal(error.to_string()))
 }
 
+/// Gives a body that cannot be read the same form of error as everything else.
+/// The answer of axum would not be JSON.
 fn read_body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
     body.map_err(|rejection| match rejection.status() {
         StatusCode::PAYLOAD_TOO_LARGE => ApiError::TooLarge,
@@ -404,6 +412,7 @@ fn read_body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
     })
 }
 
+/// Does the same for the query of a URL.
 fn read_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
     let Query(query) = query.map_err(|rejection| ApiError::Validation(rejection.body_text()))?;
     Ok(query)

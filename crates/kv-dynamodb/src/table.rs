@@ -88,6 +88,7 @@ impl DynamoDbStore {
         Ok(request)
     }
 
+    /// DynamoDB creates a table in the background, which takes some seconds.
     async fn wait_until_usable(&self) -> Result<(), KvError> {
         for _ in 0..USABLE_ATTEMPTS {
             let described = self

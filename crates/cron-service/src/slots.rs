@@ -26,6 +26,7 @@ pub struct Slot<K: Hash + Eq> {
 }
 
 impl<K: Hash + Eq + Clone> Slots<K> {
+    /// Each holder can have up to `limit` slots.
     pub fn new(limit: usize) -> Self {
         Self {
             limit,
@@ -33,6 +34,9 @@ impl<K: Hash + Eq + Clone> Slots<K> {
         }
     }
 
+    /// Takes a slot, or returns `None` if the holder has all that it can have.
+    /// Nobody waits here: the backlog keeps the event for later, and the API
+    /// refuses the call.
     pub fn try_take(&self, holder: &K) -> Option<Slot<K>> {
         let mut in_use = self.lock();
         let count = in_use.get(holder).copied().unwrap_or(0);
@@ -48,10 +52,14 @@ impl<K: Hash + Eq + Clone> Slots<K> {
 }
 
 impl<K: Hash + Eq> Slots<K> {
+    /// How many slots a holder has. The backlog prefers the target with the
+    /// fewest.
     pub fn in_use(&self, holder: &K) -> usize {
         self.lock().get(holder).copied().unwrap_or(0)
     }
 
+    /// Whether a holder can take another slot. The backlog passes over those
+    /// that cannot.
     pub fn has_free(&self, holder: &K) -> bool {
         self.in_use(holder) < self.limit
     }

@@ -230,6 +230,7 @@ impl Backlog {
             .copied()
     }
 
+    /// Whether a target has free slots and nothing waiting for them.
     fn has_run_dry(&self, target: &DueTarget) -> bool {
         !has_waiting(&self.waiting, target)
             && self.tenants.has_free(&target.tenant)

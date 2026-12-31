@@ -22,6 +22,7 @@ const MAX_REMEMBERED: usize = 50_000;
 pub struct NotNow(Arc<Mutex<HashMap<DueSchedule, Option<Instant>>>>);
 
 impl NotNow {
+    /// Whether what a poll has found must be left alone at `now`.
     pub fn contains(&self, due: &DueSchedule, now: Instant) -> bool {
         match self.lock().get(due) {
             Some(until) => until.is_none_or(|until| now < until),
@@ -45,6 +46,7 @@ impl NotNow {
         }
     }
 
+    /// Frees the memory of the entries that no longer have to be left alone.
     pub fn forget_old(&self, now: Instant) {
         self.lock()
             .retain(|_, until| until.is_none_or(|until| now < until));

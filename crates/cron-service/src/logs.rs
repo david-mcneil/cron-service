@@ -91,6 +91,8 @@ fn log_panic(panic: &PanicHookInfo<'_>) {
     );
 }
 
+/// Lets lines wait until `output` takes them. If too many wait, new ones are
+/// dropped, so that logging never holds up the server.
 fn queue(output: impl io::Write + Send + 'static, most: usize) -> (NonBlocking, WorkerGuard) {
     NonBlockingBuilder::default()
         .lossy(true)

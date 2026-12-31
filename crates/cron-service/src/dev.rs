@@ -113,6 +113,8 @@ fn inbox_routes() -> Router {
         .with_state(Inbox::default())
 }
 
+/// Plays the target of an event. It keeps the event for the user to see, and
+/// answers as the URL asks, so that failures and retries can be tried out.
 async fn receive_event(
     State(inbox): State<Inbox>,
     Path(path): Path<String>,

@@ -24,6 +24,8 @@ pub use policy::{AllowedAddresses, TargetNotAllowed, TargetPolicy};
 /// is another implementation of this trait.
 #[async_trait]
 pub trait Deliver: Send + Sync {
+    /// Makes one attempt to deliver the event that is due. The dispatcher
+    /// decides whether another one follows.
     async fn deliver(&self, schedule: &Schedule, slots: HeldSlots) -> Result<(), DeliveryError>;
 }
 

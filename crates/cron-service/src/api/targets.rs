@@ -75,6 +75,8 @@ impl From<RegisteredTarget> for TargetBody {
 
 type Body = Result<Bytes, BytesRejection>;
 
+/// Has a code sent to a URL, so that a tenant can show that it can read what
+/// arrives there.
 pub async fn register(
     State(api): State<Arc<Api>>,
     Extension(tenant): Extension<Name>,
@@ -89,6 +91,8 @@ pub async fn register(
     Ok(Json(target.into()))
 }
 
+/// Takes the code back. From then on, events of the tenant can go to the
+/// target.
 pub async fn confirm(
     State(api): State<Arc<Api>>,
     Extension(tenant): Extension<Name>,
@@ -100,6 +104,8 @@ pub async fn confirm(
     Ok(Json(target.into()))
 }
 
+/// Shows a tenant its targets, both confirmed ones and those that wait for
+/// their code.
 pub async fn list(
     State(api): State<Arc<Api>>,
     Extension(tenant): Extension<Name>,
@@ -110,6 +116,7 @@ pub async fn list(
     Ok(Json(TargetsBody { targets }))
 }
 
+/// Takes a target away from a tenant. Schedules that use it go on.
 pub async fn remove(
     State(api): State<Arc<Api>>,
     Extension(tenant): Extension<Name>,

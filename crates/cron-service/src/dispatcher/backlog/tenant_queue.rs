@@ -44,6 +44,8 @@ impl TenantQueue {
         self.last_served.as_ref() >= Some(target)
     }
 
+    /// Gives up the schedule of a target that comes due last, to make room. A
+    /// later poll finds it again.
     pub fn pop_last(&mut self, target: &DueTarget) -> Option<DueSchedule> {
         self.take(target, BTreeSet::pop_last)
     }
@@ -62,6 +64,8 @@ impl TenantQueue {
         Some(due)
     }
 
+    /// How many schedules wait for one target. The backlog limits this, so that
+    /// a slow target cannot fill it.
     pub fn len_of(&self, target: &DueTarget) -> usize {
         self.by_target.get(target).map_or(0, BTreeSet::len)
     }

@@ -90,6 +90,7 @@ pub(crate) struct Extras {
 }
 
 impl Server {
+    /// Starts a server with the store that the configuration names.
     pub async fn start(config: Config) -> Result<Self, StartError> {
         Self::start_with(config, Extras::default()).await
     }
@@ -106,6 +107,8 @@ impl Server {
         Self::assemble(config, store, extras).await
     }
 
+    /// Builds the parts of a server, gives each what it needs, and starts them.
+    /// Every way to start a server leads here.
     async fn assemble(
         config: Config,
         store: Arc<dyn KvStore>,
@@ -265,6 +268,8 @@ impl Server {
     }
 }
 
+/// Opens the store that the configuration names, and creates its table if the
+/// configuration asks for that.
 async fn open_store(config: &StoreConfig) -> Result<Arc<dyn KvStore>, StartError> {
     match config {
         StoreConfig::Memory {} => {

@@ -145,6 +145,9 @@ impl Polls {
         }
     }
 
+    /// Starts the next poll of a shard, which goes on where the last one
+    /// stopped. It also looks for what comes due soon, so that those events are
+    /// in the backlog when their time comes.
     fn start(&mut self, shard: u32, backlog: &mut Backlog) {
         let Some(state) = self.shards.get_mut(&shard) else {
             return;

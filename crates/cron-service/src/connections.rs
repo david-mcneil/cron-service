@@ -68,6 +68,8 @@ pub async fn serve(listener: TcpListener, router: Router, limits: Limits, stop: 
     shutdown.shutdown().await;
 }
 
+/// Takes the next connection as soon as the server is below its limit. Until
+/// then, new ones wait outside this process.
 async fn accept(
     listener: &TcpListener,
     slots: &Arc<Semaphore>,
@@ -105,6 +107,7 @@ impl WriteDeadline {
         }
     }
 
+    /// Turns a write that is still waiting into an error once its time is up.
     fn or_too_late(
         &mut self,
         written: Poll<io::Result<usize>>,

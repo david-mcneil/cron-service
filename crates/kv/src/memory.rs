@@ -181,6 +181,7 @@ impl MemoryStore {
 }
 
 impl State {
+    /// Fails if somebody else has changed the item since the caller read it.
     fn check(&self, key: &Key, condition: &Condition) -> Result<(), KvError> {
         let current = self.items.get(key).map(|(_, version)| version);
         let holds = match condition {
@@ -194,6 +195,7 @@ impl State {
         }
     }
 
+    /// Lets queries of the indexes see the writes whose lag has passed.
     fn apply_visible_index_changes(&mut self, now: SystemTime) {
         while let Some(change) = self.pending.pop_front_if(|change| change.visible_at <= now) {
             let index = self.indexes.entry(change.index).or_default();

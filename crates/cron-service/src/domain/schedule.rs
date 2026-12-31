@@ -637,6 +637,9 @@ impl Schedule {
         }
     }
 
+    /// What a claim does to the progress. Another attempt starts, unless there
+    /// have been enough or the event is too old. In that case its run ends, and
+    /// a recurring schedule goes on to its next one.
     fn start_attempt(&self, until: Timestamp, claim_id: ClaimId, now: Timestamp) -> Progress {
         let progress = &self.progress.without_replaced();
         // Attempts are counted when they start. A delivery that crashes its
@@ -772,6 +775,9 @@ impl Progress {
         }
     }
 
+    /// When the schedule ended, whether its event was delivered or not. It is
+    /// kept for some time from then on. `None` while a server still has to look
+    /// at it.
     pub fn finished_at(&self) -> Option<Timestamp> {
         match self.state {
             State::Delivered { at } | State::Failed { at } | State::Cancelled { at } => Some(at),

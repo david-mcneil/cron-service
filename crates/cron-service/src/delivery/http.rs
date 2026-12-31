@@ -96,6 +96,8 @@ impl HttpDelivery {
         Self::with_look_up(settings, dependencies, look_up)
     }
 
+    /// Also takes the function that looks up a host, so that tests need no name
+    /// server.
     fn with_look_up(
         settings: &Settings,
         dependencies: Dependencies,
@@ -248,6 +250,8 @@ impl KeptHosts {
     }
 }
 
+/// Reads what is left of an answer, because the connection can only be used
+/// again after that. If there is too much, a new connection costs less.
 async fn discard_body(mut response: Response) {
     let mut left = MAX_IGNORED_BODY;
     while let Ok(Some(chunk)) = response.chunk().await {
@@ -266,6 +270,8 @@ fn content_type(input: &str) -> &'static str {
     }
 }
 
+/// What the owner of a schedule gets to know about a failed attempt. The
+/// details are only for the log.
 fn describe(error: &reqwest::Error) -> DeliveryError {
     tracing::debug!(error = ?error, "delivery failed");
     // A connection that took too long is both of the first two.
@@ -307,6 +313,8 @@ fn kind_of(error: &io::Error) -> io::ErrorKind {
     inner.map_or_else(|| error.kind(), kind_of)
 }
 
+/// Decides whether the target has accepted an event, and if not, whether
+/// another attempt could help.
 fn classify(status: StatusCode) -> Result<(), DeliveryError> {
     if status.is_success() {
         return Ok(());

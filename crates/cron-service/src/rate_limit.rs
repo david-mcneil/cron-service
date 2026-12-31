@@ -35,6 +35,8 @@ struct TokenBucket {
 }
 
 impl<K: Hash + Eq + Clone> RateLimits<K> {
+    /// Each holder can do something `burst` times at once after a pause, and
+    /// `per_second` times a second in the long run.
     pub fn new(per_second: f64, burst: u32) -> Self {
         Self {
             buckets: Mutex::new(Buckets {

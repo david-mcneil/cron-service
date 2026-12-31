@@ -14,6 +14,8 @@ use crate::domain::{Name, ScheduleId, Timestamp};
 const SEPARATOR: &str = "~";
 const SCHEDULE: &str = "schedule";
 
+/// Joins the parts of a partition key. No part can contain the separator, so
+/// different parts never give the same key.
 pub fn partition<const N: usize>(parts: [&str; N]) -> String {
     parts.join(SEPARATOR)
 }

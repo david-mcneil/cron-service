@@ -64,6 +64,7 @@ impl ApiKeyStorage {
         }
     }
 
+    /// Reads one key from the table, for an operator who asks about it.
     pub async fn get(&self, hash: &KeyHash) -> Result<Option<ApiKey>, StorageError> {
         let item = self.store.get(&key_of(hash)).await?;
         item.as_ref().map(decode).transpose()
