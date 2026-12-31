@@ -20,6 +20,14 @@ if [ -z "${DYNAMODB_ENDPOINT:-}" ]; then
     trap 'kill $!' EXIT
     DYNAMODB_ENDPOINT="http://127.0.0.1:$port"
 fi
+# These tests create tables and write to them.
+case $DYNAMODB_ENDPOINT in
+    http://127.0.0.1:* | http://localhost:*) ;;
+    *)
+        echo "DYNAMODB_ENDPOINT must be on this machine" >&2
+        exit 1
+        ;;
+esac
 export DYNAMODB_ENDPOINT
 for _ in $(seq 50); do
     curl --silent --output /dev/null "$DYNAMODB_ENDPOINT" && break

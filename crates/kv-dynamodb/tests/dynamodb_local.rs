@@ -22,9 +22,19 @@ async fn connect(table: &str) -> DynamoDbStore {
 }
 
 async fn connect_with(schema: TableSchema) -> DynamoDbStore {
+    DynamoDbStore::connect(schema, Some(&endpoint()), Duration::from_secs(5)).await
+}
+
+/// Where DynamoDB Local is. These tests create tables and write to them, so they
+/// refuse to run against anything that is not on this machine.
+fn endpoint() -> String {
     let endpoint = std::env::var("DYNAMODB_ENDPOINT")
         .expect("DYNAMODB_ENDPOINT must be set to the address of DynamoDB Local");
-    DynamoDbStore::connect(schema, Some(&endpoint), Duration::from_secs(5)).await
+    let is_here = ["http://127.0.0.1:", "http://localhost:"]
+        .iter()
+        .any(|start| endpoint.starts_with(start));
+    assert!(is_here, "DYNAMODB_ENDPOINT must be on this machine");
+    endpoint
 }
 
 async fn new_store() -> DynamoDbStore {

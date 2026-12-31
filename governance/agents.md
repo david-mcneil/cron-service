@@ -22,6 +22,8 @@ Read this file and [terms.md](terms.md) first. Then read the statements in the o
 | A-ASK-5 | Add a library, a service or a kind of store |
 | A-ASK-6 | Commit, push, deploy, or touch data or systems outside the repository |
 | A-ASK-7 | Remove or weaken a test |
+| A-ASK-8 | Add a way to delete or overwrite data of tenants, change when it expires, or weaken `storage/guard.rs`, the protection of the table or the checks for either |
+| A-ASK-9 | Run anything against a table that is not on your own machine, even if it only reads |
 
 Permission covers what was named, and that one time.
 

@@ -34,6 +34,7 @@ How the code has to be built. Each principle says what breaks without it, and wh
 | P-STR-10 | A module uses only what the [table below](#which-module-uses-which) names for it. | A dependency that nobody decided on slips in, and two parts can no longer be changed separately. | `check.py` |
 | P-STR-11 | `storage` writes only through `guard.rs`. That file refuses to delete a schedule, to replace one with work left or let it expire, to remove a part of one, and to delete an input that is needed. It repeats these rules on purpose, apart from the code that has to keep to them. | One mistake deletes what tenants rely on, and nobody can bring it back. | `check.py`, `no_schedule_can_be_deleted`, `no_schedule_with_work_left_can_be_replaced`, `no_schedule_with_work_left_can_expire`, `no_part_of_a_schedule_can_be_removed`, `an_input_that_its_schedule_refers_to_cannot_be_lost` |
 | P-STR-12 | No program, test or script here can delete a table, a backup or many items at once, or turn off what protects them. | A command that was meant for a test reaches the table of the tenants. | `check.py` |
+| P-STR-13 | Tests of a store run only against one on the same machine. They refuse any other address. | A wrong variable points a test at the table of the tenants. | `check.py`, and the script and the tests themselves |
 
 ### Which module uses which
 

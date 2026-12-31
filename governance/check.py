@@ -225,6 +225,11 @@ for path, text in (code | scripts).items():
     for found in LOSES_DATA.findall(text):
         problems.append(f"{path.relative_to(ROOT)}: has {found}, which can lose the data of tenants (P-STR-12)")
 
+# Whatever is told where DynamoDB is makes sure that it is on this machine (P-STR-13).
+for path, text in (code | scripts).items():
+    if path.name != "checks.yml" and "DYNAMODB_ENDPOINT" in text and "must be on this machine" not in text:
+        problems.append(f"{path.relative_to(ROOT)}: uses DYNAMODB_ENDPOINT without checking it (P-STR-13)")
+
 # The other documents name files, functions, constants and metrics that exist.
 # Pages give a place in the code as `file.rs · function, Type::function`.
 everything = "\n".join(code.values())

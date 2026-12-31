@@ -52,9 +52,16 @@ fn config_with(table: &str, create_table: bool, require_registered_targets: bool
     config_of(table, &store, require_registered_targets)
 }
 
+/// Where DynamoDB Local is. These tests create tables and write to them, so they
+/// refuse to run against anything that is not on this machine.
 fn endpoint() -> String {
-    std::env::var("DYNAMODB_ENDPOINT")
-        .expect("DYNAMODB_ENDPOINT must be set to the address of DynamoDB Local")
+    let endpoint = std::env::var("DYNAMODB_ENDPOINT")
+        .expect("DYNAMODB_ENDPOINT must be set to the address of DynamoDB Local");
+    let is_here = ["http://127.0.0.1:", "http://localhost:"]
+        .iter()
+        .any(|start| endpoint.starts_with(start));
+    assert!(is_here, "DYNAMODB_ENDPOINT must be on this machine");
+    endpoint
 }
 
 /// A configuration with these further settings for the store.
