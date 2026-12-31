@@ -2367,7 +2367,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>Attempts fail, and are made again later.</td>
         <td>
           Events that are due at the same moment share the lookup of a host, and its addresses are used again for up to 30 seconds, in a random order.
-          If a host cannot be reached, the next attempt looks it up again.
+          If a host cannot be looked up or reached, it is asked for again, but at most twice a second, however many attempts fail.
         </td>
         <td>
           AWS allows 1,024 packets per second for each network interface, which is enough for about 500 different hosts per second.

@@ -178,7 +178,7 @@ impl HttpDelivery {
                 if error.is_connect()
                     && let Some(name) = target.url.host_str()
                 {
-                    self.lookups.forget(name);
+                    self.lookups.report_unreachable(name);
                 }
                 describe(&error)
             })?;
@@ -372,6 +372,7 @@ mod tests {
     use super::*;
     use crate::clock::TokioClock;
     use crate::delivery::AllowedAddresses;
+    use crate::domain::retry_delay;
     use crate::signing::SigningKey;
     use crate::test_support::{name, seconds, test_schedule};
 
@@ -768,7 +769,8 @@ mod tests {
         assert_eq!(content_type("hello"), "text/plain; charset=utf-8");
     }
 
-    /// Its addresses may have changed, so the next attempt asks again.
+    /// Its addresses may have changed, so a retry asks again. The other attempts of
+    /// that moment do not, or a host that is down would keep the name server busy.
     #[tokio::test]
     async fn a_host_is_looked_up_again_after_it_could_not_be_reached() {
         use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
@@ -789,11 +791,24 @@ mod tests {
         drop(closed);
         let url = serve(Router::new().route("/", post(async || "ok"))).await;
         let works = url.parse::<reqwest::Url>().unwrap().port().unwrap();
-        for (port, lookups) in [(works, 1), (works, 1), (unreachable, 1), (works, 2)] {
+        let deliver = async |port: u16| {
             let schedule = schedule_to(&format!("http://some.example:{port}/"));
             let result = target.deliver(&schedule, no_slots()).await;
             assert_eq!(result.is_ok(), port == works, "{result:?}");
-            assert_eq!(LOOKUPS.load(SeqCst), lookups);
+            LOOKUPS.load(SeqCst)
+        };
+        assert_eq!([deliver(works).await, deliver(works).await], [1, 1]);
+
+        let started = Instant::now();
+        for _ in 0..100 {
+            deliver(unreachable).await;
         }
+        // A slow computer can take longer than it takes until the next lookup.
+        let most = 1 + started.elapsed().as_millis().div_ceil(500);
+        let lookups = deliver(unreachable).await;
+        assert!(u128::from(lookups) <= most + 1, "{lookups}");
+
+        tokio::time::sleep(retry_delay(1, 0.0)).await;
+        assert_eq!(deliver(works).await, lookups + 1);
     }
 }

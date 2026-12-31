@@ -24,6 +24,14 @@ const MAX_AGE: Duration = Duration::from_secs(30);
 /// lost its question or its answer on the way, and a new one can be faster.
 const MAX_JOIN_AGE: Duration = Duration::from_secs(1);
 
+/// How long an answer is used if it is a bad one: the lookup failed, or the
+/// addresses could not be reached. Otherwise every attempt to a host that is down
+/// would ask the name server, which may then have no time for other hosts.
+///
+/// This is not longer than the shortest wait before a retry. A retry therefore
+/// never gets the answer with which its last attempt has failed.
+const MAX_BAD_AGE: Duration = Duration::from_millis(500);
+
 /// Beyond this many hosts, those that are too old are removed.
 const MAX_HOSTS: usize = 100_000;
 
@@ -47,6 +55,8 @@ struct Lookup {
     started: Instant,
     /// `None` until the lookup has ended.
     result: watch::Receiver<Option<Result<Arc<[SocketAddr]>, Failed>>>,
+    /// Whether a connection to its addresses has failed.
+    is_unreachable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -92,6 +102,7 @@ impl Lookups {
         let lookup = Lookup {
             started: now,
             result,
+            is_unreachable: false,
         };
         if hosts.len() >= self.max_hosts {
             hosts.retain(|_, lookup| lookup.is_usable(now));
@@ -113,10 +124,12 @@ impl Lookups {
         lookup
     }
 
-    /// Makes the next delivery to this host look it up again, because its
-    /// addresses do not work. They may have changed.
-    pub fn forget(&self, name: &str) {
-        self.lock().remove(name);
+    /// Has the host looked up again soon, because its addresses may have
+    /// changed.
+    pub fn report_unreachable(&self, name: &str) {
+        if let Some(lookup) = self.lock().get_mut(name) {
+            lookup.is_unreachable = true;
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Lookup>> {
@@ -126,12 +139,13 @@ impl Lookups {
 
 impl Lookup {
     fn is_usable(&self, now: Instant) -> bool {
-        let age = now.duration_since(self.started);
-        match &*self.result.borrow() {
-            None => age < MAX_JOIN_AGE && self.result.has_changed().is_ok(),
-            Some(Ok(_)) => age < MAX_AGE,
-            Some(Err(Failed)) => false,
-        }
+        let max_age = match &*self.result.borrow() {
+            // Also if it has panicked, which is a bug.
+            None => MAX_JOIN_AGE,
+            Some(Ok(_)) if !self.is_unreachable => MAX_AGE,
+            Some(_) => MAX_BAD_AGE,
+        };
+        now.duration_since(self.started) < max_age
     }
 }
 
@@ -140,6 +154,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
     use super::*;
+    use crate::domain::retry_delay;
 
     fn no_slots() -> HeldSlots {
         Arc::new(())
@@ -163,12 +178,33 @@ mod tests {
 
         tokio::time::advance(MAX_AGE).await;
         assert_eq!(first("a.example").await, address(2));
-        lookups.forget("a.example");
-        assert_eq!(first("a.example").await, address(3));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_failure_is_not_used_again() {
+    async fn addresses_that_do_not_work_are_soon_looked_up_again() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let lookups = Lookups::new(|_| Ok(vec![address(CALLS.fetch_add(1, SeqCst) as u8)]));
+        let first = async || lookups.addresses("a.example", no_slots()).await.unwrap()[0];
+        assert_eq!(first().await, address(0));
+        lookups.report_unreachable("a.example");
+        // However many attempts fail in this time.
+        tokio::time::advance(MAX_BAD_AGE - Duration::from_millis(1)).await;
+        assert_eq!(first().await, address(0));
+        lookups.report_unreachable("a.example");
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(first().await, address(1));
+        // These have not failed.
+        tokio::time::advance(MAX_AGE - Duration::from_millis(1)).await;
+        assert_eq!(first().await, address(1));
+    }
+
+    #[test]
+    fn a_retry_does_not_get_the_same_bad_answer() {
+        assert!(MAX_BAD_AGE <= retry_delay(1, 0.0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_is_used_again_for_a_very_short_time() {
         static FAILS: AtomicBool = AtomicBool::new(true);
         let lookups = Lookups::new(|_| match FAILS.load(SeqCst) {
             true => Err(io::ErrorKind::NotFound.into()),
@@ -177,6 +213,9 @@ mod tests {
         let result = lookups.addresses("a.example", no_slots()).await;
         assert_eq!(result, Err(Failed));
         FAILS.store(false, SeqCst);
+        let result = lookups.addresses("a.example", no_slots()).await;
+        assert_eq!(result, Err(Failed));
+        tokio::time::advance(MAX_BAD_AGE).await;
         assert!(lookups.addresses("a.example", no_slots()).await.is_ok());
     }
 
