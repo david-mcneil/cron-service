@@ -22,7 +22,7 @@ use crate::domain::{
 use crate::metrics::{LeftOut, Metrics};
 use crate::random::Random;
 use crate::storage::{CreateOutcome, ScheduleStorage, StorageError};
-use crate::targets::Targets;
+use crate::targets::{TargetProblem, Targets};
 
 /// How often a change is tried again when something else changes the schedule at
 /// the same moment.
@@ -48,8 +48,8 @@ pub enum ServiceError {
     Request(#[from] RequestError),
     #[error(transparent)]
     Window(#[from] WindowError),
-    #[error("the target is not registered")]
-    TargetNotRegistered,
+    #[error(transparent)]
+    Target(TargetProblem),
     #[error("a schedule with this name already exists")]
     NameTaken,
     #[error("the client token was already used with different details")]
@@ -118,14 +118,15 @@ impl ScheduleService {
         client_token: Option<ClientToken>,
     ) -> Result<Schedule, ServiceError> {
         request.check_limits()?;
-        if !self.targets.is_usable(&tenant, &request.target.url).await? {
-            // The target may have been removed since the call that this one
-            // repeats.
+        let url = &request.target.url;
+        if let Some(problem) = self.targets.problem_with(&tenant, url).await? {
+            // The target may have been removed, or its host blocked, since the
+            // call that this one repeats.
             let stored = self.schedules.get(&tenant, &name, self.clock.now()).await?;
             let token = client_token.as_ref();
             return stored
                 .and_then(|stored| match_repeat(stored.schedule, &request, token).ok())
-                .ok_or(ServiceError::TargetNotRegistered);
+                .ok_or(ServiceError::Target(problem));
         }
         let now = self.clock.now();
         let first = match self.first_run(&request, now) {
@@ -185,13 +186,14 @@ impl ScheduleService {
         request: Request,
     ) -> Result<Schedule, ServiceError> {
         request.check_limits()?;
-        if !self.targets.is_usable(tenant, &request.target.url).await? {
+        let url = &request.target.url;
+        if let Some(problem) = self.targets.problem_with(tenant, url).await? {
             // As for a create call.
             let stored = self.schedules.get(tenant, name, self.clock.now()).await?;
             return stored
                 .map(|stored| stored.schedule)
                 .filter(|schedule| is_repeated_update(schedule, &request))
-                .ok_or(ServiceError::TargetNotRegistered);
+                .ok_or(ServiceError::Target(problem));
         }
         self.change(tenant, name, |current, now| {
             if is_repeated_update(current, &request) {
@@ -376,12 +378,14 @@ mod tests {
     use kv::MemoryStore;
 
     use super::*;
+    use crate::delivery::{AllowedAddresses, TargetNotAllowed, TargetPolicy};
     use crate::domain::{
-        MAX_AGE_SECONDS, MAX_INPUT_BYTES, MAX_RETRIES, MAX_URL_LENGTH, Recurrence,
+        HostAccess, MAX_AGE_SECONDS, MAX_INPUT_BYTES, MAX_RETRIES, MAX_URL_LENGTH, Recurrence,
         RegisteredTarget, Registration, State,
     };
-    use crate::storage::{TargetStorage, Trouble, TroubledStore, table_schema};
-    use crate::test_support::{name, name as test_name, seconds, test_request, test_targets};
+    use crate::host_rules::HostRules;
+    use crate::storage::{HostRuleStorage, TargetStorage, Trouble, TroubledStore, table_schema};
+    use crate::test_support::{name, name as test_name, seconds, test_request, test_targets_with};
 
     struct ManualClock(Mutex<Timestamp>);
 
@@ -412,6 +416,10 @@ mod tests {
         }
 
         fn with_targets_required(is_required: bool) -> Self {
+            Self::with(TargetPolicy::with(AllowedAddresses::Any), is_required)
+        }
+
+        fn with(policy: Arc<TargetPolicy>, is_required: bool) -> Self {
             let clock = Arc::new(ManualClock(Mutex::new(seconds(0))));
             let store = MemoryStore::new(table_schema("test")).with_clock(|| UNIX_EPOCH);
             let store = Arc::new(TroubledStore::new(store));
@@ -419,7 +427,7 @@ mod tests {
             let schedules = Arc::new(ScheduleStorage::new(store.clone(), retention));
             let random = Arc::new(Random::from_seed(1));
             let metrics = Metrics::new().unwrap();
-            let targets = Arc::new(test_targets(store.clone(), is_required));
+            let targets = Arc::new(test_targets_with(policy, store.clone(), is_required));
             let service = ScheduleService::new(
                 schedules.clone(),
                 targets,
@@ -530,7 +538,7 @@ mod tests {
     async fn a_schedule_needs_a_target_that_the_tenant_has_confirmed() {
         let fixture = Fixture::with_targets_required(true);
         let (tenant, a) = (name("acme"), name("a"));
-        let refused = Err(ServiceError::TargetNotRegistered);
+        let refused = Err(ServiceError::Target(TargetProblem::NotRegistered));
         assert_eq!(fixture.create(1000, Some("t")).await, refused);
         let found = fixture.service.get(&tenant, &a).await;
         assert_eq!(found, Err(ServiceError::NotFound));
@@ -560,6 +568,53 @@ mod tests {
         assert_eq!(fixture.create(1000, None).await, refused);
         assert_eq!(update(&test_request(seconds(1000))).await, Ok(created));
         assert_eq!(update(&test_request(seconds(2000))).await, refused);
+    }
+
+    /// The rules for URLs and the rules of the operator hold here, whoever calls.
+    #[tokio::test]
+    async fn a_schedule_needs_a_url_that_events_can_go_to() {
+        let store = Arc::new(MemoryStore::new(table_schema("test")));
+        let clock = Arc::new(ManualClock(Mutex::new(seconds(0))));
+        let random = Arc::new(Random::from_seed(1));
+        let rules = HostRules::load(HostRuleStorage::new(store), clock, random).await;
+        let rules = rules.unwrap();
+        let policy = TargetPolicy {
+            addresses: AllowedAddresses::Public,
+            blocked_addresses: Vec::new(),
+            hosts: rules.known(),
+            only_allowed_hosts: false,
+        };
+        let fixture = Fixture::with(Arc::new(policy), false);
+        let (tenant, a) = (name("acme"), name("a"));
+        let created = fixture.create(1000, Some("t")).await.unwrap();
+        let refused = |reason| Err(ServiceError::Target(TargetProblem::NotAllowed(reason)));
+        let update = async |request: Request| fixture.service.update(&tenant, &a, request).await;
+
+        for (url, reason) in [
+            ("http://example.com/", TargetNotAllowed::Scheme),
+            ("https://user@example.com/", TargetNotAllowed::Credentials),
+            ("https://*.example.com/", TargetNotAllowed::InvalidHost),
+            ("https://10.0.0.1/", TargetNotAllowed::Address),
+        ] {
+            let mut request = test_request(seconds(1000));
+            request.target.url = url.parse().unwrap();
+            assert_eq!(update(request.clone()).await, refused(reason.clone()));
+            let create = fixture
+                .service
+                .create(tenant.clone(), name("b"), request, None);
+            assert_eq!(create.await, refused(reason));
+        }
+
+        let host = "example.com".try_into().unwrap();
+        rules.set(host, HostAccess::Blocked).await.unwrap();
+        // Calls that were accepted before can only be repeated.
+        assert_eq!(fixture.create(1000, Some("t")).await, Ok(created.clone()));
+        let blocked = refused(TargetNotAllowed::Host);
+        assert_eq!(fixture.create(1000, None).await, blocked);
+        assert_eq!(update(test_request(seconds(1000))).await, Ok(created));
+        assert_eq!(update(test_request(seconds(2000))).await, blocked);
+        let found = fixture.service.get(&tenant, &name("b")).await;
+        assert_eq!(found, Err(ServiceError::NotFound));
     }
 
     #[tokio::test]

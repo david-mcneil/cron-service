@@ -31,14 +31,12 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
 use crate::api_keys::ApiKeys;
-use crate::delivery::TargetPolicy;
 use crate::domain::{KeyHash, MAX_INPUT_BYTES, Name};
 use crate::host_rules::HostRules;
 use crate::metrics::Metrics;
 use crate::rate_limit::RateLimits;
 use crate::service::ScheduleService;
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
-use crate::signing::Signer;
 use crate::slots::{Slot, Slots};
 use crate::targets::Targets;
 
@@ -128,8 +126,6 @@ pub struct Dependencies {
     pub host_rules: Arc<HostRules>,
     /// The keys for the routes under `/admin`.
     pub admin_keys: HashSet<KeyHash>,
-    pub target_policy: Arc<TargetPolicy>,
-    pub signer: Arc<Signer>,
     pub targets: Arc<Targets>,
     pub metrics: Metrics,
 }
@@ -139,8 +135,6 @@ struct Api {
     keys: Arc<ApiKeys>,
     host_rules: Arc<HostRules>,
     admin_keys: HashSet<KeyHash>,
-    target_policy: Arc<TargetPolicy>,
-    signer: Arc<Signer>,
     targets: Arc<Targets>,
     request_timeout: Duration,
     rate_limits: RateLimits<Name>,
@@ -155,8 +149,6 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         keys,
         host_rules,
         admin_keys,
-        target_policy,
-        signer,
         targets,
         metrics,
     } = dependencies;
@@ -165,8 +157,6 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         keys,
         host_rules,
         admin_keys,
-        target_policy,
-        signer,
         targets,
         request_timeout: settings.request_timeout,
         service,
@@ -333,8 +323,7 @@ async fn create_schedule(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
-    let (request, client_token) =
-        ScheduleRequestBody::parse(&read_body(body)?)?.into_request(&api.target_policy)?;
+    let (request, client_token) = ScheduleRequestBody::parse(&read_body(body)?)?.into_request()?;
     let schedule = api
         .service
         .create(tenant, name, request, client_token)
@@ -350,7 +339,7 @@ async fn update_schedule(
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
     let body = ScheduleRequestBody::parse(&read_body(body)?)?;
-    let request = body.into_update(&api.target_policy)?;
+    let request = body.into_update()?;
     let schedule = api.service.update(&tenant, &name, request).await?;
     Ok(Json(schedule.into()))
 }
@@ -391,8 +380,8 @@ async fn list_signing_secrets(
     Extension(tenant): Extension<Name>,
     query: Result<Query<SigningSecretsQuery>, QueryRejection>,
 ) -> Result<Json<SigningSecretsBody>, ApiError> {
-    let url = read_query(query)?.parse(&api.target_policy)?;
-    let secrets = api.signer.secrets(&tenant, &url);
+    let url = read_query(query)?.parse()?;
+    let secrets = api.targets.signing_secrets(&tenant, &url)?;
     Ok(Json(SigningSecretsBody::from(secrets)))
 }
 

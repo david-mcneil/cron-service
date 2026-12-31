@@ -29,7 +29,7 @@ How the code has to be built. Each principle says what breaks without it, and wh
 | P-STR-5 | The JSON of the API and the stored form are separate types. | Neither can change without the other. | Review |
 | P-STR-6 | `kv` promises only what DynamoDB, Firestore, Cosmos DB and Postgres can all do. | Moving to another cloud means a rewrite. | `conforms`, `rejects_keys_that_are_not_portable`. Only DynamoDB and the in-memory store have been tried. |
 | P-STR-7 | A module exists because something can change behind it. Its comment says what. | Layers that only pass calls on. | Review |
-| P-STR-8 | A rule about schedules, targets, API keys or hosts is applied in the module that `api` calls, or in `domain`. `api` itself only translates between HTTP and their types, and decides who may call and how often. | Code that calls the module some other way skips the rule, and nobody notices. | A test for each rule that calls the module without HTTP (T-KIND-10), such as `a_schedule_needs_a_target_that_the_tenant_has_confirmed` and `a_request_beyond_a_limit_is_refused`; review. |
+| P-STR-8 | A rule about schedules, targets, API keys or hosts is applied in the module that `api` calls, or in `domain`. `api` itself only translates between HTTP and their types, and decides who may call and how often. It does not use `delivery`, which has the rules for URLs. | Code that calls the module some other way skips the rule, and nobody notices. | A test for each rule that calls the module without HTTP (T-KIND-10), such as `a_schedule_needs_a_target_that_the_tenant_has_confirmed`, `a_schedule_needs_a_url_that_events_can_go_to` and `a_request_beyond_a_limit_is_refused`; review. |
 | P-STR-9 | HTTP, the names in the JSON of the API, and the `kv` crate are each known only to the files that deal with them. A message that names a call of the API gets that name from `api`. | A change of the protocol or of the store reaches modules that have nothing to do with it. | `check.py`, which has the list of files |
 | P-STR-10 | A module uses only what the [table below](#which-module-uses-which) names for it. | A dependency that nobody decided on slips in, and two parts can no longer be changed separately. | `check.py` |
 
@@ -39,7 +39,7 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 
 | Module | Uses |
 |---|---|
-| `api` | `api_keys`, `delivery`, `domain`, `host_rules`, `metrics`, `rate_limit`, `service`, `settings`, `signing`, `slots`, `storage::AddKeyOutcome`, `storage::StorageError`, `targets` |
+| `api` | `api_keys`, `domain`, `host_rules`, `metrics`, `rate_limit`, `service`, `settings`, `signing`, `slots`, `storage::AddKeyOutcome`, `storage::StorageError`, `targets` |
 | `api_keys` | `clock`, `domain`, `random`, `storage` |
 | `clock` | `domain` |
 | `connections` | Nothing |
@@ -57,7 +57,7 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 | `signing` | `domain` |
 | `slots` | Nothing |
 | `storage` | `domain` |
-| `targets` | `clock`, `delivery`, `domain`, `random`, `rate_limit`, `slots`, `storage` |
+| `targets` | `clock`, `delivery`, `domain`, `random`, `rate_limit`, `signing`, `slots`, `storage` |
 
 ## Code
 

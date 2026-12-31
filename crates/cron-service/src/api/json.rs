@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::error::ApiError;
-use crate::delivery::TargetPolicy;
 use crate::domain::{
     ClientToken, EventId, ListPosition, Listed, Name, PastRun, Recurrence, Request, RetryPolicy,
     Rule, Schedule, SchedulePage, State, Target, Timestamp, Timing, Window, Zone,
@@ -90,8 +89,8 @@ impl ScheduleRequestBody {
     }
 
     /// Returns the request of an update.
-    pub fn into_update(self, policy: &TargetPolicy) -> Result<Request, ApiError> {
-        match self.into_request(policy)? {
+    pub fn into_update(self) -> Result<Request, ApiError> {
+        match self.into_request()? {
             (request, None) => Ok(request),
             (_, Some(_)) => Err(invalid(
                 "ClientToken is only for creating a schedule; an update can be repeated without it",
@@ -100,10 +99,7 @@ impl ScheduleRequestBody {
     }
 
     /// Returns the request and the client token.
-    pub fn into_request(
-        self,
-        policy: &TargetPolicy,
-    ) -> Result<(Request, Option<ClientToken>), ApiError> {
+    pub fn into_request(self) -> Result<(Request, Option<ClientToken>), ApiError> {
         let zone = match &self.schedule_expression_timezone {
             Some(name) => Zone::try_from(name.clone())
                 .map_err(|error| invalid(format!("ScheduleExpressionTimezone: {error}")))?,
@@ -117,7 +113,7 @@ impl ScheduleRequestBody {
             timing: self.timing(&zone)?,
             zone,
             retry: self.target.retry_policy.to_policy(),
-            target: self.target.parse(policy)?,
+            target: self.target.parse()?,
         };
         Ok((request, client_token))
     }
@@ -213,22 +209,17 @@ impl FlexibleTimeWindow {
 }
 
 impl TargetBody {
-    fn parse(self, policy: &TargetPolicy) -> Result<Target, ApiError> {
+    fn parse(self) -> Result<Target, ApiError> {
         Ok(Target {
-            url: parse_url(&self.url, policy)?,
+            url: parse_url(&self.url)?,
             input: self.input,
         })
     }
 }
 
-pub fn parse_url(text: &str, policy: &TargetPolicy) -> Result<Url, ApiError> {
-    let url = text
-        .parse()
-        .map_err(|_| invalid("Url is not a valid URL"))?;
-    policy
-        .check_url(&url)
-        .map_err(|error| invalid(error.to_string()))?;
-    Ok(url)
+/// Whether events can go to the URL is checked in `targets`.
+pub fn parse_url(text: &str) -> Result<Url, ApiError> {
+    text.parse().map_err(|_| invalid("Url is not a valid URL"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -238,8 +229,8 @@ pub struct SigningSecretsQuery {
 }
 
 impl SigningSecretsQuery {
-    pub fn parse(&self, policy: &TargetPolicy) -> Result<Url, ApiError> {
-        parse_url(&self.url, policy)
+    pub fn parse(&self) -> Result<Url, ApiError> {
+        parse_url(&self.url)
     }
 }
 
@@ -534,7 +525,6 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::delivery::AllowedAddresses;
     use crate::domain::Run;
     use crate::test_support::{test_request, test_schedule};
 
@@ -556,7 +546,7 @@ mod tests {
 
     fn parse(body: &Value) -> Result<(Request, Option<ClientToken>), String> {
         ScheduleRequestBody::parse(body.to_string().as_bytes())
-            .and_then(|body| body.into_request(&TargetPolicy::with(AllowedAddresses::Public)))
+            .and_then(ScheduleRequestBody::into_request)
             .map_err(|error| match error {
                 ApiError::Validation(message) => message,
                 other => panic!("unexpected error {other:?}"),
@@ -707,7 +697,6 @@ mod tests {
         assert!(error_with("/ClientToken", json!("a b")).contains("ClientToken"));
         assert!(error_with("/ClientToken", json!("")).contains("ClientToken"));
         assert!(error_with("/Target/Url", json!("nonsense")).contains("Url"));
-        assert!(error_with("/Target/Url", json!("https://10.0.0.1/")).contains("public"));
     }
 
     #[test]

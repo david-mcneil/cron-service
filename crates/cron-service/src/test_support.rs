@@ -59,6 +59,14 @@ pub fn test_schedule(schedule_name: &str) -> Schedule {
 /// whether events can go only to targets that are registered.
 pub fn test_targets(store: Arc<dyn KvStore>, is_required: bool) -> Targets {
     let policy = TargetPolicy::with(AllowedAddresses::Any);
+    test_targets_with(policy, store, is_required)
+}
+
+pub fn test_targets_with(
+    policy: Arc<TargetPolicy>,
+    store: Arc<dyn KvStore>,
+    is_required: bool,
+) -> Targets {
     let clock = Arc::new(TokioClock::starting_at(seconds(1000)));
     let random = Arc::new(Random::from_seed(1));
     let settings = Settings {

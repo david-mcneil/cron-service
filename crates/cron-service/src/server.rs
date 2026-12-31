@@ -135,7 +135,6 @@ impl Server {
         ));
 
         let drain_timeout = config.dispatcher.drain_timeout;
-        let signer = Arc::new(Signer::new(config.signing_keys));
         let http = HttpDelivery::new(
             &delivery::Settings {
                 timeout: config.delivery.timeout,
@@ -143,7 +142,7 @@ impl Server {
             },
             delivery::Dependencies {
                 policy: target_policy.clone(),
-                signer: signer.clone(),
+                signer: Arc::new(Signer::new(config.signing_keys)),
                 clock: clock.clone(),
                 random: random.clone(),
             },
@@ -152,7 +151,7 @@ impl Server {
         let targets = Arc::new(Targets::new(
             TargetStorage::new(store.clone()),
             http.clone(),
-            target_policy.clone(),
+            target_policy,
             config.delivery.require_registered_targets,
             clock.clone(),
             random.clone(),
@@ -183,8 +182,6 @@ impl Server {
                 keys: keys.clone(),
                 host_rules: host_rules.clone(),
                 admin_keys: config.admin_keys,
-                target_policy,
-                signer,
                 targets,
                 metrics,
             },

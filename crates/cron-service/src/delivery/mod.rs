@@ -18,7 +18,7 @@ pub use http::{
     Dependencies, HttpDelivery, IDEMPOTENCY_KEY, SCHEDULE_ATTEMPT, SCHEDULE_NAME, SCHEDULE_TIME,
     Settings,
 };
-pub use policy::{AllowedAddresses, TargetPolicy};
+pub use policy::{AllowedAddresses, TargetNotAllowed, TargetPolicy};
 
 /// Something that can deliver events. Another kind of target, such as a queue,
 /// is another implementation of this trait.

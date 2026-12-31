@@ -18,13 +18,14 @@ use reqwest::header::{CONNECTION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderVal
 use reqwest::{Client, Response, StatusCode, redirect, retry};
 use serde::de::IgnoredAny;
 use tokio::time::Instant;
+use url::Url;
 
 use super::lookup::{Failed, LookUp, Lookups, look_up};
 use super::{Deliver, DeliveryError, HeldSlots, TargetPolicy};
 use crate::clock::Clock;
 use crate::domain::{Name, Schedule, Target};
 use crate::random::Random;
-use crate::signing::{Message, Signer};
+use crate::signing::{Message, Signer, SigningSecret};
 
 pub const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
 pub const SCHEDULE_NAME: HeaderName = HeaderName::from_static("x-schedule-name");
@@ -134,6 +135,11 @@ impl HttpDelivery {
             kept_hosts: KeptHosts::default(),
             lookups,
         })
+    }
+
+    /// The secrets with which the target at `url` can check what is sent to it.
+    pub fn secrets(&self, tenant: &Name, url: &Url) -> Vec<SigningSecret> {
+        self.signer.secrets(tenant, url)
     }
 
     /// Sends a signed request once.

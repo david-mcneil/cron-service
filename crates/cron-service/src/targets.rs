@@ -14,10 +14,11 @@ use tokio::time::Instant;
 use url::Url;
 
 use crate::clock::Clock;
-use crate::delivery::{DeliveryError, HttpDelivery, TargetPolicy};
+use crate::delivery::{DeliveryError, HttpDelivery, TargetNotAllowed, TargetPolicy};
 use crate::domain::{Host, HostAccess, KeyHash, Name, RegisteredTarget, Registration, Target};
 use crate::random::Random;
 use crate::rate_limit::RateLimits;
+use crate::signing::SigningSecret;
 use crate::slots::{Slot, Slots};
 use crate::storage::{StorageError, TargetStorage};
 
@@ -65,8 +66,20 @@ pub struct Targets {
     random: Arc<Random>,
 }
 
+/// Why a tenant may not send events to a URL.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TargetProblem {
+    /// No tenant may.
+    #[error(transparent)]
+    NotAllowed(#[from] TargetNotAllowed),
+    #[error("the target is not registered")]
+    NotRegistered,
+}
+
 #[derive(Debug, Error)]
 pub enum TargetError {
+    #[error(transparent)]
+    NotAllowed(#[from] TargetNotAllowed),
     /// Many targets refuse what they do not know. The code may be in their logs
     /// all the same.
     #[error(
@@ -121,16 +134,35 @@ impl Targets {
         }
     }
 
-    /// Whether the tenant may send events to a URL. A host that the operator has
-    /// allowed needs no proof. It can belong to a service that shows its users
-    /// nothing of what it receives.
-    pub async fn is_usable(&self, tenant: &Name, url: &Url) -> Result<bool, StorageError> {
+    /// Why the tenant may not send events to a URL, or `None` if it may. A host
+    /// that the operator has allowed needs no proof. It can belong to a service
+    /// that shows its users nothing of what it receives.
+    pub async fn problem_with(
+        &self,
+        tenant: &Name,
+        url: &Url,
+    ) -> Result<Option<TargetProblem>, StorageError> {
+        if let Err(error) = self.policy.check_url(url) {
+            return Ok(Some(error.into()));
+        }
         if !self.is_required || self.policy.hosts.access_to(url) == Some(HostAccess::Allowed) {
-            return Ok(true);
+            return Ok(None);
         }
         let targets = self.list(tenant).await?;
         let is_covered = |target: &RegisteredTarget| target.is_confirmed() && target.covers(url);
-        Ok(targets.iter().any(is_covered))
+        let is_registered = targets.iter().any(is_covered);
+        Ok((!is_registered).then_some(TargetProblem::NotRegistered))
+    }
+
+    /// The secrets with which the target at `url` can check that an event is
+    /// genuine.
+    pub fn signing_secrets(
+        &self,
+        tenant: &Name,
+        url: &Url,
+    ) -> Result<Vec<SigningSecret>, TargetProblem> {
+        self.policy.check_url(url)?;
+        Ok(self.delivery.secrets(tenant, url))
     }
 
     /// Sends a code to a URL, unless it is confirmed already. The message says to
@@ -141,6 +173,7 @@ impl Targets {
         mut url: Url,
         confirm_call: &str,
     ) -> Result<RegisteredTarget, TargetError> {
+        self.policy.check_url(&url)?;
         // It is never sent, so it would only make the same URL look different.
         url.set_fragment(None);
         let tenant_slot = self.tenant_slots.try_take(tenant);
@@ -234,6 +267,7 @@ impl Targets {
         mut url: Url,
         code: &str,
     ) -> Result<RegisteredTarget, TargetError> {
+        self.policy.check_url(&url)?;
         url.set_fragment(None);
         let stored = self.storage.get(tenant, &url, self.clock.now()).await?;
         let stored = stored.ok_or(TargetError::WrongCode)?;
@@ -259,7 +293,8 @@ impl Targets {
         self.storage.list(tenant, self.clock.now()).await
     }
 
-    /// Later schedules cannot use the target. Those that exist go on.
+    /// Later schedules cannot use the target. Those that exist go on. A target can
+    /// be removed even if its host has been blocked since.
     pub async fn remove(&self, tenant: &Name, mut url: Url) -> Result<(), StorageError> {
         url.set_fragment(None);
         self.storage.remove(tenant, &url).await
@@ -289,8 +324,9 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::delivery::AllowedAddresses;
     use crate::storage::{Trouble, TroubledStore, table_schema};
-    use crate::test_support::{name, seconds, test_targets};
+    use crate::test_support::{name, seconds, test_targets, test_targets_with};
 
     const CONFIRM_CALL: &str = "a call";
 
@@ -310,6 +346,24 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         format!("http://{address}/{path}").parse().unwrap()
+    }
+
+    /// No other code has to check it first.
+    #[tokio::test]
+    async fn a_url_that_events_cannot_go_to_is_no_target() {
+        let store = Arc::new(MemoryStore::new(table_schema("test")));
+        let policy = TargetPolicy::with(AllowedAddresses::Public);
+        let (targets, tenant) = (test_targets_with(policy, store, true), name("a"));
+        for url in ["http://example.com/", "https://10.0.0.1/"] {
+            let url: Url = url.parse().unwrap();
+            let registered = targets.register(&tenant, url.clone(), CONFIRM_CALL).await;
+            assert!(matches!(registered, Err(TargetError::NotAllowed(_))));
+            let confirmed = targets.confirm(&tenant, url.clone(), "code").await;
+            assert!(matches!(confirmed, Err(TargetError::NotAllowed(_))));
+            assert!(targets.signing_secrets(&tenant, &url).is_err());
+            targets.remove(&tenant, url).await.unwrap();
+        }
+        assert_eq!(targets.list(&tenant).await, Ok(vec![]));
     }
 
     #[tokio::test]

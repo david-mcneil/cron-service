@@ -84,7 +84,7 @@ pub async fn register(
     let more = REQUESTS_PER_CODE - 1;
     api.rate_limits.charge(&tenant, more, Instant::now());
     let body: TargetUrl = parse(body)?;
-    let url = parse_url(&body.url, &api.target_policy)?;
+    let url = parse_url(&body.url)?;
     let target = api.targets.register(&tenant, url, CONFIRM_CALL).await?;
     Ok(Json(target.into()))
 }
@@ -95,7 +95,7 @@ pub async fn confirm(
     body: Body,
 ) -> Result<Json<TargetBody>, ApiError> {
     let body: ConfirmBody = parse(body)?;
-    let url = parse_url(&body.url, &api.target_policy)?;
+    let url = parse_url(&body.url)?;
     let target = api.targets.confirm(&tenant, url, &body.code).await?;
     Ok(Json(target.into()))
 }
@@ -115,11 +115,7 @@ pub async fn remove(
     Extension(tenant): Extension<Name>,
     query: Result<Query<TargetUrl>, QueryRejection>,
 ) -> Result<StatusCode, ApiError> {
-    // One whose host has been blocked since can be removed, too.
-    let url = read_query(query)?.url;
-    let url = url
-        .parse()
-        .map_err(|_| ApiError::Validation("Url is not a valid URL".to_owned()))?;
+    let url = parse_url(&read_query(query)?.url)?;
     api.targets.remove(&tenant, url).await?;
     Ok(StatusCode::NO_CONTENT)
 }

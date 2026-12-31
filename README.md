@@ -211,7 +211,7 @@ curl -X PUT "$server/admin/hosts/example.com" -H "Authorization: Bearer $admin_k
 ```
 
 - A rule covers the host, on every port, and all names below it. If several rules match, the most specific one counts. With `example.com` blocked and `hooks.example.com` allowed, events can go to the second only.
-- A schedule with a blocked host is refused with status 400. One that was accepted earlier fails at its next attempt, without a retry. A recurring schedule goes on, and each of its runs fails.
+- A schedule with a blocked host is refused with status 400, unless the call repeats one that was accepted before. One that was accepted earlier fails at its next attempt, without a retry. A recurring schedule goes on, and each of its runs fails.
 - `GET /admin/hosts` lists all rules, and `DELETE /admin/hosts/{host}` removes one. The server that handles a call applies it at once, and the others follow within about a minute.
 - With `delivery.only_allowed_hosts = true`, a host needs a rule that allows it.
 - Nobody has to [register a target](#registering-a-target) on a host that a rule allows. Anybody with an API key can then send events to every URL there, so allow only hosts where the URL itself is a secret, or which can deal with that.

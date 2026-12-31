@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::domain::{MAX_AGE_SECONDS, MAX_INPUT_BYTES, MAX_RETRIES, RequestError};
 use crate::service::ServiceError;
 use crate::storage::StorageError;
-use crate::targets::TargetError;
+use crate::targets::{TargetError, TargetProblem};
 
 /// Everything the API can answer besides success. The codes follow
 /// EventBridge Scheduler where it has one for the case.
@@ -52,10 +52,7 @@ impl From<ServiceError> for ApiError {
         match &error {
             ServiceError::Request(error) => Self::Validation(describe(*error)),
             ServiceError::Window(_) => Self::Validation(error.to_string()),
-            ServiceError::TargetNotRegistered => Self::Validation(format!(
-                "{error}; register its URL or one above it with POST /targets, and confirm it \
-                 with the code that is sent there"
-            )),
+            ServiceError::Target(problem) => problem.clone().into(),
             ServiceError::NotFound => Self::NotFound(error.to_string()),
             ServiceError::NameTaken
             | ServiceError::TokenReused
@@ -88,10 +85,21 @@ fn describe(error: RequestError) -> String {
     }
 }
 
+impl From<TargetProblem> for ApiError {
+    fn from(problem: TargetProblem) -> Self {
+        let mut message = problem.to_string();
+        if problem == TargetProblem::NotRegistered {
+            message += "; register its URL or one above it with POST /targets, and confirm it \
+                        with the code that is sent there";
+        }
+        Self::Validation(message)
+    }
+}
+
 impl From<TargetError> for ApiError {
     fn from(error: TargetError) -> Self {
         match error {
-            TargetError::NotAccepted(_) | TargetError::TooMany => {
+            TargetError::NotAllowed(_) | TargetError::NotAccepted(_) | TargetError::TooMany => {
                 Self::Validation(error.to_string())
             }
             TargetError::WrongCode => {
