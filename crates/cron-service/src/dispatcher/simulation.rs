@@ -785,7 +785,8 @@ async fn events_start_on_time() {
     let attempts = world.target.attempts.lock().unwrap();
     assert_eq!(attempts.len(), 60);
     for attempt in attempts.iter() {
-        let due_at = seconds(attempt.tenant.as_str()["tenant-".len()..].parse().unwrap());
+        let due_at = attempt.tenant.as_str().strip_prefix("tenant-").unwrap();
+        let due_at = seconds(due_at.parse().unwrap());
         let delay = attempt.started.since(due_at);
         // Two store calls, to read the schedule and to claim it.
         assert!(
@@ -821,7 +822,8 @@ async fn a_slow_shard_does_not_delay_the_others() {
     assert!(left > 0);
     assert_eq!(attempts.len() + left, 200);
     for attempt in attempts.iter() {
-        let due_at = seconds(attempt.tenant.as_str()["tenant-".len()..].parse().unwrap());
+        let due_at = attempt.tenant.as_str().strip_prefix("tenant-").unwrap();
+        let due_at = seconds(due_at.parse().unwrap());
         let delay = attempt.started.since(due_at);
         assert!(delay < Duration::from_millis(200), "{attempt:?}");
     }
@@ -1782,7 +1784,7 @@ fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Time
     }
     // While nothing fails, no run is left out.
     let Timing::Recurring(recurrence) = &schedule.request.timing else {
-        unreachable!();
+        panic!("it is recurring");
     };
     let next = |time| recurrence.next_after(time, schedule.timing_since, &schedule.request.zone);
     let runs = std::iter::successors(next(calm.0), |time| next(*time));

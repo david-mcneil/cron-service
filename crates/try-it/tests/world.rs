@@ -1,6 +1,10 @@
 //! Checks that the world of the page behaves as the guides in the page say.
 
-#![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
+#![expect(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "a test fails by panicking"
+)]
 
 use serde_json::{Value, json};
 

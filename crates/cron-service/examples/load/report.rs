@@ -38,6 +38,10 @@ impl Report {
         for after in &first {
             *arrivals.entry(after / STEP_MS * STEP_MS).or_default() += 1;
         }
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "it is not empty, and a part is at most 1"
+        )]
         let part = |part: f64| first[((first.len() - 1) as f64 * part) as usize];
         let repeated = received.values().filter(|times| times.len() > 1).count();
         // The servers know when each event was due, also within a window.

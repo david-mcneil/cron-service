@@ -298,7 +298,7 @@ mod tests {
         let noon = at(noon);
         std::iter::successors(next(noon), |time| next(*time))
             .take_while(|time| time.since(noon).as_secs() < 24 * 60 * 60)
-            .map(|time| time.format_utc()[11..16].to_owned())
+            .map(|time| time.format_utc().get(11..16).unwrap().to_owned())
             .collect()
     }
 

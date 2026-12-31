@@ -1160,7 +1160,7 @@ mod tests {
     fn a_missed_run_that_is_too_old_is_left_out() {
         let mut schedule = recurring();
         let Timing::Recurring(recurrence) = &mut schedule.request.timing else {
-            unreachable!();
+            panic!("it is recurring");
         };
         recurrence.rule = "rate(1 day)".to_owned().try_into().unwrap();
         // The oldest that an event may be is an hour.
@@ -1195,7 +1195,7 @@ mod tests {
 
         // All that remain are too old, so the schedule ends without them.
         let Timing::Recurring(recurrence) = &mut schedule.request.timing else {
-            unreachable!();
+            panic!("it is recurring");
         };
         recurrence.end = Some(seconds(NOW + 900));
         let ended = after(&schedule, claim(), NOW + 10_000);
@@ -1221,7 +1221,7 @@ mod tests {
 
         // The last run, after one that failed in another way.
         let Timing::Recurring(recurrence) = &mut schedule.request.timing else {
-            unreachable!();
+            panic!("it is recurring");
         };
         recurrence.end = Some(seconds(NOW + 300));
         let first = after(&schedule, claim(), NOW + 5);
@@ -1234,7 +1234,7 @@ mod tests {
     fn the_last_run_decides_how_a_schedule_ends() {
         let mut schedule = recurring();
         let Timing::Recurring(recurrence) = &mut schedule.request.timing else {
-            unreachable!();
+            panic!("it is recurring");
         };
         recurrence.end = Some(seconds(NOW + 299));
         let only = after(&schedule, claim(), NOW + 5);

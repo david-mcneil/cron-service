@@ -7,6 +7,7 @@
 mod api_key;
 mod client_token;
 mod cron;
+mod hex;
 mod host;
 mod id;
 mod name;
@@ -21,6 +22,7 @@ mod zone;
 
 pub use api_key::{ApiKey, KeyHash};
 pub use client_token::ClientToken;
+pub use hex::parse_32_bytes;
 pub use host::{Host, HostAccess, HostRule};
 pub use id::{ClaimId, EventId, ScheduleId, ServerId};
 pub use name::Name;

@@ -117,7 +117,7 @@ impl ApiKeys {
     /// Replaces a part with what the table has, or leaves it alone if not all
     /// of that can be read.
     async fn refresh(&self, number: u8) -> Result<(), StorageError> {
-        let part = &self.parts[usize::from(number)];
+        let part = self.part(number);
         let _changing = part.changing.lock().await;
         let keys = self.storage.list(number).await?;
         let read = keys.into_iter().map(|key| (key.hash, key.tenant)).collect();
@@ -126,7 +126,12 @@ impl ApiKeys {
     }
 
     fn part_of(&self, hash: &KeyHash) -> &Part {
-        &self.parts[usize::from(ApiKeyStorage::part_of(hash))]
+        self.part(ApiKeyStorage::part_of(hash))
+    }
+
+    #[expect(clippy::indexing_slicing, reason = "there are `KEY_PARTS` parts")]
+    fn part(&self, number: u8) -> &Part {
+        &self.parts[usize::from(number)]
     }
 }
 

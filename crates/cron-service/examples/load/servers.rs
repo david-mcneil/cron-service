@@ -84,6 +84,7 @@ impl Servers {
     }
 
     /// The server for one tenant. All of them accept calls.
+    #[expect(clippy::indexing_slicing, reason = "there is at least one server")]
     pub fn url_of(&self, tenant: usize) -> &str {
         &self.urls[tenant % self.urls.len()]
     }

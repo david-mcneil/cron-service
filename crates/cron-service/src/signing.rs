@@ -17,7 +17,7 @@ use sha2::Sha256;
 use thiserror::Error;
 use url::Url;
 
-use crate::domain::{Name, Timestamp};
+use crate::domain::{Name, Timestamp, parse_32_bytes};
 
 /// Makes the secrets different from everything else that the same key might be
 /// used for one day.
@@ -93,18 +93,7 @@ impl TryFrom<&str> for SigningKey {
     type Error = InvalidSigningKey;
 
     fn try_from(text: &str) -> Result<Self, InvalidSigningKey> {
-        let digits = text.as_bytes();
-        let mut key = [0; 32];
-        if digits.len() != 2 * key.len() {
-            return Err(InvalidSigningKey);
-        }
-        for (byte, pair) in key.iter_mut().zip(digits.as_chunks::<2>().0) {
-            for &digit in pair {
-                let digit = char::from(digit).to_digit(16).ok_or(InvalidSigningKey)?;
-                *byte = *byte << 4 | digit as u8;
-            }
-        }
-        Ok(Self(key))
+        parse_32_bytes(text).map(Self).ok_or(InvalidSigningKey)
     }
 }
 

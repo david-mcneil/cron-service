@@ -442,7 +442,9 @@ async fn index_entries_carry_the_included_attributes(store: &dyn KvStore) {
         let deadline = tokio::time::Instant::now() + INDEX_DEADLINE;
         loop {
             let entries = store.query_index(&query).await.unwrap().entries;
-            if entries.len() == 1 && entries[0].included == expected {
+            if let [entry] = entries.as_slice()
+                && entry.included == expected
+            {
                 break;
             }
             assert!(

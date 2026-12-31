@@ -306,7 +306,7 @@ impl Search {
             Change::End { claimed, answer } => {
                 let claimed = &self.schedules[usize::from(claimed)];
                 let State::Delivering { claim_id, .. } = &claimed.progress.state else {
-                    unreachable!("only a claimed schedule is attempted");
+                    panic!("only a claimed schedule is attempted");
                 };
                 let error = "an error".to_owned();
                 let outcome = match answer {
@@ -332,7 +332,7 @@ impl Search {
             Change::Call(call) => schedule.check_update().ok().map(|()| match call {
                 Call::NewTimes => with_new_times(schedule, at(now), 1),
                 Call::NewTimesAgain => with_new_times(schedule, at(now), 0),
-                Call::Cancel => unreachable!("is no update"),
+                Call::Cancel => panic!("is no update"),
                 Call::FewerRetries => {
                     let mut request = schedule.request.clone();
                     request.retry.max_retries = 0;

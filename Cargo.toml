@@ -27,6 +27,13 @@ unwrap_used = "warn"
 expect_used = "warn"
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
+# Nothing outside tests can panic. `clippy.toml` leaves out the tests.
+indexing_slicing = "warn"
+panic = "warn"
+string_slice = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
 
 # The simulations go through hours of simulated time. Without this, the tests
 # take minutes.

@@ -69,7 +69,7 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 | ID | Principle | Without it | Checked by |
 |---|---|---|---|
 | P-CODE-1 | Time and random numbers come from `Clock` and `Random`. | A failed simulation cannot be repeated. | `check.py`, `a_seed_always_gives_the_same_run` |
-| P-CODE-2 | No `unsafe`, and no `unwrap` or `expect` outside tests. The one exception is the attribute that gives the functions of `crates/try-it` a name for the page. | A panic takes a task or a server down. | Lints in the `Cargo.toml` files |
+| P-CODE-2 | No `unsafe`. Outside tests, also nothing that stops with a panic: no `unwrap` or `expect`, no `panic!`, `unreachable!` or `todo!`, and no index or range into a list or a text. What can never fail, such as an index that is always in range, may stay, with the reason in an `#[expect]`. The one exception for `unsafe` is the attribute that gives the functions of `crates/try-it` a name for the page. | A panic takes a task or a server down. | Lints in the `Cargo.toml` files |
 | P-CODE-3 | Different things have different types, even if both are text. | One ID is passed where another is meant. | The compiler, review |
 | P-CODE-4 | Nothing that blocks runs on a thread that runs tasks. | One slow call holds up everything on that thread. | Review |
 | P-CODE-5 | Every task has a permit or an owner that waits for it, and can be dropped at any moment. | Tasks pile up, or stopping loses work. | Review |

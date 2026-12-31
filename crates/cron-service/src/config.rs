@@ -340,12 +340,14 @@ mod tests {
         let text = example_text();
         for (name, part) in [("admin_keys", "abababab"), ("signing_keys", "cdcdcdcd")] {
             let start = text.find(&format!("\n{name} = [")).unwrap() + 1;
-            let end = start + text[start..].find(']').unwrap() + 1;
-            let line = text[..start].lines().count() + 1;
+            let (before, rest) = text.split_at(start);
+            let end = start + rest.find(']').unwrap() + 1;
+            let line = before.lines().count() + 1;
             let mut errors = 0;
             for place in start..end {
                 for other in ["", " ", "\"", "'", "[", "]", "=", ",", ".", "#", "\\", "\n"] {
-                    let changed = format!("{}{other}{}", &text[..place], &text[place + 1..]);
+                    let mut changed = text.clone();
+                    changed.replace_range(place..=place, other);
                     if let Err(error) = Config::parse(&changed) {
                         let error = error.to_string();
                         assert!(!error.contains(part), "{error}");
@@ -356,8 +358,8 @@ mod tests {
             assert!(errors > 500, "{errors}");
 
             let with = |value: &str| {
-                let value = value.replace("KEY", &part.repeat(8));
-                let changed = format!("{}{value}{}", &text[..start], &text[end..]);
+                let mut changed = text.clone();
+                changed.replace_range(start..end, &value.replace("KEY", &part.repeat(8)));
                 Config::parse(&changed).unwrap_err().to_string()
             };
             let message = with(&format!("{name} = \"KEY\""));
@@ -434,7 +436,8 @@ mod tests {
         let start = example.find("\n[store]").unwrap();
         let end = example.find("\n[api]").unwrap();
         let with_store = |store: &str| {
-            let text = format!("{}\n{store}{}", &example[..start], &example[end..]);
+            let mut text = example.clone();
+            text.replace_range(start..end, &format!("\n{store}"));
             Config::parse(&text)
         };
         assert!(with_store("").is_err());

@@ -8,7 +8,7 @@ use std::fmt;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use super::{Name, Timestamp};
+use super::{Name, Timestamp, parse_32_bytes};
 
 /// Gives whoever has the key access to one tenant's schedules.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,16 +45,7 @@ impl TryFrom<&str> for KeyHash {
     type Error = InvalidHash;
 
     fn try_from(text: &str) -> Result<Self, InvalidHash> {
-        // The parser below would also take a sign.
-        if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(InvalidHash);
-        }
-        let mut hash = [0; 32];
-        for (index, byte) in hash.iter_mut().enumerate() {
-            let digits = &text[index * 2..index * 2 + 2];
-            *byte = u8::from_str_radix(digits, 16).map_err(|_| InvalidHash)?;
-        }
-        Ok(Self(hash))
+        parse_32_bytes(text).map(Self).ok_or(InvalidHash)
     }
 }
 

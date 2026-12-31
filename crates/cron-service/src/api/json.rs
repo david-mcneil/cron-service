@@ -670,7 +670,7 @@ mod tests {
         body["ScheduleExpressionTimezone"] = json!("Europe/Paris");
         let request = parse(&body).unwrap().0;
         let Timing::Once(window) = &request.timing else {
-            unreachable!();
+            panic!("it runs once");
         };
         assert_eq!(window.start().format_utc(), "2027-07-01T07:00:00");
         let mut schedule = test_schedule("a");
