@@ -1,6 +1,7 @@
 //! The servers under test. They run in a process of their own, so that its use
 //! of the processor and of memory is theirs alone.
 
+use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,17 +29,22 @@ pub struct Servers {
     commands: ChildStdin,
     answers: Lines<BufReader<ChildStdout>>,
     urls: Vec<String>,
-    /// What the servers had used and reported before the measurement.
-    before: Usage,
+    /// What the process had used before the measurement.
+    cpu_seconds_before: f64,
+    /// What each server had reported before the measurement, by its URL. They
+    /// are kept apart because one of them can be stopped.
+    before: HashMap<String, Metrics>,
 }
 
 /// What the servers have used, all together and since they started.
-#[derive(Clone, Default)]
+/// Lines of the metrics with their values, in the order of the server.
+pub type Metrics = Vec<(String, f64)>;
+
 pub struct Usage {
     pub cpu_seconds: f64,
     pub peak_memory_mb: f64,
-    /// Lines of the metrics with their values, added up over the servers.
-    pub metrics: Vec<(String, f64)>,
+    /// Added up over the servers that are running.
+    pub metrics: Metrics,
 }
 
 impl Servers {
@@ -72,7 +78,8 @@ impl Servers {
             commands,
             answers,
             urls,
-            before: Usage::default(),
+            cpu_seconds_before: 0.0,
+            before: HashMap::new(),
         })
     }
 
@@ -82,7 +89,11 @@ impl Servers {
     }
 
     pub async fn start_measuring(&mut self, client: &reqwest::Client) -> Result<(), Error> {
-        self.before = self.usage(client).await?;
+        self.cpu_seconds_before = self.usage(client).await?.cpu_seconds;
+        for url in &self.urls {
+            let metrics = metrics_of(client, url).await?;
+            self.before.insert(url.clone(), metrics);
+        }
         Ok(())
     }
 
@@ -104,32 +115,40 @@ impl Servers {
         let answer = self.answers.next_line().await?;
         let answer = answer.ok_or("the servers have stopped")?;
         let (cpu, memory) = answer.split_once(' ').ok_or("a bad answer")?;
-        let mut usage = Usage {
-            cpu_seconds: cpu.parse::<f64>()? - self.before.cpu_seconds,
-            peak_memory_mb: memory.parse()?,
-            metrics: Vec::new(),
-        };
+        let mut metrics = Metrics::new();
         for url in &self.urls {
-            let text = client.get(format!("{url}/metrics")).send().await?;
-            for line in text.text().await?.lines() {
-                let Some((name, value)) = line.rsplit_once(' ') else {
-                    continue;
-                };
-                let (Ok(value), false) = (value.parse::<f64>(), line.starts_with('#')) else {
-                    continue;
-                };
-                match usage.metrics.iter_mut().find(|(known, _)| known == name) {
-                    Some((_, sum)) => *sum += value,
-                    None => usage.metrics.push((name.to_owned(), value)),
+            let before = self.before.get(url);
+            for (name, value) in metrics_of(client, url).await? {
+                let earlier = before.and_then(|before| find(before, &name));
+                let grown = value - earlier.unwrap_or_default();
+                match metrics.iter_mut().find(|(known, _)| *known == name) {
+                    Some((_, sum)) => *sum += grown,
+                    None => metrics.push((name, grown)),
                 }
             }
         }
-        for (name, value) in &mut usage.metrics {
-            let before = self.before.metrics.iter().find(|(known, _)| known == name);
-            *value -= before.map_or(0.0, |(_, value)| *value);
-        }
-        Ok(usage)
+        Ok(Usage {
+            cpu_seconds: cpu.parse::<f64>()? - self.cpu_seconds_before,
+            peak_memory_mb: memory.parse()?,
+            metrics,
+        })
     }
+}
+
+fn find(metrics: &Metrics, name: &str) -> Option<f64> {
+    let mut found = metrics.iter().filter(|(known, _)| known == name);
+    found.next().map(|(_, value)| *value)
+}
+
+async fn metrics_of(client: &reqwest::Client, url: &str) -> Result<Metrics, Error> {
+    let text = client.get(format!("{url}/metrics")).send().await?;
+    let text = text.text().await?;
+    let lines = text.lines().filter(|line| !line.starts_with('#'));
+    let values = lines.filter_map(|line| {
+        let (name, value) = line.rsplit_once(' ')?;
+        Some((name.to_owned(), value.parse().ok()?))
+    });
+    Ok(values.collect())
 }
 
 /// How much processor time this process has used.
