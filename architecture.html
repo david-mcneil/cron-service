@@ -1922,7 +1922,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   There is one table.
   Its name is the setting <code>table</code> under <code>[store]</code>, and is <code>cron-service</code> in the example configuration.
   You need this section to look at the table by hand, or to create it with a tool of your own.
-  With <code>create_table = true</code>, a server creates all of it.
+  With <code>create_table = true</code>, a server creates all of it, with deletion protection and point-in-time recovery.
 </p>
 <p>
   The partition key is <code>_pk</code> and the sort key is <code>_sk</code>.
@@ -2540,6 +2540,27 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
           A damaged shard lease counts as free.
         </td>
         <td>Someone has to look at it.</td>
+      </tr>
+      <tr>
+        <td>A mistake in the program would delete or damage schedules</td>
+        <td>The calls or polls that contain the mistake fail.</td>
+        <td>
+          Everything is written through one file, <code>storage/guard.rs</code>, which refuses to delete a schedule, to replace one with work left or let it expire, and to delete an input that is needed.
+          It logs an error.
+        </td>
+        <td>A corrected version. The guard knows only the mistakes that it was written for.</td>
+      </tr>
+      <tr>
+        <td>Somebody deletes the table, or items in it, by hand</td>
+        <td>
+          The table cannot be deleted while its deletion protection is on, and servers do not start without that.
+          Items can be deleted by anybody who has the right to.
+        </td>
+        <td>Nothing.</td>
+        <td>
+          A person who restores the table to an earlier moment, for which DynamoDB keeps backups of the last 35 days.
+          Events sent since that moment are sent again, and schedules created since then are lost.
+        </td>
       </tr>
       <tr>
         <td>The region is lost</td>

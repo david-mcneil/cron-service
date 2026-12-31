@@ -50,6 +50,7 @@ async fn servers_that_start_together_can_all_create_the_table() {
     );
     assert_eq!((a, b), (Ok(()), Ok(())));
     assert_eq!(first.expires_items().await, Ok(true));
+    assert_eq!(first.refuses_deletion().await, Ok(true));
 }
 
 /// As if the process that created the table had stopped right afterwards.

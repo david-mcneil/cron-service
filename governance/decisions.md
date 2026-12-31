@@ -38,6 +38,7 @@ These were made while building, and explained in the documents. An engineer shou
 | D-AGT-10 | Signatures use a secret for each tenant and origin, calculated from one key | Stored secrets, or a public key | No reads during a delivery. The key in the configuration is a secret of the whole service. |
 | D-AGT-11 | A tenant returns a code that was sent to its target | The target answers the code itself | Every target works without a change. Somebody has to look at what it received. |
 | D-AGT-13 | A tenant can have about 10,000 schedules with work left, and servers count them only now and then | A number for each tenant in the table, changed with every schedule that is created or finishes | Most tenants cost nothing extra. The limit is not exact. |
+| D-AGT-14 | A server that cannot find out how its table is protected starts, and logs a warning | Refusing to start | Servers can be added while that part of DynamoDB is down. A missing permission shows only in the log. |
 
 ## Accepted gaps
 

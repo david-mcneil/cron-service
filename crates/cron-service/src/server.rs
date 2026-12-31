@@ -45,6 +45,14 @@ pub enum StartError {
     Config(#[from] ConfigError),
     #[error("the store is not ready")]
     Store(#[from] StorageError),
+    #[error(
+        "table {table:?} {problem}; turn that on, or set store.allow_unprotected_table \
+         if losing the table would not matter"
+    )]
+    UnprotectedTable {
+        table: String,
+        problem: &'static str,
+    },
     #[error("cannot add the API key for development")]
     DevelopmentKey(#[source] StorageError),
     #[error("this build has no DynamoDB support; build it with --features dynamodb")]
@@ -269,6 +277,41 @@ impl Server {
     }
 }
 
+/// Makes sure that one mistaken command cannot lose the schedules of all tenants.
+/// Without this, nobody would notice that the table is unprotected until they need
+/// the protection.
+///
+/// If DynamoDB does not say how the table is protected, the server starts. It has
+/// to be possible to add servers while that part of DynamoDB is down.
+#[cfg(feature = "dynamodb")]
+async fn check_protection(
+    store: &kv_dynamodb::DynamoDbStore,
+    table: &str,
+    allow_unprotected: bool,
+) -> Result<(), StartError> {
+    let (refuses_deletion, can_be_restored) =
+        tokio::join!(store.refuses_deletion(), store.can_be_restored());
+    for (is_protected, problem) in [
+        (refuses_deletion, "has no deletion protection"),
+        (can_be_restored, "has no point-in-time recovery"),
+    ] {
+        match is_protected {
+            Ok(true) => {}
+            Ok(false) if allow_unprotected => tracing::warn!(table, "the table {problem}"),
+            Ok(false) => {
+                return Err(StartError::UnprotectedTable {
+                    table: table.to_owned(),
+                    problem,
+                });
+            }
+            Err(error) => {
+                tracing::warn!(table, %error, "cannot find out whether the table {problem}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Opens the store that the configuration names, and creates its table if the
 /// configuration asks for that.
 async fn open_store(config: &StoreConfig) -> Result<Arc<dyn KvStore>, StartError> {
@@ -282,6 +325,7 @@ async fn open_store(config: &StoreConfig) -> Result<Arc<dyn KvStore>, StartError
             table,
             endpoint,
             create_table,
+            allow_unprotected_table,
             call_timeout,
         } => {
             let store = kv_dynamodb::DynamoDbStore::connect(
@@ -300,6 +344,7 @@ async fn open_store(config: &StoreConfig) -> Result<Arc<dyn KvStore>, StartError
                      finished schedules stay in it for ever"
                 );
             }
+            check_protection(&store, table, *allow_unprotected_table).await?;
             Ok(Arc::new(store))
         }
         #[cfg(not(feature = "dynamodb"))]

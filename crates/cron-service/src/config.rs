@@ -78,6 +78,10 @@ pub enum StoreConfig {
         endpoint: Option<String>,
         #[serde(default)]
         create_table: bool,
+        /// Whether to start even if the table can be deleted, or cannot be
+        /// restored.
+        #[serde(default)]
+        allow_unprotected_table: bool,
         #[serde(
             rename = "call_timeout_ms",
             default = "default_call_timeout",

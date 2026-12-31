@@ -45,8 +45,20 @@ fn config(table: &str, create_table: bool) -> Config {
 }
 
 fn config_with(table: &str, create_table: bool, require_registered_targets: bool) -> Config {
-    let endpoint = std::env::var("DYNAMODB_ENDPOINT")
-        .expect("DYNAMODB_ENDPOINT must be set to the address of DynamoDB Local");
+    let store = format!(
+        "create_table = {create_table}\nendpoint = \"{}\"",
+        endpoint()
+    );
+    config_of(table, &store, require_registered_targets)
+}
+
+fn endpoint() -> String {
+    std::env::var("DYNAMODB_ENDPOINT")
+        .expect("DYNAMODB_ENDPOINT must be set to the address of DynamoDB Local")
+}
+
+/// A configuration with these further settings for the store.
+fn config_of(table: &str, store: &str, require_registered_targets: bool) -> Config {
     Config::parse(&format!(
         r#"
         listen = "127.0.0.1:0"
@@ -55,8 +67,7 @@ fn config_with(table: &str, create_table: bool, require_registered_targets: bool
         [store]
         kind = "dynamodb"
         table = "{table}"
-        endpoint = "{endpoint}"
-        create_table = {create_table}
+        {store}
         [delivery]
         allow_any_address = true
         require_registered_targets = {require_registered_targets}
@@ -70,6 +81,116 @@ fn config_with(table: &str, create_table: bool, require_registered_targets: bool
 async fn a_server_does_not_start_without_its_table() {
     let error = Server::start(config("no-such-table", false)).await.err();
     assert!(matches!(error, Some(StartError::Store(_))), "{error:?}");
+}
+
+/// Stands in for DynamoDB where DynamoDB Local cannot, because that has no
+/// backups. It has a table, with this protection, and nothing else.
+struct TableOnly {
+    refuses_deletion: bool,
+    can_be_restored: AtomicBool,
+    /// What it was asked to do, with the JSON of each request.
+    calls: std::sync::Mutex<Vec<(String, Value)>>,
+}
+
+impl TableOnly {
+    fn new(refuses_deletion: bool, can_be_restored: bool) -> Arc<Self> {
+        Arc::new(Self {
+            refuses_deletion,
+            can_be_restored: can_be_restored.into(),
+            calls: std::sync::Mutex::default(),
+        })
+    }
+
+    fn calls(&self, operation: &str) -> Vec<Value> {
+        let calls = self.calls.lock().unwrap();
+        let of_operation = calls.iter().filter(|(name, _)| name == operation);
+        of_operation.map(|(_, body)| body.clone()).collect()
+    }
+
+    fn answer(&self, headers: &HeaderMap, body: &str) -> (StatusCode, String) {
+        let target = headers["x-amz-target"].to_str().unwrap();
+        let operation = target.split('.').next_back().unwrap().to_owned();
+        let body = serde_json::from_str(body).unwrap();
+        self.calls.lock().unwrap().push((operation.clone(), body));
+        let answer = match operation.as_str() {
+            "CreateTable" => json!({}),
+            "DescribeTable" => json!({ "Table": {
+                "TableStatus": "ACTIVE",
+                "DeletionProtectionEnabled": self.refuses_deletion,
+            }}),
+            "DescribeContinuousBackups" => {
+                let is_on = self.can_be_restored.load(Relaxed);
+                let status = if is_on { "ENABLED" } else { "DISABLED" };
+                json!({ "ContinuousBackupsDescription": {
+                    "ContinuousBackupsStatus": "ENABLED",
+                    "PointInTimeRecoveryDescription": { "PointInTimeRecoveryStatus": status },
+                }})
+            }
+            // As DynamoDB does for a moment after a table was created.
+            "UpdateContinuousBackups" if self.calls(&operation).len() == 1 => {
+                let error = json!({ "__type": "ContinuousBackupsUnavailableException" });
+                return (StatusCode::BAD_REQUEST, error.to_string());
+            }
+            "UpdateContinuousBackups" => {
+                self.can_be_restored.store(true, Relaxed);
+                json!({})
+            }
+            "DescribeTimeToLive" => json!({ "TimeToLiveDescription": {
+                "TimeToLiveStatus": "ENABLED",
+                "AttributeName": "expiresAt",
+            }}),
+            _ => {
+                let error = json!({ "__type": "ValidationException" });
+                return (StatusCode::BAD_REQUEST, error.to_string());
+            }
+        };
+        (StatusCode::OK, answer.to_string())
+    }
+
+    /// Why a server does not start with this table. There always is a reason,
+    /// because the table cannot hold anything.
+    async fn start_server(self: &Arc<Self>, settings: &str) -> StartError {
+        let table = self.clone();
+        let answer = async move |headers: HeaderMap, body: String| table.answer(&headers, &body);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new().route("/", post(answer));
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let store = format!("endpoint = \"http://{address}\"\n{settings}");
+        let started = Server::start(config_of("table-only", &store, false)).await;
+        started.err().unwrap()
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the credentials that scripts/test-dynamodb.sh sets"]
+async fn a_server_does_not_start_with_a_table_that_could_be_lost() {
+    for (refuses_deletion, can_be_restored) in [(false, true), (true, false), (false, false)] {
+        let table = TableOnly::new(refuses_deletion, can_be_restored);
+        let error = table.start_server("").await;
+        let is_refused = matches!(error, StartError::UnprotectedTable { .. });
+        assert!(is_refused, "{error:?}");
+
+        // It gets further, to where it finds that the table holds nothing.
+        let error = table.start_server("allow_unprotected_table = true").await;
+        assert!(matches!(error, StartError::Store(_)), "{error:?}");
+    }
+    let error = TableOnly::new(true, true).start_server("").await;
+    assert!(matches!(error, StartError::Store(_)), "{error:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs the credentials that scripts/test-dynamodb.sh sets"]
+async fn a_table_that_a_server_creates_is_protected() {
+    let table = TableOnly::new(true, false);
+    let error = table.start_server("create_table = true").await;
+    assert!(matches!(error, StartError::Store(_)), "{error:?}");
+    let created = table.calls("CreateTable");
+    assert_eq!(created[0]["DeletionProtectionEnabled"], true);
+    let updated = table.calls("UpdateContinuousBackups");
+    assert_eq!(updated.len(), 2);
+    let specification = &updated[1]["PointInTimeRecoverySpecification"];
+    assert_eq!(specification["PointInTimeRecoveryEnabled"], true);
 }
 
 /// Two servers share a table. The one that accepted the schedule goes away

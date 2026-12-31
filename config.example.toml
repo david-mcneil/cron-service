@@ -23,7 +23,8 @@ signing_keys = ["REPLACE-WITH-A-KEY"] # The server does not start with this valu
 [store]
 kind = "dynamodb" # Needs a build with --features dynamodb.
 table = "cron-service"
-create_table = false # Creates what is missing, and turns on deletion by `expiresAt`.
+create_table = false # Creates what is missing, and turns on deletion by `expiresAt` and backups.
+allow_unprotected_table = false # Starts even if the table can be deleted, or cannot be restored.
 call_timeout_ms = 2000
 # endpoint = "http://127.0.0.1:8000" # DynamoDB Local.
 

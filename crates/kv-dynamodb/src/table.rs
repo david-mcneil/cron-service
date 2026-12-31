@@ -6,10 +6,11 @@
 
 use std::time::Duration;
 
-use aws_sdk_dynamodb::error::{BuildError, SdkError};
+use aws_sdk_dynamodb::error::{BuildError, ProvideErrorMetadata, SdkError};
 use aws_sdk_dynamodb::types::{
-    AttributeDefinition, BillingMode, GlobalSecondaryIndex, KeySchemaElement, KeyType, Projection,
-    ProjectionType, ScalarAttributeType, TableStatus, TimeToLiveSpecification, TimeToLiveStatus,
+    AttributeDefinition, BillingMode, GlobalSecondaryIndex, KeySchemaElement, KeyType,
+    PointInTimeRecoverySpecification, PointInTimeRecoveryStatus, Projection, ProjectionType,
+    ScalarAttributeType, TableStatus, TimeToLiveSpecification, TimeToLiveStatus,
 };
 use kv::{IndexSchema, KvError, ValueType};
 
@@ -20,8 +21,10 @@ const USABLE_ATTEMPTS: u32 = 120;
 
 impl DynamoDbStore {
     /// Creates the table and its indexes unless the table already exists,
-    /// waits until it can be used, and turns on the deletion of expired items.
-    /// The keys and indexes of an existing table are not altered.
+    /// waits until it can be used, and turns on the deletion of expired items and
+    /// the backups. A new table is protected from being deleted. The keys and
+    /// indexes of an existing table are not altered, and neither is that
+    /// protection.
     pub async fn create_table_if_missing(&self) -> Result<(), KvError> {
         let created = self
             .table_request()
@@ -36,6 +39,8 @@ impl DynamoDbStore {
         // Also for a table that exists. Another process may be creating it
         // right now, or may have stopped before it had turned on expiry.
         self.wait_until_usable().await?;
+        // Before expiry, so that nothing is ever deleted without a backup.
+        self.turn_on_backups().await?;
         if self.expires_items().await? {
             return Ok(());
         }
@@ -60,6 +65,7 @@ impl DynamoDbStore {
             .table_name(&self.schema.name)
             // Capacity follows the traffic, with nothing to configure.
             .billing_mode(BillingMode::PayPerRequest)
+            .deletion_protection_enabled(true)
             .key_schema(key_element(PARTITION, KeyType::Hash)?)
             .key_schema(key_element(SORT, KeyType::Range)?)
             .attribute_definitions(definition(PARTITION, ValueType::String)?)
@@ -114,6 +120,77 @@ impl DynamoDbStore {
         }
         Err(KvError::Unavailable(format!(
             "table {:?} is still not ready after {USABLE_ATTEMPTS} checks",
+            self.schema.name
+        )))
+    }
+
+    /// Whether DynamoDB refuses to delete the table, whoever asks for it.
+    pub async fn refuses_deletion(&self) -> Result<bool, KvError> {
+        let output = self
+            .client
+            .describe_table()
+            .table_name(&self.schema.name)
+            .send()
+            .await
+            .map_err(to_kv_error)?;
+        let refuses = output
+            .table
+            .and_then(|table| table.deletion_protection_enabled);
+        Ok(refuses == Some(true))
+    }
+
+    /// Whether DynamoDB keeps backups from which the table can be restored to how
+    /// it was at any moment of the last days. DynamoDB Local cannot do that, and
+    /// answers with an error.
+    pub async fn can_be_restored(&self) -> Result<bool, KvError> {
+        let output = self
+            .client
+            .describe_continuous_backups()
+            .table_name(&self.schema.name)
+            .send()
+            .await
+            .map_err(to_kv_error)?;
+        let status = output
+            .continuous_backups_description
+            .and_then(|backups| backups.point_in_time_recovery_description)
+            .and_then(|recovery| recovery.point_in_time_recovery_status);
+        Ok(status == Some(PointInTimeRecoveryStatus::Enabled))
+    }
+
+    /// Turns the backups on, unless they are on already.
+    async fn turn_on_backups(&self) -> Result<(), KvError> {
+        if self.can_be_restored().await == Ok(true) {
+            return Ok(());
+        }
+        let specification = PointInTimeRecoverySpecification::builder()
+            .point_in_time_recovery_enabled(true)
+            .build()
+            .map_err(|error| KvError::Invalid(error.to_string()))?;
+        for _ in 0..USABLE_ATTEMPTS {
+            let updated = self
+                .client
+                .update_continuous_backups()
+                .table_name(&self.schema.name)
+                .point_in_time_recovery_specification(specification.clone())
+                .send()
+                .await;
+            match updated {
+                Ok(_) => return Ok(()),
+                // DynamoDB is still preparing the backups of a new table.
+                Err(SdkError::ServiceError(error))
+                    if error.err().is_continuous_backups_unavailable_exception() => {}
+                // DynamoDB Local has no backups, and holds nothing that needs them.
+                Err(SdkError::ServiceError(error))
+                    if error.err().code() == Some("UnknownOperationException") =>
+                {
+                    return Ok(());
+                }
+                Err(error) => return Err(to_kv_error(error)),
+            }
+            tokio::time::sleep(USABLE_POLL).await;
+        }
+        Err(KvError::Unavailable(format!(
+            "the backups of table {:?} are still not on after {USABLE_ATTEMPTS} attempts",
             self.schema.name
         )))
     }
