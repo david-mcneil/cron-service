@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{join, join_all, join3};
-use kv::Version;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -19,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::clock::Clock;
 use crate::domain::{ServerId, Timestamp};
 use crate::random::Random;
-use crate::storage::{Lease, LeaseStorage, Leases, Presence, SHARD_COUNT, StorageError};
+use crate::storage::{Lease, LeaseStorage, Leases, Presence, SHARD_COUNT, StorageError, Version};
 
 /// How long after a server's entry has run out the others remove it. By then it
 /// has run out by every server's clock.

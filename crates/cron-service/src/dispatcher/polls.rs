@@ -13,7 +13,6 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
-use kv::Cursor;
 use tokio::time::Instant;
 
 use super::backlog::Backlog;
@@ -21,7 +20,7 @@ use crate::clock::Clock;
 use crate::domain::Timestamp;
 use crate::metrics::{Metrics, PollResult};
 use crate::random::Random;
-use crate::storage::{DuePage, DueSchedule, ScheduleStorage, StorageError};
+use crate::storage::{Cursor, DuePage, DueSchedule, ScheduleStorage, StorageError};
 
 /// How much sooner than usual the next poll comes while there is more to find
 /// than the last one returned.

@@ -57,7 +57,7 @@ use std::collections::BTreeMap;
 
 use kv::{
     Attributes, Changes, Condition, IndexQuery, IndexSchema, Key, KvError, KvStore, PartitionQuery,
-    TableSchema, Value, ValueType, Version,
+    TableSchema, Value, ValueType,
 };
 
 pub use api_keys::{AddKeyOutcome, ApiKeyStorage, KEY_PARTS};
@@ -65,6 +65,9 @@ pub use due::{DuePage, DueSchedule, DueTarget};
 pub use encoding::pick_shard;
 pub use error::StorageError;
 pub use host_rules::HostRuleStorage;
+/// Callers get these from this module and hand them back unread, so they need
+/// not know the store that they come from.
+pub use kv::{Cursor, Version};
 pub use leases::{Lease, LeaseStorage, Leases, Presence};
 pub use schedules::{CreateOutcome, ScheduleStorage, StoredSchedule};
 pub use targets::TargetStorage;
