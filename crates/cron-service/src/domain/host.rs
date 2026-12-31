@@ -13,6 +13,12 @@ use url::Url;
 
 use super::Timestamp;
 
+/// The longest name that can be looked up, and the longest part of it between two
+/// periods (RFC 1035). A longer one could never be reached. It would still take up
+/// memory, and time to find the rules for every name above it.
+const MAX_HOST_LENGTH: usize = 253;
+const MAX_LABEL_LENGTH: usize = 63;
+
 /// What an operator has decided about a host and all names below it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostRule {
@@ -77,7 +83,9 @@ impl TryFrom<&str> for Host {
             },
             url::Host::Domain(_) | url::Host::Ipv4(_) => host.to_string(),
         };
-        if host.is_empty() || host.contains('*') {
+        let can_be_a_name = |label: &str| (1..=MAX_LABEL_LENGTH).contains(&label.len());
+        if host.len() > MAX_HOST_LENGTH || !host.split('.').all(can_be_a_name) || host.contains('*')
+        {
             return Err(InvalidHost);
         }
         Ok(Self(host))
@@ -129,6 +137,25 @@ mod tests {
             "*.example.com",
         ] {
             assert_eq!(Host::try_from(text), Err(InvalidHost), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_looked_up_is_refused() {
+        let label = "a".repeat(63);
+        let longest = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+        assert_eq!(longest.len(), 253);
+        for text in [&label, &longest] {
+            assert_eq!(Host::try_from(text.as_str()).unwrap().as_str(), text);
+        }
+        for text in [
+            format!("{label}a.com"),
+            format!("{longest}a"),
+            "a.".repeat(1000) + "com",
+            "a..com".to_owned(),
+            ".com".to_owned(),
+        ] {
+            assert_eq!(Host::try_from(text.as_str()), Err(InvalidHost), "{text}");
         }
     }
 
