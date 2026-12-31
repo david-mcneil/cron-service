@@ -86,7 +86,61 @@ for path, text in code.items():
     if not text.startswith("//! "):
         problems.append(f"{path.relative_to(ROOT)}: does not start with a comment on the file (P-CODE-10)")
 
-# The modules keep to their borders.
+# What only some files may know (P-STR-9). A comment may mention it anywhere.
+BORDERS = {
+    "HTTP": (
+        r"\b(?:axum|hyper|hyper_util|reqwest)::|\bStatusCode\b|\bHeader(?:Map|Name|Value)\b"
+        r"|\b(?:GET|POST|PUT|DELETE|PATCH) /",
+        ("api/", "connections.rs", "delivery/http.rs", "dev.rs", "server.rs"),
+    ),
+    "the JSON of the API": (
+        r"\b(?:ClientToken|NextToken|MaxResults|ScheduleExpression\w*|FlexibleTimeWindow"
+        r"|StartDate|EndDate|\w+Exception)\b",
+        ("api/",),
+    ),
+    "the kv crate": (r"\bkv(?:_dynamodb)?::", ("metered_store.rs", "server.rs", "storage/")),
+}
+
+# Which module may use which (P-STR-10). The table names no more than is used,
+# so that it stays a description of the code.
+allowed = {
+    module: set(re.findall(r"`([\w:]+)`", cell))
+    for module, cell in re.findall(r"^\| `(\w+)` \| ([^|]*) \|$", documents["principles.md"], re.M)
+}
+used = {module: set() for module in allowed}
+for path, text in code.items():
+    if SOURCE not in path.parents or path.stem in ("simulation", "test_support", "troubled_store"):
+        continue
+    file = path.relative_to(SOURCE)
+    module = file.parts[0].removesuffix(".rs")
+    lines = [
+        "" if line.lstrip().startswith("//") else line
+        for line in without_tests(text).splitlines()
+    ]
+    for what, (pattern, files) in BORDERS.items():
+        if not str(file).startswith(files):
+            for number, line in enumerate(lines, 1):
+                if re.search(pattern, line):
+                    problems.append(f"{file}:{number}: knows {what} (P-STR-9)")
+    if module in ("config", "dev", "lib", "main", "server"):
+        continue
+    if module not in allowed:
+        problems.append(f"principles.md: the table does not name the module {module} (P-STR-10)")
+        continue
+    for other, items in re.findall(r"\bcrate::(\w+|(?=\{))(?:::(\{[^}]*\}|\w+))?", "\n".join(lines)):
+        if not other:
+            problems.append(f"{file}: write `crate::module`, so that this check sees it (P-STR-10)")
+        elif other != module:
+            names = {f"{other}::{item}" for item in re.findall(r"\w+", items)} or {other}
+            used[module] |= {other} if other in allowed[module] else names
+            for name in sorted(names - allowed[module]):
+                if other not in allowed[module]:
+                    problems.append(f"{file}: {module} uses {name}, and the table does not say so (P-STR-10)")
+for module, others in allowed.items():
+    for other in sorted(others - used[module]):
+        problems.append(f"principles.md: {module} does not use {other} (P-STR-10)")
+
+# The modules keep to their other borders.
 for path, text in code.items():
     if SOURCE not in path.parents:
         continue

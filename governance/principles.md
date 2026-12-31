@@ -29,6 +29,35 @@ How the code has to be built. Each principle says what breaks without it, and wh
 | P-STR-5 | The JSON of the API and the stored form are separate types. | Neither can change without the other. | Review |
 | P-STR-6 | `kv` promises only what DynamoDB, Firestore, Cosmos DB and Postgres can all do. | Moving to another cloud means a rewrite. | `conforms`, `rejects_keys_that_are_not_portable`. Only DynamoDB and the in-memory store have been tried. |
 | P-STR-7 | A module exists because something can change behind it. Its comment says what. | Layers that only pass calls on. | Review |
+| P-STR-8 | A rule about schedules, targets, API keys or hosts is applied in the module that `api` calls, or in `domain`. `api` itself only translates between HTTP and their types, and decides who may call and how often. | Code that calls the module some other way skips the rule, and nobody notices. | A test for each rule that calls the module without HTTP (T-KIND-10), such as `a_schedule_needs_a_target_that_the_tenant_has_confirmed`; review. Not yet true of L-FIX-1, L-FIX-2, L-FIX-3, the length of a `ClientToken` (L-FIX-23) and the range for the age of an event, which only `api` checks. |
+| P-STR-9 | HTTP, the names in the JSON of the API, and the `kv` crate are each known only to the files that deal with them. A message that names a call of the API gets that name from `api`. | A change of the protocol or of the store reaches modules that have nothing to do with it. | `check.py`, which has the list of files |
+| P-STR-10 | A module uses only what the [table below](#which-module-uses-which) names for it. | A dependency that nobody decided on slips in, and two parts can no longer be changed separately. | `check.py` |
+
+### Which module uses which
+
+This table belongs to P-STR-10. A name such as `storage::StorageError` allows only that item. `server`, `config`, `dev` and `main` put the parts together, so they are not listed, and no listed module may use them.
+
+| Module | Uses |
+|---|---|
+| `api` | `api_keys`, `delivery`, `domain`, `host_rules`, `metrics`, `rate_limit`, `service`, `settings`, `signing`, `slots`, `storage::AddKeyOutcome`, `storage::StorageError`, `targets` |
+| `api_keys` | `clock`, `domain`, `random`, `storage` |
+| `clock` | `domain` |
+| `connections` | Nothing |
+| `delivery` | `clock`, `domain`, `host_rules`, `random`, `signing` |
+| `dispatcher` | `clock`, `delivery`, `domain`, `metrics`, `random`, `settings`, `slots`, `storage` |
+| `domain` | Nothing |
+| `host_rules` | `clock`, `domain`, `random`, `storage` |
+| `logs` | Nothing |
+| `metered_store` | `metrics` |
+| `metrics` | `logs` |
+| `random` | Nothing |
+| `rate_limit` | Nothing |
+| `service` | `clock`, `domain`, `metrics`, `random`, `storage`, `targets` |
+| `settings` | Nothing |
+| `signing` | `domain` |
+| `slots` | Nothing |
+| `storage` | `domain` |
+| `targets` | `clock`, `delivery`, `domain`, `random`, `rate_limit`, `slots`, `storage` |
 
 ## Code
 
