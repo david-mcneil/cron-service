@@ -71,12 +71,13 @@ for cells in rows(documents["limits.md"]):
         if source not in example and not any(constant in text for text in code.values()):
             problems.append(f"limits.md: {cells[0]} says {source}, and the code does not")
 
-# Every number and duration that is a constant of the service is a limit in that
-# file, or is named there as something else.
+# Every number, range and duration that is a constant of the service is a limit in
+# that file, or is named there as something else.
 for path, text in code.items():
     if SOURCE not in path.parents or path.stem in ("simulation", "test_support", "troubled_store", "dev"):
         continue
-    numbers = r"const (\w+): (?:[ui](?:8|16|32|64)|[ui]size|f64|Duration) ="
+    number = r"(?:[ui](?:8|16|32|64)|[ui]size|f64|Duration)"
+    numbers = rf"const (\w+): (?:{number}|[\w:]*\bRange\w*<{number}>) ="
     for constant in re.findall(numbers, without_tests(text)):
         if not re.search(rf"`{constant}\b", documents["limits.md"]):
             problems.append(f"limits.md: does not name {constant} in {path.relative_to(SOURCE)}")
