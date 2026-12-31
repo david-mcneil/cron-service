@@ -36,10 +36,10 @@ pub struct Servers {
     before: HashMap<String, Metrics>,
 }
 
-/// What the servers have used, all together and since they started.
 /// Lines of the metrics with their values, in the order of the server.
 pub type Metrics = Vec<(String, f64)>;
 
+/// What the servers have used, all together and since they started.
 pub struct Usage {
     pub cpu_seconds: f64,
     pub peak_memory_mb: f64,
@@ -195,8 +195,8 @@ pub async fn serve(options: &ServerOptions) -> Result<(), Error> {
     Ok(())
 }
 
-/// The defaults, except that targets on this machine are allowed and the API
-/// takes many calls.
+/// The defaults, except that targets on this machine are allowed and need not be
+/// registered.
 fn config() -> Result<Config, Error> {
     let admin_key: String = Sha256::digest(ADMIN_KEY)
         .iter()

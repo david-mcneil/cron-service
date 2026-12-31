@@ -388,8 +388,7 @@ async fn list_signing_secrets(
 /// Says that this server is running. It does not test the store: a problem
 /// there affects every server, and removing them all would not help.
 async fn health() -> &'static str {
-    "ok
-"
+    "ok\n"
 }
 
 async fn render_metrics(State(api): State<Arc<Api>>) -> Result<String, ApiError> {

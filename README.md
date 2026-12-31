@@ -159,6 +159,7 @@ A POST with `Input` as its body and these headers:
 
 | Header | Content |
 |---|---|
+| `Content-Type` | `application/json` if `Input` is JSON, otherwise `text/plain; charset=utf-8` |
 | `Idempotency-Key` | The same for every attempt of an event. Each run of a recurring schedule is an event of its own |
 | `X-Schedule-Name` | The name of the schedule |
 | `X-Schedule-Time` | The time in the expression, or the time that the rule gives for this run, without the delay within the window |
