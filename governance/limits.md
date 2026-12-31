@@ -14,7 +14,7 @@ These are the numbers that the limits were chosen for. They are requirements, an
 |---|---|
 | L-LOAD-1 | About 100,000 tenants with about 500,000 schedules in total |
 | L-LOAD-2 | About 4,000 runs per second at peak times |
-| L-LOAD-3 | At most 10,000 runs for one tenant per day. This is agreed with tenants, and the service does not enforce it. |
+| L-LOAD-3 | At most 10,000 runs for one tenant per day. This is agreed with tenants. The service does not enforce it, and logs who goes far beyond it (L-FIX-44). |
 
 ## Set by the operator
 
@@ -90,8 +90,9 @@ All of these hold for each server, except L-API-7. The total of a fleet is the l
 | L-FIX-41 | How much longer an input is kept than its schedule should need it | `INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60)` | Half of it covers an outage of the service |
 | L-FIX-42 | What a caller can choose as the age at which an event is given up, in seconds | `MAX_AGE_SECONDS: RangeInclusive<u32> = 60..=24 * 60 * 60` | |
 | L-FIX-43 | How long a tenant that has reached L-API-7 is refused before a server counts its schedules again | `RECOUNT_INTERVAL: Duration = Duration::from_secs(10)` | Otherwise every refused call would cost a count |
+| L-FIX-44 | Runs of a tenant in a day that a server starts before it logs the tenant | `AGREED_RUNS_PER_DAY: u32 = 10_000` | L-LOAD-3. Each server counts its own, so it names only tenants that are certainly over it. |
 
-These constants are no limits, or only the code notices them. They can change without an engineer: `ACCEPT_PAUSE`, `CHANGE_ATTEMPTS`, `CLEANUP_INTERVAL`, `COUNTED_AT_ONCE`, `DAY`, `DEFAULT_RESULTS`, `DELETED_PER_CALL`, `HANDOVER_CHECK_INTERVAL`, `KEY_PARTS`, `LARGE_INPUT`, `LEFTOVERS_PER_REFRESH`, `LEFTOVER_AFTER`, `MAX_JOIN_AGE`, `MAX_LAST_WRITE`, `MAX_LOGGED_PATH`, `MAX_WAIT`, `MINUTE`, `MIN_CLEANUP`, `MIN_CLEANUP_PAUSE`, `MOST_REQUESTS`, `OTHER_BLOCKING_THREADS`, `SHARDS_IN_USE`.
+These constants are no limits, or only the code notices them. They can change without an engineer: `ACCEPT_PAUSE`, `CHANGE_ATTEMPTS`, `CLEANUP_INTERVAL`, `COUNTED_AT_ONCE`, `DAY`, `DAY_IN_SECONDS`, `DEFAULT_RESULTS`, `DELETED_PER_CALL`, `HANDOVER_CHECK_INTERVAL`, `KEY_PARTS`, `LARGE_INPUT`, `LEFTOVERS_PER_REFRESH`, `LEFTOVER_AFTER`, `MAX_JOIN_AGE`, `MAX_LAST_WRITE`, `MAX_LOGGED_PATH`, `MAX_WAIT`, `MINUTE`, `MIN_CLEANUP`, `MIN_CLEANUP_PAUSE`, `MOST_REQUESTS`, `OTHER_BLOCKING_THREADS`, `SHARDS_IN_USE`.
 
 Limits that depend on each other are checked together when a server starts. `a_claim_has_to_outlast_a_delivery`, `a_lease_has_to_outlast_its_renewal`, `a_takeover_has_to_fit_in_the_margin_of_a_window`, `one_tenant_cannot_have_every_slot` and `a_full_backlog_has_to_fill_every_slot` test those checks.
 
@@ -111,6 +112,6 @@ L-LOAD-2, spread evenly, is below L-CEIL-1. Schedules are for whole minutes, so 
 
 | ID | What | Consequence |
 |---|---|---|
-| L-NONE-2 | Runs of a tenant per day | See L-LOAD-3 |
+| L-NONE-2 | Runs of a tenant per day | See L-LOAD-3. L-DEL-3 keeps the events of other tenants on time, and L-FIX-44 tells operators who it is. |
 | L-NONE-3 | Rules for hosts | Every server reads all of them once a minute. Only operators can add them. |
 | L-NONE-4 | Finished schedules of a tenant | A tenant that creates events for the present moment can add finished ones at the rate of L-API-3. Each is kept for the time of L-DEL-11. |

@@ -31,6 +31,7 @@
 //! after the target answered and before the outcome was stored.
 
 mod backlog;
+mod daily_runs;
 mod polls;
 mod shards;
 #[cfg(test)]
@@ -55,6 +56,7 @@ use crate::settings::{milliseconds, require, require_at_most, require_positive};
 use crate::storage::{LeaseStorage, ScheduleStorage};
 
 use backlog::{Backlog, Limits};
+use daily_runs::DailyRuns;
 use polls::Polls;
 use shards::{HeldShards, ShardLeases};
 use worker::Worker;
@@ -213,6 +215,7 @@ impl Dispatcher {
             claim_length: settings.claim_length,
             failure_pause: settings.poll_interval,
             slots_freed: Arc::new(Notify::new()),
+            daily_runs: DailyRuns::default(),
         });
         Self {
             leases: ShardLeases::new(leases, settings.lease_length, clock.clone(), random.clone()),

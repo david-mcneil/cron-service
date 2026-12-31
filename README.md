@@ -374,6 +374,7 @@ Logs go to standard error, as JSON from `serve` and as plain text from `dev`. `R
 - **`handled a request`** for each API request except those with an unknown path or an unsupported method, with the tenant if the key was valid, the method, path, status and duration.
 - **`attempted delivery`** for each attempt, with the tenant, schedule, event ID, host of the target, attempt number, outcome, duration and error. The event ID is also sent to the target, so one ID finds the event on both sides.
 - **`the shards of this server changed`**, with the shards that it now has.
+- **`a tenant has more runs today than was agreed`**, with the tenant, once a day (in UTC). The agreed number is 10,000. Nothing is refused beyond it. Each server counts only the runs that it starts itself, so it does not notice a tenant that goes over the number on all servers together and on none alone.
 - **`an update left out runs that had not started`**, with the tenant, the schedule and how many.
 - **`started`**, **`stopping`**, and **`handed over the shards`** when a server that stops has ended its polls. `not_taken` is the number of shards that no other server has taken. If others are running, it should be 0.
 

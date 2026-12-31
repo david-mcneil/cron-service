@@ -740,6 +740,37 @@ async fn a_full_backlog_loses_nothing_and_keeps_the_slots_busy() {
     assert!(took < Duration::from_secs(20), "{took:?}");
 }
 
+/// Takes the log lines of the thread that it is made on.
+fn record_logs() -> (std::io::PipeReader, tracing::subscriber::DefaultGuard) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    let logs = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(Mutex::new(writer))
+        .finish();
+    (reader, tracing::subscriber::set_default(logs))
+}
+
+/// The number that was agreed on is 10,000. Nothing is refused beyond it.
+#[tokio::test(start_paused = true)]
+async fn a_tenant_with_more_runs_than_agreed_is_named_once() {
+    let world = World::with_target(1, true, Duration::from_millis(50));
+    create_many(&world, "busy", 10_002, 1000).await;
+    create_many(&world, "calm", 100, 1000).await;
+    sleep_until(&world, seconds(990)).await;
+    let (mut logs, recording) = record_logs();
+    let _server = world.start_server(large_server());
+    sleep_until(&world, seconds(1100)).await;
+    assert_eq!(world.target.attempts.lock().unwrap().len(), 10_102);
+    drop(recording);
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut logs, &mut text).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("a tenant has more runs today than was agreed"));
+    assert!(lines[0].contains("tenant=busy"), "{text}");
+}
+
 /// An event that a poll has found in advance starts when it is due, and not
 /// when the next poll comes.
 #[tokio::test(start_paused = true)]

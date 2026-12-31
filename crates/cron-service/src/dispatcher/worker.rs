@@ -12,6 +12,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit};
 use tokio::time::Instant;
 
 use super::backlog::Started;
+use super::daily_runs::DailyRuns;
 use crate::clock::Clock;
 use crate::delivery::{Deliver, DeliveryError, HeldSlots};
 use crate::domain::{ClaimId, Progress, Schedule, State, Timestamp, Transition, retry_delay};
@@ -42,6 +43,7 @@ pub struct Worker {
     pub failure_pause: Duration,
     /// Is told whenever slots have become free.
     pub slots_freed: Arc<Notify>,
+    pub daily_runs: DailyRuns,
 }
 
 /// What became of an entry of the due index.
@@ -148,6 +150,7 @@ impl Worker {
         // The claim is for a later run if the one that was found is too old.
         self.report_end_without_attempt(&found.schedule, &claimed.schedule.progress, now);
         if claimed.schedule.progress.attempts == 1 {
+            self.daily_runs.count(&claimed.schedule.tenant, now);
             // The claim may be for a later run than the one that was found.
             let expected = claimed.schedule.expected_start();
             self.observe_start(found.schedule.expected_start().max(expected), now);
