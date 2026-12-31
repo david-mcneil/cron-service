@@ -91,6 +91,7 @@ All of these hold for each server, except L-API-7. The total of a fleet is the l
 | L-FIX-42 | What a caller can choose as the age at which an event is given up, in seconds | `MAX_AGE_SECONDS: RangeInclusive<u32> = 60..=24 * 60 * 60` | |
 | L-FIX-43 | How long a tenant that has reached L-API-7 is refused before a server counts its schedules again | `RECOUNT_INTERVAL: Duration = Duration::from_secs(10)` | Otherwise every refused call would cost a count |
 | L-FIX-44 | Runs of a tenant in a day that a server starts before it logs the tenant | `AGREED_RUNS_PER_DAY: u32 = 10_000` | L-LOAD-3. Each server counts its own, so it names only tenants that are certainly over it. |
+| L-FIX-45 | Characters of the message of an error | `MAX_MESSAGE: usize = 500` | Some messages repeat a part of the request. The answer could otherwise be three times as long as the request. |
 
 These constants are no limits, or only the code notices them. They can change without an engineer: `ACCEPT_PAUSE`, `CHANGE_ATTEMPTS`, `CLEANUP_INTERVAL`, `COUNTED_AT_ONCE`, `DAY`, `DAY_IN_SECONDS`, `DEFAULT_RESULTS`, `DELETED_PER_CALL`, `HANDOVER_CHECK_INTERVAL`, `KEY_PARTS`, `LARGE_INPUT`, `LEFTOVERS_PER_REFRESH`, `LEFTOVER_AFTER`, `MAX_JOIN_AGE`, `MAX_LAST_WRITE`, `MAX_LOGGED_PATH`, `MAX_WAIT`, `MINUTE`, `MIN_CLEANUP`, `MIN_CLEANUP_PAUSE`, `MOST_REQUESTS`, `OTHER_BLOCKING_THREADS`, `SHARDS_IN_USE`.
 

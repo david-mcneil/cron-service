@@ -19,6 +19,11 @@ use crate::service::ServiceError;
 use crate::storage::StorageError;
 use crate::targets::{TargetError, TargetProblem};
 
+/// How much of a message a caller gets, in characters. Some messages repeat a part
+/// of the request. Without this, the answer could be three times as long as the
+/// request.
+const MAX_MESSAGE: usize = 500;
+
 /// Everything the API can answer besides success. The codes follow
 /// EventBridge Scheduler where it has one for the case.
 #[derive(Debug)]
@@ -283,7 +288,7 @@ impl IntoResponse for ApiError {
         let body = ErrorBody {
             code,
             reason,
-            message,
+            message: shorten(message),
         };
         let mut response = (status, Json(body)).into_response();
         if matches!(
@@ -298,6 +303,14 @@ impl IntoResponse for ApiError {
     }
 }
 
+fn shorten(mut message: String) -> String {
+    if let Some((end, _)) = message.char_indices().nth(MAX_MESSAGE) {
+        message.truncate(end);
+        message.push_str("...");
+    }
+    message
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::to_bytes;
@@ -305,6 +318,20 @@ mod tests {
 
     use super::*;
     use crate::delivery::{DeliveryError, TargetNotAllowed};
+
+    #[tokio::test]
+    async fn an_error_repeats_little_of_a_request() {
+        for (message, expected) in [
+            ("short".to_owned(), "short".to_owned()),
+            ("ü".repeat(500), "ü".repeat(500)),
+            ("ü".repeat(400_000), "ü".repeat(500) + "..."),
+        ] {
+            let answer = ApiError::Validation(message).into_response();
+            let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["Message"], expected);
+        }
+    }
 
     /// Clients depend on the status codes and on both names. Changing one here
     /// breaks them.
