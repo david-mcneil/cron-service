@@ -92,6 +92,9 @@ pub struct Settings {
     /// How many schedules with work left a tenant can have. This one holds for
     /// all servers together, although not exactly.
     pub max_unfinished_schedules: usize,
+    /// How many a tenant can have together with the finished ones that are still
+    /// stored. It holds in the same way.
+    pub max_stored_schedules: usize,
 }
 
 impl Default for Settings {
@@ -104,6 +107,7 @@ impl Default for Settings {
             requests_per_second: 50.0,
             burst: 100,
             max_unfinished_schedules: 10_000,
+            max_stored_schedules: 100_000,
         }
     }
 }
@@ -131,6 +135,12 @@ impl Settings {
         ])?;
         require_at_most("api.max_concurrent_requests", all, MOST_REQUESTS)?;
         require_at_most("api.max_connections", self.max_connections, MOST_REQUESTS)?;
+        let (unfinished, stored) = (self.max_unfinished_schedules, self.max_stored_schedules);
+        require(unfinished <= stored, || {
+            "api.max_stored_schedules must be at least api.max_unfinished_schedules, because \
+             the unfinished schedules are stored too"
+                .to_owned()
+        })?;
         require(tenant < all, || {
             "api.max_concurrent_requests_per_tenant must be less than \
              api.max_concurrent_requests, so that one tenant cannot use all of it"

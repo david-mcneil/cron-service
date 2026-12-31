@@ -19,6 +19,16 @@ const READS_AT_ONCE: usize = 10;
 /// store allows.
 const COUNTED_AT_ONCE: usize = 1000;
 
+/// Which schedules of a tenant are counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counted {
+    /// Those with something to deliver, now or later.
+    Unfinished,
+    /// All that take up room in the store. That includes those that have expired
+    /// and that the store has not deleted yet.
+    Stored,
+}
+
 /// The lists of a tenant's schedules.
 impl ScheduleStorage {
     /// Lists the schedules of a tenant that have not expired, starting after the
@@ -92,20 +102,25 @@ impl ScheduleStorage {
         })
     }
 
-    /// Counts the schedules of a tenant that have work left, but not beyond
-    /// `enough`. The service needs this to limit how many a tenant has. The
-    /// index can be behind the table, so the latest ones may be missing.
-    pub async fn count_unfinished(
+    /// Counts schedules of a tenant, but not beyond `enough`. The service needs
+    /// this to limit how many a tenant has. The index can be behind the table, so
+    /// the latest ones may be missing.
+    pub async fn count(
         &self,
         tenant: &Name,
+        counted: Counted,
         enough: usize,
     ) -> Result<usize, StorageError> {
+        let index = match counted {
+            Counted::Unfinished => UNFINISHED_INDEX,
+            Counted::Stored => CREATED_INDEX,
+        };
         let (mut count, mut cursor) = (0, None);
         while count < enough {
             let page = self
                 .store
                 .query_index(&IndexQuery {
-                    index: UNFINISHED_INDEX.to_owned(),
+                    index: index.to_owned(),
                     partition: tenant.as_str().into(),
                     up_to: MAX_INTEGER.into(),
                     limit: COUNTED_AT_ONCE.min(enough - count),
@@ -397,7 +412,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_unfinished_schedules_of_the_tenant_are_counted() {
+    async fn the_schedules_of_a_tenant_are_counted() {
         let (store, storage) = new_storage();
         // More than one page of the index.
         for index in 0..1005 {
@@ -410,16 +425,22 @@ mod tests {
         };
         storage.create(&other, seconds(0)).await.unwrap();
         let tenant = test_schedule("a").tenant;
-        let count = async |enough| storage.count_unfinished(&tenant, enough).await.unwrap();
-        assert_eq!(count(2000).await, 1005);
-        assert_eq!(count(1003).await, 1003);
+        let count = async |counted, enough| {
+            let count = storage.count(&tenant, counted, enough);
+            count.await.unwrap()
+        };
+        for counted in [Counted::Unfinished, Counted::Stored] {
+            assert_eq!(count(counted, 2000).await, 1005);
+            assert_eq!(count(counted, 1003).await, 1003);
+        }
 
         for schedule in ["s1", "s2"] {
             let stored = get(&storage, schedule, 0).await.unwrap();
             let ended = cancelled(schedule, 1);
             storage.update(&stored, ended).await.unwrap();
         }
-        assert_eq!(count(2000).await, 1003);
+        assert_eq!(count(Counted::Unfinished, 2000).await, 1003);
+        assert_eq!(count(Counted::Stored, 2000).await, 1005);
 
         // A run changes nothing that the index holds, so it costs no write to it.
         let in_index = async || {

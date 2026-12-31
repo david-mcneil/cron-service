@@ -24,7 +24,7 @@ use crate::domain::{
 };
 use crate::metrics::{LeftOut, Metrics};
 use crate::random::Random;
-use crate::storage::{CreateOutcome, ScheduleStorage, StorageError};
+use crate::storage::{Counted, CreateOutcome, ScheduleStorage, StorageError};
 use crate::targets::{TargetProblem, Targets};
 
 /// How often a change is tried again when something else changes the schedule at
@@ -39,7 +39,8 @@ const STOPS_AT_ONCE: usize = 10;
 
 pub struct ScheduleService {
     schedules: Arc<ScheduleStorage>,
-    allowances: Allowances,
+    unfinished: Allowances,
+    stored: Allowances,
     targets: Arc<Targets>,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
@@ -58,6 +59,11 @@ pub enum ServiceError {
     NameTaken,
     #[error("the tenant has as many unfinished schedules as it can have")]
     TooManySchedules,
+    #[error(
+        "the tenant has as many schedules as can be stored for it, including those that have \
+         finished; these are deleted some days after they finished"
+    )]
+    TooManyStored,
     #[error("the client token was already used with different details")]
     TokenReused,
     #[error("there is no schedule with this name")]
@@ -99,17 +105,19 @@ enum Change {
 
 impl ScheduleService {
     /// A tenant can have up to about `max_unfinished` schedules that still have
-    /// something to deliver.
+    /// something to deliver, and `max_stored` together with the finished ones.
     pub fn new(
         schedules: Arc<ScheduleStorage>,
         max_unfinished: usize,
+        max_stored: usize,
         targets: Arc<Targets>,
         clock: Arc<dyn Clock>,
         random: Arc<Random>,
         metrics: Metrics,
     ) -> Self {
         Self {
-            allowances: Allowances::new(schedules.clone(), max_unfinished),
+            unfinished: Allowances::new(schedules.clone(), Counted::Unfinished, max_unfinished),
+            stored: Allowances::new(schedules.clone(), Counted::Stored, max_stored),
             schedules,
             targets,
             clock,
@@ -148,10 +156,10 @@ impl ScheduleService {
                 };
             }
         };
-        if !self.allowances.take(&tenant).await? {
+        if let Some(too_many) = self.too_many_of(&tenant).await? {
             let token = client_token.as_ref();
             let repeated = self.find_repeated(&tenant, &name, &request, token).await?;
-            return repeated.ok_or(ServiceError::TooManySchedules);
+            return repeated.ok_or(too_many);
         }
         let id = self.random.id();
         let schedule = Schedule::new(tenant, name, request, client_token, id, &first, now);
@@ -161,6 +169,17 @@ impl ScheduleService {
                 match_repeat(*existing, &schedule.request, schedule.client_token.as_ref())
             }
         }
+    }
+
+    /// Which limit keeps a tenant from having one more schedule, if any.
+    async fn too_many_of(&self, tenant: &Name) -> Result<Option<ServiceError>, StorageError> {
+        if !self.unfinished.take(tenant).await? {
+            return Ok(Some(ServiceError::TooManySchedules));
+        }
+        if !self.stored.take(tenant).await? {
+            return Ok(Some(ServiceError::TooManyStored));
+        }
+        Ok(None)
     }
 
     /// The schedule that a create call would get if it repeats an earlier one.
@@ -434,6 +453,7 @@ mod tests {
 
     /// Few enough to reach, and enough for a server not to count every time.
     const MAX_UNFINISHED: usize = 200;
+    const MAX_STORED: usize = 300;
 
     struct Fixture {
         clock: Arc<ManualClock>,
@@ -465,6 +485,7 @@ mod tests {
             let service = ScheduleService::new(
                 schedules.clone(),
                 MAX_UNFINISHED,
+                MAX_STORED,
                 targets,
                 clock.clone(),
                 random,
@@ -1004,6 +1025,29 @@ mod tests {
         assert_eq!(create("acme", MAX_UNFINISHED).await, refused);
         tokio::time::sleep(Duration::from_secs(10)).await;
         assert!(create("acme", MAX_UNFINISHED).await.is_ok());
+    }
+
+    /// Finished schedules take up room too, and nothing else would limit them.
+    #[tokio::test]
+    async fn a_tenant_cannot_fill_the_store_with_finished_schedules() {
+        let fixture = Fixture::new();
+        let (acme, request) = (name("acme"), test_request(seconds(1000)));
+        let create = async |index: usize| {
+            let schedule = name(&format!("s{index}"));
+            let token = format!("t{index}").try_into().ok();
+            let created = fixture
+                .service
+                .create(acme.clone(), schedule, request.clone(), token);
+            created.await.map(|schedule| schedule.name)
+        };
+        for index in 0..MAX_STORED {
+            let created = create(index).await.unwrap();
+            let cancelled = fixture.service.cancel(&acme, &created).await;
+            assert!(cancelled.is_ok(), "{index}");
+        }
+        assert_eq!(create(MAX_STORED).await, Err(ServiceError::TooManyStored));
+        // A repeated call creates nothing.
+        assert!(create(3).await.is_ok());
     }
 
     /// Most tenants have a few schedules, and their calls should not get slower.

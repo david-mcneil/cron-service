@@ -94,7 +94,7 @@ impl From<ServiceError> for ApiError {
             }
             ServiceError::Window(_) => Self::Validation(error.to_string()),
             ServiceError::Target(problem) => problem.clone().into(),
-            ServiceError::TooManySchedules => {
+            ServiceError::TooManySchedules | ServiceError::TooManyStored => {
                 Self::Refused(Reason::TooManySchedules, error.to_string())
             }
             ServiceError::NotFound => Self::NotFound(error.to_string()),
@@ -417,7 +417,10 @@ mod tests {
                 400,
                 "Validation",
                 "TOO_MANY_SCHEDULES",
-                vec![ServiceError::TooManySchedules.into()],
+                vec![
+                    ServiceError::TooManySchedules.into(),
+                    ServiceError::TooManyStored.into(),
+                ],
             ),
             (
                 401,

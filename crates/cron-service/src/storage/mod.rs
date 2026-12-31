@@ -36,9 +36,9 @@
 //! One that has failed also has a `failedOrder` attribute, which puts it in the
 //! sparse `failed` index of its tenant.
 //!
-//! The `created` index lists all schedules of a tenant. Deliveries do not change
-//! what it holds, so they cost no writes to it. Only schedules have both of the
-//! attributes that it needs.
+//! The `created` index lists all schedules of a tenant, and they are counted in it.
+//! Deliveries do not change what it holds, so they cost no writes to it. Only
+//! schedules have both of the attributes that it needs.
 //!
 //! The sparse `unfinished` index holds the schedules of a tenant that have work
 //! left, so that they can be counted. A schedule enters it when it is created
@@ -82,6 +82,7 @@ pub use host_rules::HostRuleStorage;
 /// not know the store that they come from.
 pub use kv::{Cursor, Version};
 pub use leases::{Lease, LeaseStorage, Leases, Presence};
+pub use lists::Counted;
 pub use schedules::{CreateOutcome, ScheduleStorage, StoredSchedule};
 pub use targets::TargetStorage;
 #[cfg(test)]

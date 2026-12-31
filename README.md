@@ -190,7 +190,7 @@ An answer with an error has this body:
 | `TARGET_DID_NOT_ACCEPT` | 400 | The code was sent, and the target did not answer with 2xx in time | Return the code if it arrived, or correct the target and ask for another |
 | `WRONG_CODE` | 400 | The code is wrong or has run out | Ask for another one |
 | `TOO_MANY_TARGETS` | 400 | The tenant has as many targets as it can have | Remove one |
-| `TOO_MANY_SCHEDULES` | 400 | The tenant has as many schedules with work left as it can have | Cancel some, or wait until some have finished. It can take about 10 seconds until that counts |
+| `TOO_MANY_SCHEDULES` | 400 | The tenant has as many schedules with work left as it can have, or as many stored ones together with those that have finished. The message says which | Cancel some with work left, or wait until some have finished. It can take about 10 seconds until that counts. Finished ones are deleted some days after the time for which they can be read |
 | `INVALID_API_KEY` | 401 | There is no API key in the request, or it is not valid | Use a valid key |
 | `NOT_FOUND` | 404 | There is no schedule or API key like this | Stop asking for it |
 | `NAME_TAKEN` | 409 | A schedule with this name exists | Choose another name, or [update](#updating-a-schedule) the schedule |

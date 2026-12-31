@@ -38,6 +38,8 @@ burst = 100
 # Schedules with work left that a tenant can have. This one is for all servers
 # together. A tenant can go over it by about a tenth for each server.
 max_unfinished_schedules = 10000
+# The same with those that have finished and are still stored, see retention_days.
+max_stored_schedules = 100000
 
 [delivery]
 timeout_ms = 10000 # How long a target may take to answer, including the connection.

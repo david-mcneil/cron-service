@@ -45,7 +45,7 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 | B-TEN-2 | A backlog or a slow target of one tenant does not delay the events of the others. | `a_backlog_does_not_delay_other_tenants_when_its_target_is_slow`, `a_tenant_with_a_backlog_does_not_block_others`, `turns_are_fair` |
 | B-TEN-3 | A target that hangs does not hold up the other targets of its tenant for longer than one delivery timeout. With more hanging targets than slots, the others still get an equal share of the attempts. | `hanging_targets_do_not_delay_the_other_targets_of_their_tenant`, `many_hanging_targets_delay_the_others_by_one_timeout`, `more_hanging_targets_than_slots_leave_the_others_their_share` |
 | B-TEN-4 | A host that many tenants use and that hangs does not delay events for other hosts. This does not hold for four or more such hosts at once. | `a_popular_host_that_hangs_does_not_delay_events_for_others` |
-| B-TEN-5 | A tenant can have about as many schedules with work left as L-API-7 says. Beyond that, a create call is refused with `TOO_MANY_SCHEDULES`. Repeating a call that was accepted before still works. | `a_tenant_cannot_have_more_unfinished_schedules_than_its_limit`, `a_tenant_learns_that_it_has_too_many_schedules` |
+| B-TEN-5 | A tenant can have about as many schedules with work left as L-API-7 says, and about as many stored ones as L-API-8 says. Beyond that, a create call is refused with `TOO_MANY_SCHEDULES`. Repeating a call that was accepted before still works. | `a_tenant_cannot_have_more_unfinished_schedules_than_its_limit`, `a_tenant_cannot_fill_the_store_with_finished_schedules`, `a_tenant_learns_that_it_has_too_many_schedules` |
 
 ## The API
 

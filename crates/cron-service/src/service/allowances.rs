@@ -1,11 +1,13 @@
-//! Limits how many unfinished schedules a tenant has. A schedule is unfinished
-//! while the service still has an event of it to deliver, now or later.
+//! Limits how many schedules a tenant has. There is one limit for the unfinished
+//! ones, for which the service still has an event to deliver, now or later. A
+//! higher one is for all that are stored, because a finished schedule can still be
+//! read for some days.
 //!
 //! Without this, a tenant could fill the table, by mistake or on purpose. The
-//! schedules are counted in an index that holds only the unfinished ones. No total
-//! is stored, because all servers would have to change it for every schedule. They
-//! would get in each other's way, and the total would be wrong after a server
-//! stopped between writing the schedule and writing the total.
+//! schedules are counted in the indexes that hold them. No total is stored, because
+//! all servers would have to change it for every schedule. They would get in each
+//! other's way, and the total would be wrong after a server stopped between writing
+//! the schedule and writing the total.
 //!
 //! Counting for every create call would be expensive. A server therefore lets a
 //! tenant create a tenth of the limit before it counts. Most tenants never get
@@ -19,7 +21,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::domain::Name;
-use crate::storage::{ScheduleStorage, StorageError};
+use crate::storage::{Counted, ScheduleStorage, StorageError};
 
 /// How long a tenant that has reached its limit is refused before the server
 /// counts again. Otherwise every refused call would cost a count.
@@ -27,7 +29,8 @@ const RECOUNT_INTERVAL: Duration = Duration::from_secs(10);
 
 pub struct Allowances {
     schedules: Arc<ScheduleStorage>,
-    /// How many unfinished schedules each tenant can have.
+    counted: Counted,
+    /// How many of these schedules each tenant can have.
     limit: usize,
     /// Has the tenants that have created a schedule on this server since it was
     /// started. Only operators can add tenants, so it stays small.
@@ -42,9 +45,10 @@ struct Allowance {
 }
 
 impl Allowances {
-    pub fn new(schedules: Arc<ScheduleStorage>, limit: usize) -> Self {
+    pub fn new(schedules: Arc<ScheduleStorage>, counted: Counted, limit: usize) -> Self {
         Self {
             schedules,
+            counted,
             limit,
             by_tenant: Mutex::default(),
         }
@@ -60,7 +64,10 @@ impl Allowances {
             if Instant::now() < allowance.next_count {
                 return Ok(false);
             }
-            let count = self.schedules.count_unfinished(tenant, self.limit).await?;
+            let count = self
+                .schedules
+                .count(tenant, self.counted, self.limit)
+                .await?;
             if count >= self.limit {
                 allowance.next_count = Instant::now() + RECOUNT_INTERVAL;
                 return Ok(false);

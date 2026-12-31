@@ -18,7 +18,7 @@ These are the numbers that the limits were chosen for. They are requirements, an
 
 ## Set by the operator
 
-All of these hold for each server, except L-API-7. The total of a fleet is the limit times the number of servers.
+All of these hold for each server, except L-API-7 and L-API-8. The total of a fleet is the limit times the number of servers.
 
 | ID | Limit | Source | Why this value |
 |---|---|---|---|
@@ -29,6 +29,7 @@ All of these hold for each server, except L-API-7. The total of a fleet is the l
 | L-API-5 | Open connections from callers | `max_connections = 2000` | Has to fit into the limit on open files. Strangers can use them up, D-GAP-9. |
 | L-API-6 | Time for one request | `request_timeout_ms = 5000` | |
 | L-API-7 | Schedules with work left that one tenant can have, on all servers together | `max_unfinished_schedules = 10000` | One day of L-LOAD-3 can be planned ahead. Each server counts only after it has let a tenant create a tenth of this, so a tenant can go over it by about a tenth for each server. |
+| L-API-8 | Schedules that are stored for one tenant, with the finished ones, on all servers together | `max_stored_schedules = 100000` | L-LOAD-3 with one-time events for the time of L-DEL-11, and L-API-7 on top, are 80,000. The rest is for the days that DynamoDB can take to delete what has expired. Each has at most L-FIX-1, so a tenant can fill about 7 GB. A tenant can go over it like L-API-7. |
 | L-STO-1 | Time for one call to the store | `call_timeout_ms = 2000` | |
 | L-DEL-1 | Time for one attempt, with its connection | `timeout_ms = 10000` | A target that needs longer answers 202 and works afterwards |
 | L-DEL-2 | Deliveries in progress | `delivery_slots = 4000` | Each can need a thread and two open files |
@@ -118,4 +119,3 @@ L-LOAD-2, spread evenly, is below L-CEIL-1. Schedules are for whole minutes, so 
 |---|---|---|
 | L-NONE-2 | Runs of a tenant per day | See L-LOAD-3. L-DEL-3 keeps the events of other tenants on time, and L-FIX-44 tells operators who it is. |
 | L-NONE-3 | Rules for hosts | Every server reads all of them once a minute. Only operators can add them. |
-| L-NONE-4 | Finished schedules of a tenant | A tenant that creates events for the present moment can add finished ones at the rate of L-API-3. Each is kept for the time of L-DEL-11. |
