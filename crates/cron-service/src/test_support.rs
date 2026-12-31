@@ -1,10 +1,19 @@
 //! Example schedules and other values that the unit tests share.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use kv::KvStore;
+
+use crate::clock::TokioClock;
+use crate::delivery::{AllowedAddresses, Dependencies, HttpDelivery, Settings, TargetPolicy};
 use crate::domain::{
     Name, Progress, Request, RetryPolicy, Schedule, Target, Timestamp, Timing, Window, Zone,
 };
+use crate::random::Random;
+use crate::signing::Signer;
+use crate::storage::TargetStorage;
+use crate::targets::Targets;
 
 pub fn seconds(seconds: i64) -> Timestamp {
     Timestamp::from_millis(seconds * 1000)
@@ -44,6 +53,33 @@ pub fn test_schedule(schedule_name: &str) -> Schedule {
         run_delay: Duration::ZERO,
         progress: Progress::waiting_until(seconds(1000)),
     }
+}
+
+/// Registers targets at any address, from 1000 seconds on. `is_required` says
+/// whether events can go only to targets that are registered.
+pub fn test_targets(store: Arc<dyn KvStore>, is_required: bool) -> Targets {
+    let policy = TargetPolicy::with(AllowedAddresses::Any);
+    let clock = Arc::new(TokioClock::starting_at(seconds(1000)));
+    let random = Arc::new(Random::from_seed(1));
+    let settings = Settings {
+        timeout: Duration::from_secs(5),
+        max_idle: 0,
+    };
+    let dependencies = Dependencies {
+        policy: policy.clone(),
+        signer: Arc::new(Signer::new(Vec::new())),
+        clock: clock.clone(),
+        random: random.clone(),
+    };
+    let delivery = HttpDelivery::new(&settings, dependencies).unwrap();
+    Targets::new(
+        TargetStorage::new(store),
+        Arc::new(delivery),
+        policy,
+        is_required,
+        clock,
+        random,
+    )
 }
 
 pub fn zone(name: &str) -> Zone {

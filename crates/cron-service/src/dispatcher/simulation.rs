@@ -31,7 +31,7 @@ use crate::domain::{
 };
 use crate::service::{ScheduleService, ServiceError};
 use crate::storage::{SHARD_COUNT, table_schema};
-use crate::test_support::{name, seconds, test_request};
+use crate::test_support::{name, seconds, test_request, test_targets};
 
 const SEEDS: u64 = 40;
 const SCHEDULES: usize = 40;
@@ -347,6 +347,7 @@ impl World {
     fn service(&self) -> ScheduleService {
         ScheduleService::new(
             self.storage(),
+            Arc::new(test_targets(self.store.clone(), false)),
             self.clock.clone(),
             self.random.clone(),
             Metrics::new().unwrap(),

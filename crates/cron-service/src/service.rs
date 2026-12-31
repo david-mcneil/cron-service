@@ -1,7 +1,8 @@
 //! What callers can do with their schedules: create, update, read, list and
 //! cancel them.
 //!
-//! This is where the difficult cases of these calls are decided. A caller that
+//! Every rule about these calls is applied here, so that it holds whoever makes
+//! them. This is also where their difficult cases are decided. A caller that
 //! got no answer repeats its call, and has to get the result of the first one.
 //! A server may also be delivering the event of a schedule at the moment when
 //! the caller changes it. HTTP and the layout of the table are left to other
@@ -21,6 +22,7 @@ use crate::domain::{
 use crate::metrics::{LeftOut, Metrics};
 use crate::random::Random;
 use crate::storage::{CreateOutcome, ScheduleStorage, StorageError};
+use crate::targets::Targets;
 
 /// How often a change is tried again when something else changes the schedule at
 /// the same moment.
@@ -34,6 +36,7 @@ const STOPS_AT_ONCE: usize = 10;
 
 pub struct ScheduleService {
     schedules: Arc<ScheduleStorage>,
+    targets: Arc<Targets>,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
     metrics: Metrics,
@@ -43,6 +46,8 @@ pub struct ScheduleService {
 pub enum ServiceError {
     #[error(transparent)]
     Window(#[from] WindowError),
+    #[error("the target is not registered")]
+    TargetNotRegistered,
     #[error("a schedule with this name already exists")]
     NameTaken,
     #[error("the client token was already used with different details")]
@@ -87,12 +92,14 @@ enum Change {
 impl ScheduleService {
     pub fn new(
         schedules: Arc<ScheduleStorage>,
+        targets: Arc<Targets>,
         clock: Arc<dyn Clock>,
         random: Arc<Random>,
         metrics: Metrics,
     ) -> Self {
         Self {
             schedules,
+            targets,
             clock,
             random,
             metrics,
@@ -108,6 +115,15 @@ impl ScheduleService {
         request: Request,
         client_token: Option<String>,
     ) -> Result<Schedule, ServiceError> {
+        if !self.targets.is_usable(&tenant, &request.target.url).await? {
+            // The target may have been removed since the call that this one
+            // repeats.
+            let stored = self.schedules.get(&tenant, &name, self.clock.now()).await?;
+            let token = client_token.as_deref();
+            return stored
+                .and_then(|stored| match_repeat(stored.schedule, &request, token).ok())
+                .ok_or(ServiceError::TargetNotRegistered);
+        }
         let now = self.clock.now();
         let first = match self.first_run(&request, now) {
             Ok(first) => first,
@@ -132,31 +148,6 @@ impl ScheduleService {
                 schedule.client_token.as_deref(),
             ),
         }
-    }
-
-    /// The schedule that an earlier create call with the same details made, if
-    /// there was one.
-    pub async fn find_created(
-        &self,
-        tenant: &Name,
-        name: &Name,
-        request: &Request,
-        client_token: Option<&str>,
-    ) -> Result<Option<Schedule>, ServiceError> {
-        let stored = self.schedules.get(tenant, name, self.clock.now()).await?;
-        Ok(stored.and_then(|stored| match_repeat(stored.schedule, request, client_token).ok()))
-    }
-
-    /// The schedule, if an update with this request would change nothing.
-    pub async fn find_updated(
-        &self,
-        tenant: &Name,
-        name: &Name,
-        request: &Request,
-    ) -> Result<Option<Schedule>, ServiceError> {
-        let stored = self.schedules.get(tenant, name, self.clock.now()).await?;
-        let schedule = stored.map(|stored| stored.schedule);
-        Ok(schedule.filter(|schedule| is_repeated_update(schedule, request)))
     }
 
     fn first_run(&self, request: &Request, now: Timestamp) -> Result<FirstRun, WindowError> {
@@ -194,6 +185,14 @@ impl ScheduleService {
         name: &Name,
         request: Request,
     ) -> Result<Schedule, ServiceError> {
+        if !self.targets.is_usable(tenant, &request.target.url).await? {
+            // As for a create call.
+            let stored = self.schedules.get(tenant, name, self.clock.now()).await?;
+            return stored
+                .map(|stored| stored.schedule)
+                .filter(|schedule| is_repeated_update(schedule, &request))
+                .ok_or(ServiceError::TargetNotRegistered);
+        }
         self.change(tenant, name, |current, now| {
             if is_repeated_update(current, &request) {
                 return Ok(Change::Nothing);
@@ -377,9 +376,9 @@ mod tests {
     use kv::MemoryStore;
 
     use super::*;
-    use crate::domain::{Recurrence, State};
-    use crate::storage::{Trouble, TroubledStore, table_schema};
-    use crate::test_support::{name, name as test_name, seconds, test_request};
+    use crate::domain::{Recurrence, RegisteredTarget, Registration, State};
+    use crate::storage::{TargetStorage, Trouble, TroubledStore, table_schema};
+    use crate::test_support::{name, name as test_name, seconds, test_request, test_targets};
 
     struct ManualClock(Mutex<Timestamp>);
 
@@ -404,7 +403,12 @@ mod tests {
     }
 
     impl Fixture {
+        /// Events can go to any target.
         fn new() -> Self {
+            Self::with_targets_required(false)
+        }
+
+        fn with_targets_required(is_required: bool) -> Self {
             let clock = Arc::new(ManualClock(Mutex::new(seconds(0))));
             let store = MemoryStore::new(table_schema("test")).with_clock(|| UNIX_EPOCH);
             let store = Arc::new(TroubledStore::new(store));
@@ -412,8 +416,14 @@ mod tests {
             let schedules = Arc::new(ScheduleStorage::new(store.clone(), retention));
             let random = Arc::new(Random::from_seed(1));
             let metrics = Metrics::new().unwrap();
-            let service =
-                ScheduleService::new(schedules.clone(), clock.clone(), random, metrics.clone());
+            let targets = Arc::new(test_targets(store.clone(), is_required));
+            let service = ScheduleService::new(
+                schedules.clone(),
+                targets,
+                clock.clone(),
+                random,
+                metrics.clone(),
+            );
             Self {
                 clock,
                 store,
@@ -456,6 +466,43 @@ mod tests {
         assert_eq!(created.progress.due_at(), Some(created.first_fire_at));
         let found = fixture.service.get(&name("acme"), &name("a")).await;
         assert_eq!(found, Ok(created));
+    }
+
+    /// The service refuses it by itself, whoever calls.
+    #[tokio::test]
+    async fn a_schedule_needs_a_target_that_the_tenant_has_confirmed() {
+        let fixture = Fixture::with_targets_required(true);
+        let (tenant, a) = (name("acme"), name("a"));
+        let refused = Err(ServiceError::TargetNotRegistered);
+        assert_eq!(fixture.create(1000, Some("t")).await, refused);
+        let found = fixture.service.get(&tenant, &a).await;
+        assert_eq!(found, Err(ServiceError::NotFound));
+
+        let targets = TargetStorage::new(fixture.store.clone());
+        let confirmed = RegisteredTarget {
+            url: test_request(seconds(0)).target.url,
+            created_at: seconds(0),
+            state: Registration::Confirmed,
+        };
+        let put = targets.put_unless_confirmed(&tenant, &confirmed);
+        put.await.unwrap();
+        let created = fixture.create(1000, Some("t")).await.unwrap();
+
+        let mut elsewhere = test_request(seconds(1000));
+        elsewhere.target.url = "https://example.com/other".parse().unwrap();
+        let update = async |request: &Request| {
+            let update = fixture.service.update(&tenant, &a, request.clone());
+            update.await
+        };
+        assert_eq!(update(&elsewhere).await, refused);
+        assert_eq!(fixture.service.get(&tenant, &a).await, Ok(created.clone()));
+
+        // Without the target, calls that were accepted can only be repeated.
+        targets.remove(&tenant, &confirmed.url).await.unwrap();
+        assert_eq!(fixture.create(1000, Some("t")).await, Ok(created.clone()));
+        assert_eq!(fixture.create(1000, None).await, refused);
+        assert_eq!(update(&test_request(seconds(1000))).await, Ok(created));
+        assert_eq!(update(&test_request(seconds(2000))).await, refused);
     }
 
     #[tokio::test]

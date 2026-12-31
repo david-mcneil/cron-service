@@ -67,11 +67,6 @@ pub struct Targets {
 
 #[derive(Debug, Error)]
 pub enum TargetError {
-    #[error(
-        "the target is not registered; register its URL or one above it with POST /targets, \
-         and confirm it with the code that is sent there"
-    )]
-    NotRegistered,
     /// Many targets refuse what they do not know. The code may be in their logs
     /// all the same.
     #[error(
@@ -129,17 +124,13 @@ impl Targets {
     /// Whether the tenant may send events to a URL. A host that the operator has
     /// allowed needs no proof. It can belong to a service that shows its users
     /// nothing of what it receives.
-    pub async fn check(&self, tenant: &Name, url: &Url) -> Result<(), TargetError> {
+    pub async fn is_usable(&self, tenant: &Name, url: &Url) -> Result<bool, StorageError> {
         if !self.is_required || self.policy.hosts.access_to(url) == Some(HostAccess::Allowed) {
-            return Ok(());
+            return Ok(true);
         }
         let targets = self.list(tenant).await?;
         let is_covered = |target: &RegisteredTarget| target.is_confirmed() && target.covers(url);
-        if targets.iter().any(is_covered) {
-            Ok(())
-        } else {
-            Err(TargetError::NotRegistered)
-        }
+        Ok(targets.iter().any(is_covered))
     }
 
     /// Sends a code to a URL, unless it is confirmed already.
@@ -290,15 +281,12 @@ fn message(url: &Url, code: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use kv::{KvStore, MemoryStore};
+    use kv::MemoryStore;
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::clock::TokioClock;
-    use crate::delivery::{AllowedAddresses, Dependencies, Settings};
-    use crate::signing::Signer;
     use crate::storage::{Trouble, TroubledStore, table_schema};
-    use crate::test_support::{name, seconds};
+    use crate::test_support::{name, seconds, test_targets};
 
     fn new_targets() -> Targets {
         new_targets_with(true)
@@ -308,32 +296,7 @@ mod tests {
         // The store deletes what has expired by its own clock.
         let store = MemoryStore::new(table_schema("test"));
         let store = store.with_clock(|| std::time::UNIX_EPOCH);
-        new_targets_in(Arc::new(store), is_required)
-    }
-
-    fn new_targets_in(store: Arc<dyn KvStore>, is_required: bool) -> Targets {
-        let policy = TargetPolicy::with(AllowedAddresses::Any);
-        let clock = Arc::new(TokioClock::starting_at(seconds(1000)));
-        let random = Arc::new(Random::from_seed(1));
-        let settings = Settings {
-            timeout: Duration::from_secs(5),
-            max_idle: 0,
-        };
-        let dependencies = Dependencies {
-            policy: policy.clone(),
-            signer: Arc::new(Signer::new(Vec::new())),
-            clock: clock.clone(),
-            random: random.clone(),
-        };
-        let delivery = HttpDelivery::new(&settings, dependencies).unwrap();
-        Targets::new(
-            TargetStorage::new(store),
-            Arc::new(delivery),
-            policy,
-            is_required,
-            clock,
-            random,
-        )
+        test_targets(Arc::new(store), is_required)
     }
 
     /// A URL that refuses every connection.
@@ -397,7 +360,7 @@ mod tests {
         let store = MemoryStore::new(table_schema("test"));
         let store = TroubledStore::new(store.with_clock(|| std::time::UNIX_EPOCH));
         store.set(Trouble::DeletesHang);
-        let (targets, tenant) = (new_targets_in(Arc::new(store), true), name("a"));
+        let (targets, tenant) = (test_targets(Arc::new(store), true), name("a"));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let url: Url = format!("http://{address}/new").parse().unwrap();

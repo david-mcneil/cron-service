@@ -40,7 +40,7 @@ use crate::service::ScheduleService;
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
 use crate::signing::Signer;
 use crate::slots::{Slot, Slots};
-use crate::targets::{TargetError, Targets};
+use crate::targets::Targets;
 
 use error::ApiError;
 use json::{
@@ -130,7 +130,7 @@ pub struct Dependencies {
     pub admin_keys: HashSet<KeyHash>,
     pub target_policy: Arc<TargetPolicy>,
     pub signer: Arc<Signer>,
-    pub targets: Targets,
+    pub targets: Arc<Targets>,
     pub metrics: Metrics,
 }
 
@@ -141,7 +141,7 @@ struct Api {
     admin_keys: HashSet<KeyHash>,
     target_policy: Arc<TargetPolicy>,
     signer: Arc<Signer>,
-    targets: Targets,
+    targets: Arc<Targets>,
     request_timeout: Duration,
     rate_limits: RateLimits<Name>,
     slots: Semaphore,
@@ -335,16 +335,6 @@ async fn create_schedule(
     let name = parse_name(name)?;
     let (request, client_token) =
         ScheduleRequestBody::parse(&read_body(body)?)?.into_request(&api.target_policy)?;
-    match api.targets.check(&tenant, &request.target.url).await {
-        // The target may have been removed since the call that this one repeats.
-        Err(TargetError::NotRegistered) => {
-            let token = client_token.as_deref();
-            let earlier = api.service.find_created(&tenant, &name, &request, token);
-            let schedule = earlier.await?.ok_or(TargetError::NotRegistered)?;
-            return Ok(Json(schedule.into()));
-        }
-        checked => checked?,
-    }
     let schedule = api
         .service
         .create(tenant, name, request, client_token)
@@ -361,15 +351,6 @@ async fn update_schedule(
     let name = parse_name(name)?;
     let body = ScheduleRequestBody::parse(&read_body(body)?)?;
     let request = body.into_update(&api.target_policy)?;
-    match api.targets.check(&tenant, &request.target.url).await {
-        // As for a create call.
-        Err(TargetError::NotRegistered) => {
-            let earlier = api.service.find_updated(&tenant, &name, &request);
-            let schedule = earlier.await?.ok_or(TargetError::NotRegistered)?;
-            return Ok(Json(schedule.into()));
-        }
-        checked => checked?,
-    }
     let schedule = api.service.update(&tenant, &name, request).await?;
     Ok(Json(schedule.into()))
 }

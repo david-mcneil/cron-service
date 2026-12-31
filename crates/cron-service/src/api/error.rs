@@ -50,6 +50,10 @@ impl From<ServiceError> for ApiError {
     fn from(error: ServiceError) -> Self {
         match &error {
             ServiceError::Window(_) => Self::Validation(error.to_string()),
+            ServiceError::TargetNotRegistered => Self::Validation(format!(
+                "{error}; register its URL or one above it with POST /targets, and confirm it \
+                 with the code that is sent there"
+            )),
             ServiceError::NotFound => Self::NotFound(error.to_string()),
             ServiceError::NameTaken
             | ServiceError::TokenReused
@@ -67,10 +71,9 @@ impl From<ServiceError> for ApiError {
 impl From<TargetError> for ApiError {
     fn from(error: TargetError) -> Self {
         match error {
-            TargetError::NotRegistered
-            | TargetError::NotAccepted(_)
-            | TargetError::WrongCode
-            | TargetError::TooMany => Self::Validation(error.to_string()),
+            TargetError::NotAccepted(_) | TargetError::WrongCode | TargetError::TooMany => {
+                Self::Validation(error.to_string())
+            }
             TargetError::TenantBusy => Self::TooManyAtOnce,
             TargetError::ServerBusy => Self::Overloaded,
             TargetError::HostBusy | TargetError::TooManyCodes => {

@@ -149,30 +149,37 @@ impl Server {
             },
         )?;
         let http = Arc::new(http);
-        let targets = Targets::new(
+        let targets = Arc::new(Targets::new(
             TargetStorage::new(store.clone()),
             http.clone(),
             target_policy.clone(),
             config.delivery.require_registered_targets,
             clock.clone(),
             random.clone(),
+        ));
+        let service = ScheduleService::new(
+            schedules.clone(),
+            targets.clone(),
+            clock.clone(),
+            random.clone(),
+            metrics.clone(),
         );
         let dispatcher = Dispatcher::new(
             config.dispatcher,
             Dependencies {
-                schedules: schedules.clone(),
+                schedules,
                 leases: LeaseStorage::new(store),
-                target: http.clone(),
+                target: http,
                 delivery_timeout: config.delivery.timeout,
-                clock: clock.clone(),
-                random: random.clone(),
+                clock,
+                random,
                 metrics: metrics.clone(),
             },
         );
         let router = api::router(
             &config.api,
             api::Dependencies {
-                service: ScheduleService::new(schedules, clock, random, metrics.clone()),
+                service,
                 keys: keys.clone(),
                 host_rules: host_rules.clone(),
                 admin_keys: config.admin_keys,

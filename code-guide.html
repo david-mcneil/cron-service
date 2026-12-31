@@ -252,6 +252,10 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     Parse the JSON into a domain <code>Request</code>.
     Unsupported fields and disallowed URLs are refused here.<span class="where"><a href="crates/cron-service/src/api/json.rs"><code>api/json.rs · ScheduleRequestBody::into_request</code></a></span>
   </li>
+  <li>
+    Check that the tenant may send events to the target.
+    If the target has been removed since, only a repeat of an earlier request gets through.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a> and <a href="crates/cron-service/src/targets.rs"><code>targets.rs · Targets::is_usable</code></a></span>
+  </li>
   <li>Check that the window is still open, or that the rule has a time to come, pick a moment in the window, and build a <code>Schedule</code>.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a></span></li>
   <li>
     Write the item on the condition that the name is free.
@@ -533,7 +537,8 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 <h3 id="service">service: what callers can do</h3>
 <p>
   <a href="crates/cron-service/src/service.rs"><code>service.rs</code></a> creates, updates, lists and cancels schedules, and decides what a repeated request means (<code>match_repeat</code>).
-  It knows neither HTTP nor the layout of the table, so its tests call it directly.
+  Every rule about these calls is applied here or in <code>domain</code>, so it does not depend on which code makes the call.
+  The module knows neither HTTP nor the layout of the table, so its tests call it directly.
 </p>
 <h3 id="dispatcher">dispatcher: finding and delivering</h3>
 <p>
