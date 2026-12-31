@@ -20,7 +20,7 @@ use crate::domain::Schedule;
 #[cfg(feature = "server")]
 pub use http::{HttpClient, Settings};
 pub use policy::{AllowedAddresses, TargetNotAllowed, TargetPolicy};
-#[cfg(feature = "try-it")]
+#[cfg(any(test, feature = "try-it"))]
 pub use request::OutgoingRequest;
 pub use request::{HttpDelivery, SendRequest};
 #[cfg(feature = "server")]

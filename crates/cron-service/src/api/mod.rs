@@ -8,12 +8,16 @@
 //! take other keys and have no limits for a tenant.
 
 mod admin;
+#[cfg(test)]
+mod any_call_tests;
 mod auth;
 mod error;
 mod json;
 mod request_body;
 mod strict_json;
 mod targets;
+#[cfg(test)]
+mod test_server;
 
 use std::collections::HashSet;
 use std::sync::Arc;

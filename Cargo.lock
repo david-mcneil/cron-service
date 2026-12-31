@@ -839,6 +839,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+ "tower",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
