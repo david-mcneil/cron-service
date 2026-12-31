@@ -76,6 +76,7 @@ All of these hold for each server, except L-API-7 and L-API-8. The total of a fl
 | L-FIX-26 | Longest period of a `rate` rule, and length of a rule | `MAX_PERIOD: Duration = Duration::from_secs(366 * 24 * 60 * 60)`, `MAX_EXPRESSION: usize = 256` | |
 | L-FIX-27 | Schedules that one call stops, and how many of them at the same time | `STOPPED_PER_CALL: usize = 100`, `STOPS_AT_ONCE: usize = 10` | The call has to end within L-API-6 |
 | L-FIX-28 | Schedules that a list call reads for each request that it counts as, and how many of them at the same time | `READS_PER_REQUEST: usize = 10`, `READS_AT_ONCE: usize = 10` | Without it, L-API-3 would allow a hundred times as many reads |
+| L-FIX-49 | Input that a call stores for each request that it counts as | `INPUT_PER_REQUEST: usize = 8 * 1024` | An input of 64 KB costs about 14 times the writes of a small one. At the rate of L-API-3, one tenant could use 3,400 writes per second on each server, and AWS allows 40,000 for the table by default. |
 | L-FIX-29 | Requests that sending one code counts as | `REQUESTS_PER_CODE: usize = 10` | |
 | L-FIX-30 | Time for a caller to send the header of the next request, and to read an answer | `HEADER_TIMEOUT: Duration = Duration::from_secs(75)`, `WRITE_TIMEOUT: Duration = Duration::from_secs(30)` | Longer than the 60 seconds for which load balancers keep idle connections |
 | L-FIX-31 | How long a server can go on with an old set of API keys or rules for hosts | `REFRESH_INTERVAL: Duration = Duration::from_secs(60)` | |

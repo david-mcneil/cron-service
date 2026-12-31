@@ -11,7 +11,7 @@ use kv::{
     Attributes, Changes, Condition, IndexPage, IndexQuery, Key, KvError, KvStore, MemoryStore,
     Page, PartitionQuery, StoredItem, Version,
 };
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, Method, StatusCode};
 use tokio::sync::Semaphore;
 
 /// The hash of the key "secret", which is the admin key and also the key of
@@ -113,6 +113,38 @@ async fn a_long_list_counts_as_several_requests() {
     }
     let answer = status(format!("{list}?MaxResults=1")).await;
     assert_eq!(answer, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Storing one costs as much as storing many small ones.
+#[tokio::test]
+async fn a_large_input_counts_as_several_requests() {
+    let (_server, url) = start("requests_per_second = 0.001, burst = 18").await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    let mut statuses = Vec::new();
+    // These count as eight requests, eight, one, one and one.
+    for (method, kilobytes) in [
+        (Method::POST, 64),
+        (Method::PUT, 64),
+        (Method::PUT, 8),
+        (Method::PUT, 0),
+        (Method::PUT, 0),
+    ] {
+        let body = serde_json::json!({
+            "ScheduleExpression": "rate(1 day)",
+            "StartDate": in_an_hour(),
+            "FlexibleTimeWindow": { "Mode": "OFF" },
+            "Target": { "Url": "https://example.com/", "Input": "x".repeat(kilobytes * 1024) }
+        });
+        let request = client.request(method, &url).bearer_auth("secret");
+        let response = request.json(&body).send().await.unwrap();
+        statuses.push(response.status().as_u16());
+    }
+    assert_eq!(statuses, [200, 200, 200, 200, 429]);
+}
+
+fn in_an_hour() -> String {
+    let time = jiff::Timestamp::now() + Duration::from_secs(60 * 60);
+    time.strftime("%Y-%m-%dT%H:%M:00").to_string()
 }
 
 /// Escaping can make a body six times as long as the input in it.

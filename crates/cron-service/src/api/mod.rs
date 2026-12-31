@@ -51,6 +51,13 @@ use json::{
 /// many reads, and use up what the table allows for all tenants.
 const READS_PER_REQUEST: usize = 10;
 
+/// How much input a call may store for each request that it counts as, in bytes.
+///
+/// Stores charge for the size of what is written. Without this, a few tenants within
+/// their rate limit could use up all writes that DynamoDB allows for the table, by
+/// sending the largest inputs.
+const INPUT_PER_REQUEST: usize = 8 * 1024;
+
 /// Leaves room for an input of the largest allowed size after JSON has
 /// escaped it, which can turn one byte into six, and for the other fields.
 const MAX_BODY_BYTES: usize = 6 * MAX_INPUT_BYTES + 16 * 1024;
@@ -249,6 +256,13 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
 }
 
 impl Api {
+    /// Counts a call as as many requests as its input is large. It has been counted
+    /// as one already.
+    fn charge_for_input(&self, tenant: &Name, input: &str) {
+        let more = input.len().div_ceil(INPUT_PER_REQUEST).saturating_sub(1);
+        self.rate_limits.charge(tenant, more, Instant::now());
+    }
+
     /// What the lists for tenants and for operators have in common.
     async fn list(
         &self,
@@ -392,6 +406,7 @@ async fn create_schedule(
     let name = parse_name(name)?;
     let body: ScheduleRequestBody = strict_json::read(body)?;
     let (request, client_token) = body.into_request()?;
+    api.charge_for_input(&tenant, &request.target.input);
     let work = async move {
         let service = &api.service;
         service.create(tenant, name, request, client_token).await
@@ -409,6 +424,7 @@ async fn update_schedule(
     let name = parse_name(name)?;
     let body: ScheduleRequestBody = strict_json::read(body)?;
     let request = body.into_update()?;
+    api.charge_for_input(&tenant, &request.target.input);
     let work = async move { api.service.update(&tenant, &name, request).await };
     Ok(Json(finish(slots, work).await?.into()))
 }

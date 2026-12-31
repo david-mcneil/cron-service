@@ -101,6 +101,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 - Every error has a [`Reason`](#errors) that a program can use.
 - **Status 429 means that a tenant sends too much,** or that a host has [been sent enough codes](#registering-a-target). With the default settings, each server takes 50 requests per second from a tenant, or 100 at once after a pause, and works on at most 100 of them at the same time. Status 503 means that the server is busy or could not reach its store. Both come with a `Retry-After` header: wait that many seconds, then repeat the request.
 - With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, it fires at the given time. An event created, or due for a retry, less than about two seconds ahead can start up to about a second late, because a poll has to find it first.
+- `Input` has at most 64 KB. For the rate limit, creating or updating a schedule counts as one request for every 8 KB of it.
 - An event that fires late because its create call arrived late still gets its full `MaximumEventAgeInSeconds`.
 - Without a `RetryPolicy`, an event is attempted up to 11 times, spread over about 7 to 14 minutes plus the time that the attempts take. `MaximumRetryAttempts` can be up to 20.
 - With `MaximumRetryAttempts` set to 0, an event is attempted at most once. If a server crashes just before it sends the event, the event fails without having been sent.
