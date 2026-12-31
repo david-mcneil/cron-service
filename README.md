@@ -2,6 +2,16 @@
 
 Schedules events and delivers them by HTTP POST, at least once, at some moment within a time window that the caller chooses. A schedule runs once, or again and again by a `rate` or `cron` rule.
 
+| You want to | Read |
+|---|---|
+| Try it, use the API, or run it | This file |
+| See why something is late, lost or refused | [When something is wrong](#when-something-is-wrong) |
+| Understand how the running system works, and what happens when parts of it fail | [`architecture.html`](architecture.html), in stages. You can stop after any of them. |
+| Find your way in the code | [`code-guide.html`](code-guide.html) |
+| Know what the service promises, its limits, and what a change needs | [`governance/`](governance/README.md) |
+
+The pages in HTML are files of this repository. Open them in a browser.
+
 ## Try it
 
 ```sh
@@ -252,10 +262,6 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 | `.../targets.rs` | Has tenants show that a target is theirs |
 | `.../signing.rs` | Signs what is sent to targets |
 
-[`architecture.html`](architecture.html) describes the running system: data, sharding, failure modes, and how the design follows the Reliable Services principles. [`code-guide.html`](code-guide.html) walks through the source code, with a diagram. Open them in a browser.
-
-[`governance/`](governance/README.md) holds what the code has to agree with: the promises, the limits, the principles, and the rules for the agents that work on it.
-
 To add a store, implement `KvStore` and run `kv::conformance::check_all` against it.
 
 ## Tests
@@ -322,8 +328,6 @@ target/release/cron-service serve --config config.toml
 | `cron_log_lines_dropped_total` | counter | Log lines that were dropped because standard error was not read fast enough |
 | `cron_store_call_seconds` | histogram by `operation` and `result` | How long calls to the store took. The result `conflict` is normal: another server or request changed the item first |
 
-If events start late, `cron_delivery_slots_in_use` at its limit points to slow targets or too few slots, and long or failed store calls point to the store.
-
 ### Logs
 
 Logs go to standard error, as JSON from `serve` and as plain text from `dev`. `RUST_LOG` sets the level, for example `RUST_LOG=warn`. The default is `info`, which logs:
@@ -339,6 +343,26 @@ A server never waits for whoever reads its logs. If they are not read fast enoug
 An error that ends the program is logged too, and so is a panic. Of a path, only the first 300 characters are logged.
 
 Warnings are problems that the service handles itself, such as a store call that failed. Errors need somebody to look at them. API keys, signing keys and the inputs of events are not logged. The hash of a key is, when an operator manages it.
+
+### When something is wrong
+
+| What you see | Where to look | What it can be, and what to do |
+|---|---|---|
+| Events start late: `cron_lateness_seconds` or `cron_oldest_due_seconds` grows | `cron_delivery_slots_in_use` is at `delivery_slots` | Every slot is taken. If `cron_delivery_seconds` has grown, targets are slow: the log lines `attempted delivery` name their hosts, and an operator can [block](#allowing-and-blocking-hosts) one that hangs. Otherwise there is more to deliver than usual, and more servers help. |
+| | Slots are free, and `cron_store_call_seconds` is long or has results other than `ok` and `conflict` | The table is slow or refuses calls. Look at the throttled requests of the table and of its `due` index. See "Limit of the due index" and "Prepare the table" under [running it](#running-it-in-production). |
+| | Slots are free and the store is fast | One tenant, target or host has reached its own limit, `delivery_slots_per_tenant`, `delivery_slots_per_target` or `delivery_slots_per_host`. This is how others are protected from it. Raise the limit if its targets can take more. |
+| `cron_shards_held`, added up over all servers, stays below 256 | The log lines `the shards of this server changed`, `could not read the shard leases` and `could not write a shard lease` | Servers are missing, or cannot reach the table. Nobody polls the other shards, and their events wait. |
+| `cron_shard_polls_total{result="error"}` grows | The log line `could not poll a shard` | It says what the store answered. |
+| Many attempts fail: `cron_attempts_total` with `retried` or `failed` | `host` and `error` in the lines `attempted delivery` | One host: its operator has to look. Many hosts at once: the network of the service, or its name server. |
+| Events are given up without an attempt: `cron_attempts_total{outcome="expired"}` | Whether events start late, see above | They waited longer than the age or the window that their caller allows. |
+| An event did not arrive | `GET /schedules/{Name}`, then its `EventId` in the log | `SCHEDULED` with an error waits for the next attempt. `FAILED` has given up. `DELIVERED` means that the target answered with a status from 200 to 299. |
+| An event arrived twice | Both have the same event ID | This is possible after a crash, or when the outcome of an attempt could not be stored. The log has two lines `attempted delivery`, or a warning in place of one. Targets have to recognise repeats. |
+| Runs are missing: `cron_runs_left_out_total` grows | Its `reason` | `behind`: the service was down or late, and only the latest missed run is made up for. `update`: the caller changed the times. |
+| Callers get status 503 | `cron_store_call_seconds`, and the number of requests | The store fails, or more than `max_concurrent_requests` were in progress. |
+| Callers get status 429 | `tenant` in the lines `handled a request` | This tenant is over its limits, and the others are not affected. To end what it has scheduled, [stop it](#stopping-a-tenant). |
+| A line of level `ERROR` | Its text | It needs a person. Everything that the service handles itself is a warning. |
+
+[One event in the table, the logs and the metrics](architecture.html#example) shows what these look like when all is well.
 
 ### Upgrades that change the stored form
 

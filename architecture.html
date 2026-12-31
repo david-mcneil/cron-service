@@ -82,6 +82,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   <strong>Reference:</strong>
   <a href="#terms">Terms</a>
   <a href="#legend">Legend</a>
+  <a href="#example">Example</a>
   <a href="#table">Table</a>
   <a href="#failures">Failure modes</a>
   <a href="#principles">Reliable Services</a>
@@ -1801,6 +1802,99 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   <figcaption>Numbers on this page are the defaults, with DynamoDB as the store.</figcaption>
 </figure>
 
+<h2 id="example">Example: one event in the table, the logs and the metrics</h2>
+<p>
+  Tenant <code>acme</code> has a schedule <code>reminder-17</code> for 13:00:00.
+  Its target answers the first attempt with status 503, and the second one with 200.
+  This is what you can see of it from outside the program.
+  The times are an example, and the values have the form that they have in the table.
+</p>
+<div class="scroll">
+  <table style="min-width:900px">
+    <thead>
+      <tr>
+        <th style="width:15%">When</th>
+        <th style="width:43%">The item in the table</th>
+        <th style="width:42%">Logs and metrics</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>12:50:00</strong><br>The caller creates it.</td>
+        <td>
+          <code>state</code> is <code>scheduled</code>, and <code>dueAt</code> is 13:00:00.000.
+          <code>progress</code>: <code>{"attempts":0, "last_error":null, "state":{"Scheduled":{"due_at":1798722000000}}}</code>
+        </td>
+        <td>
+          Log: <code>handled a request</code> with the tenant, <code>POST</code>, the path and status 200.
+          <code>cron_api_requests_total</code> grows by one.
+        </td>
+      </tr>
+      <tr>
+        <td><strong>12:59:58</strong><br>A poll finds it.</td>
+        <td>No change. Waiting is not written down.</td>
+        <td>
+          Nothing in the log.
+          <code>cron_waiting</code> is one higher until the event starts.
+        </td>
+      </tr>
+      <tr>
+        <td><strong>13:00:00.004</strong><br>A server claims it for 30 seconds and sends the event.</td>
+        <td>
+          <code>state</code> is <code>delivering</code>, and <code>dueAt</code> is 13:00:30.004, when the claim runs out.
+          <code>progress</code>: <code>{"attempts":1, "last_error":null, "state":{"Delivering":{"claimed_until":1798722030004, "claim_id":"5f0c…"}}}</code>
+        </td>
+        <td>
+          <code>cron_lateness_seconds</code> counts one event that was 0.004 seconds late.
+          <code>cron_delivery_slots_in_use</code> is one higher until the attempt has ended.
+        </td>
+      </tr>
+      <tr>
+        <td><strong>13:00:00.214</strong><br>The target has answered with 503. The server stores when to try again.</td>
+        <td>
+          <code>state</code> is <code>scheduled</code>, and <code>dueAt</code> is 13:00:00.871.
+          <code>progress</code>: <code>{"attempts":1, "last_error":"the target answered with status 503", "state":{"Scheduled":{"due_at":1798722000871}}}</code>
+        </td>
+        <td>
+          Log: <code>attempted delivery</code> with the tenant, schedule, event ID and host, <code>attempt=1</code>, <code>outcome="retried"</code>, <code>duration_ms=208</code> and the error.
+          <code>cron_attempts_total{outcome="retried"}</code> grows by one.
+        </td>
+      </tr>
+      <tr>
+        <td><strong>13:00:00.875</strong><br>Any server can make the second attempt.</td>
+        <td>
+          <code>state</code> is <code>delivering</code> again, with another <code>claim_id</code> and <code>"attempts":2</code>.
+        </td>
+        <td>
+          <code>cron_lateness_seconds</code> does not change.
+          It counts first attempts only.
+        </td>
+      </tr>
+      <tr>
+        <td><strong>13:00:01.082</strong><br>The target has answered with 200.</td>
+        <td>
+          <code>state</code> is <code>delivered</code>.
+          <code>dueAt</code> is gone, and with it the entry in the due index.
+          <code>expiresAt</code> is a week later.
+          <code>progress</code>: <code>{"attempts":2, "last_error":null, "state":{"Delivered":{"at":1798722001082}}}</code>
+        </td>
+        <td>
+          Log: <code>attempted delivery</code> with <code>attempt=2</code> and <code>outcome="delivered"</code>.
+          <code>cron_attempts_total{outcome="delivered"}</code> grows by one.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<p>
+  The <strong>event ID</strong> ties these together.
+  It is in both log lines, in the answer to <code>GET /schedules/reminder-17</code>, and in the headers that the target received.
+  If a server had crashed after 13:00:00.004, nothing would have been written, and the event would have come due again at 13:00:30.004.
+</p>
+<p>To see the item itself:</p>
+<pre>aws dynamodb get-item --table-name cron-service \
+  --key '{"_pk":{"S":"schedule~acme~reminder-17"},"_sk":{"S":"schedule"}}'</pre>
+
 <h2 id="table">Table reference</h2>
 <p>
   There is one table.
@@ -2409,6 +2503,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   <li><strong>◐ Partly</strong>: the service meets it with a gap, which is named.</li>
   <li><strong>▲ Deployment</strong>: it depends on how you run the service.</li>
   <li><strong>○ Not met</strong>: this version does not meet it.</li>
+  <li><strong>– Not used</strong>: the service does the same job in another way.</li>
 </ul>
 <div class="scroll">
   <table style="min-width:760px">
@@ -2479,7 +2574,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <tr>
         <td><a href="https://david-mcneil.github.io/reliable-services/#115-explicit-state-machines">Explicit state machines</a></td>
         <td class="st">● In the code</td>
-        <td><a href="crates/cron-service/src/domain/schedule.rs"><code>Schedule::apply</code></a> answers every event in every state, and a test checks the whole table.</td>
+        <td><a href="crates/cron-service/src/domain/schedule.rs"><code>Schedule::apply</code></a> has an answer for every transition in every state, and a test checks the whole table.</td>
       </tr>
       <tr>
         <td><a href="https://david-mcneil.github.io/reliable-services/#082-load-shedding">Load shedding</a></td>
@@ -2525,9 +2620,8 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       </tr>
       <tr>
         <td><a href="https://david-mcneil.github.io/reliable-services/#210-sqs">SQS</a></td>
-        <td class="st">● In the code</td>
+        <td class="st">– Not used</td>
         <td>
-          Not used.
           The due index does the job of a queue, and holds events until servers have room.
         </td>
       </tr>

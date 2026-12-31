@@ -155,10 +155,10 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   One function changes it:
 </p>
 <pre>impl Schedule {
-    pub fn apply(&amp;self, event: Event, now: Timestamp) -> Result&lt;Progress, Refusal>
+    pub fn apply(&amp;self, transition: Transition, now: Timestamp) -> Result&lt;Progress, Refusal>
 }</pre>
 <p>
-  It takes what has happened and returns the new progress, or says why that cannot happen in the present state.
+  It takes what has happened, a <code>Transition</code>, and returns the new progress, or says why that cannot happen in the present state.
   It does not call the store, look at the clock or change anything.
   The caller of the function stores the result.
 </p>
@@ -487,7 +487,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 <h3 id="api">api: HTTP and JSON</h3>
 <p>
   The JSON follows EventBridge Scheduler, and the stored form does not, so either can change without the other.
-  <code>json.rs</code> is the only place where the JSON and the domain types meet.
+  <code>json.rs</code> holds the JSON of all calls about schedules, and <code>targets.rs</code> and <code>admin.rs</code> that of their own calls.
 </p>
 <div class="scroll">
   <table style="min-width:680px">

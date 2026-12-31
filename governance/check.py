@@ -4,6 +4,7 @@
 Needs only Python. Prints what is wrong, and then fails.
 """
 
+import html
 import re
 import sys
 from pathlib import Path
@@ -104,11 +105,46 @@ for path, text in code.items():
     if file.name != "random.rs" and re.search(r"\brand::", text):
         problems.append(f"{file}: makes its own random numbers (P-CODE-1)")
 
+# The other documents name files, functions, constants and metrics that exist.
+# Pages give a place in the code as `file.rs · function, Type::function`.
+everything = "\n".join(code.values())
+without_spaces = re.sub(r"\s", "", everything)
+others = {path.name: path.read_text() for path in sorted([*ROOT.glob("*.md"), *ROOT.glob("*.html")])}
+for name, text in others.items():
+    if name.endswith(".html"):
+        for block in re.findall(r"<pre>(.*?)</pre>", text, re.S):
+            for signature in re.findall(r"\bfn [^\n{;]+", html.unescape(block)):
+                if re.sub(r"\s", "", signature) not in without_spaces:
+                    problems.append(f"{name}: the code has no `{signature.strip()}`")
+        quoted = [html.unescape(part) for part in re.findall(r"<code>([^<]+)</code>", text)]
+    else:
+        quoted = re.findall(r"`([^`\n]+)`", re.sub(r"```.*?```", "", text, flags=re.S))
+    for part in quoted:
+        place, _, functions = part.partition(" · ")
+        # The pages leave out `src`.
+        files = [
+            path for path in code
+            if place and str(path).replace("/src/", "/").endswith("/" + place.removeprefix(".../").replace("/src/", "/"))
+        ]
+        if re.fullmatch(r"[\w./-]+\.rs", place) and not files:
+            problems.append(f"{name}: there is no file {place}")
+        for function in filter(None, functions.split(", ")):
+            if not any(f"fn {function.split('::')[-1]}" in code[path] for path in files):
+                problems.append(f"{name}: there is no {function} in {place}")
+        for word in re.findall(r"^(?:[A-Z]+(?:_[A-Z]+)+|cron_\w+|[A-Z]\w+::\w+)$", part):
+            if not re.search(rf"\b{word.split('::')[-1]}\b", everything):
+                problems.append(f"{name}: the code has no {word}")
+
 # Links between files lead somewhere.
-for name, text in documents.items():
-    for link in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", text):
-        if not (HERE / link).exists():
-            problems.append(f"{name}: {link} does not exist")
+documents = {HERE / name: text for name, text in documents.items()}
+documents |= {ROOT / name: text for name, text in others.items()}
+for path, text in documents.items():
+    for link, anchor in re.findall(r"(?:\]\(|href=\")([^)\"#:]*)(?:#([\w-]+))?[)\"]", text):
+        target = path.parent / link if link else path
+        if not target.exists():
+            problems.append(f"{path.name}: {link} does not exist")
+        elif anchor and target.suffix == ".html" and f'id="{anchor}"' not in target.read_text():
+            problems.append(f"{path.name}: {link} has no part {anchor}")
 
 for problem in problems:
     print(problem)
