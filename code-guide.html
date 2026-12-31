@@ -438,6 +438,151 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     No module calls back up a path.
   </figcaption>
 </figure>
+<h3 id="uses">Which module uses which</h3>
+<p>
+  The map above shows how a schedule and its event move through the code.
+  This drawing shows what each module depends on.
+  Before you change what a module offers, follow the arrows that end at it back to the modules that use it.
+</p>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1060 1040" style="min-width:820px" role="img" aria-labelledby="ut ud">
+      <title id="ut">Which module uses which</title>
+      <desc id="ud">api uses service, targets, api_keys and host_rules, and two types of storage. service uses targets and storage. targets uses delivery and storage. dispatcher uses delivery and storage. delivery uses host_rules. api_keys and host_rules use storage. All of them use domain, which uses nothing.</desc>
+      <defs>
+        <marker id="ua" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--api)"/>
+        </marker>
+        <marker id="ur" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--run)"/>
+        </marker>
+        <marker id="us" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--store)"/>
+        </marker>
+        <marker id="un" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--mut)"/>
+        </marker>
+      </defs>
+      <a href="#api">
+        <rect class="b a" x="20" y="20" width="680" height="86" rx="7"/>
+        <text class="t m" x="34" y="46">api</text>
+        <text class="d" x="34" y="67">Translates between HTTP and the types of the modules below.</text>
+        <text class="l m" x="34" y="90" data-user="api">metrics, rate_limit, settings, signing, slots</text>
+      </a>
+      <a href="#dispatcher">
+        <rect class="b r" x="790" y="20" width="250" height="104" rx="7"/>
+        <text class="t m" x="804" y="46">dispatcher</text>
+        <text class="d" x="804" y="67">Delivers events that are due.</text>
+        <text class="l m" x="804" y="90" data-user="dispatcher">clock, metrics, random,</text>
+        <text class="l m" x="804" y="108" data-user="dispatcher">settings, slots</text>
+      </a>
+      <a href="#service">
+        <rect class="b a" x="250" y="152" width="200" height="104" rx="7"/>
+        <text class="t m" x="264" y="178">service</text>
+        <text class="d" x="264" y="199">What callers can do.</text>
+        <text class="l m" x="264" y="222" data-user="service">clock, metrics,</text>
+        <text class="l m" x="264" y="240" data-user="service">random</text>
+      </a>
+      <a href="#support">
+        <rect class="b a" x="300" y="304" width="230" height="104" rx="7"/>
+        <text class="t m" x="314" y="330">targets</text>
+        <text class="d" x="314" y="351">Where events may go.</text>
+        <text class="l m" x="314" y="374" data-user="targets">clock, random,</text>
+        <text class="l m" x="314" y="392" data-user="targets">rate_limit, signing, slots</text>
+      </a>
+      <a href="#delivery">
+        <rect class="b r" x="620" y="304" width="250" height="104" rx="7"/>
+        <text class="t m" x="634" y="330">delivery</text>
+        <text class="d" x="634" y="351">Makes one attempt over HTTP.</text>
+        <text class="l m" x="634" y="374" data-user="delivery">clock, random, signing</text>
+      </a>
+      <a href="#support">
+        <rect class="b " x="60" y="460" width="180" height="86" rx="7"/>
+        <text class="t m" x="74" y="486">api_keys</text>
+        <text class="d" x="74" y="507">Whose key it is.</text>
+        <text class="l m" x="74" y="530" data-user="api_keys">clock, random</text>
+      </a>
+      <a href="#support">
+        <rect class="b " x="550" y="460" width="230" height="86" rx="7"/>
+        <text class="t m" x="564" y="486">host_rules</text>
+        <text class="d" x="564" y="507">Hosts allowed or blocked.</text>
+        <text class="l m" x="564" y="530" data-user="host_rules">clock, random</text>
+      </a>
+      <a href="#storage">
+        <rect class="b s" x="20" y="600" width="1020" height="66" rx="7"/>
+        <text class="t m" x="34" y="626">storage</text>
+        <text class="d" x="34" y="648">Keeps everything in the table. The only module that calls the store.</text>
+      </a>
+      <a href="#domain">
+        <rect class="b c" x="20" y="712" width="1020" height="66" rx="7"/>
+        <text class="t m" x="34" y="738">domain</text>
+        <text class="d" x="34" y="760" data-used-by="api dispatcher service targets delivery api_keys host_rules">The rules. Every module above uses it, and it uses none.</text>
+      </a>
+      <path class="w a dash" d="M40 106V598" marker-end="url(#ua)" data-user="api" data-uses="storage"/>
+      <path class="w a" d="M150 106V458" marker-end="url(#ua)" data-user="api" data-uses="api_keys"/>
+      <path class="w a" d="M350 106V150" marker-end="url(#ua)" data-user="api" data-uses="service"/>
+      <path class="w a" d="M490 106V302" marker-end="url(#ua)" data-user="api" data-uses="targets"/>
+      <path class="w a" d="M575 106V458" marker-end="url(#ua)" data-user="api" data-uses="host_rules"/>
+      <path class="w a" d="M400 256V302" marker-end="url(#ua)" data-user="service" data-uses="targets"/>
+      <path class="w a" d="M275 256V598" marker-end="url(#ua)" data-user="service" data-uses="storage"/>
+      <path class="w a" d="M530 340H618" marker-end="url(#ua)" data-user="targets" data-uses="delivery"/>
+      <path class="w a" d="M330 408V598" marker-end="url(#ua)" data-user="targets" data-uses="storage"/>
+      <path class="w r" d="M830 124V302" marker-end="url(#ur)" data-user="dispatcher" data-uses="delivery"/>
+      <path class="w r" d="M960 124V598" marker-end="url(#ur)" data-user="dispatcher" data-uses="storage"/>
+      <path class="w r" d="M700 408V458" marker-end="url(#ur)" data-user="delivery" data-uses="host_rules"/>
+      <path class="w" d="M150 546V598" marker-end="url(#un)" data-user="api_keys" data-uses="storage"/>
+      <path class="w" d="M665 546V598" marker-end="url(#un)" data-user="host_rules" data-uses="storage"/>
+      <path class="w s" d="M530 666V710" marker-end="url(#us)" data-user="storage" data-uses="domain"/>
+      <text class="d" x="276" y="822">Helpers. The small text in each box above names the ones that it uses.</text>
+      <a href="#support">
+        <rect class="b " x="20" y="842" width="112" height="60" rx="7"/>
+        <text class="t m" x="30" y="868">clock</text>
+        <text class="d" x="30" y="889">the time</text>
+        <rect class="b " x="148" y="842" width="112" height="60" rx="7"/>
+        <text class="t m" x="158" y="868">signing</text>
+        <text class="d" x="158" y="889">signatures</text>
+        <rect class="b " x="276" y="842" width="112" height="60" rx="7"/>
+        <text class="t m" x="286" y="868">random</text>
+        <text class="d" x="286" y="889">chance</text>
+        <rect class="b " x="404" y="842" width="112" height="60" rx="7"/>
+        <text class="t m" x="414" y="868">rate_limit</text>
+        <text class="d" x="414" y="889">how often</text>
+        <rect class="b " x="532" y="842" width="112" height="60" rx="7"/>
+        <text class="t m" x="542" y="868">slots</text>
+        <text class="d" x="542" y="889">how many</text>
+        <rect class="b " x="660" y="842" width="112" height="60" rx="7"/>
+        <text class="t m" x="670" y="868">settings</text>
+        <text class="d" x="670" y="889">their checks</text>
+        <rect class="b " x="788" y="842" width="112" height="60" rx="7"/>
+        <text class="t m" x="798" y="868">metrics</text>
+        <text class="d" x="798" y="889">numbers</text>
+        <rect class="b " x="928" y="842" width="112" height="60" rx="7"/>
+        <text class="t m" x="938" y="868">logs</text>
+        <text class="d" x="938" y="889">lines of text</text>
+      </a>
+      <path class="w" d="M76 842V780" marker-end="url(#un)" data-user="clock" data-uses="domain"/>
+      <path class="w" d="M204 842V780" marker-end="url(#un)" data-user="signing" data-uses="domain"/>
+      <path class="w" d="M900 872H926" marker-end="url(#un)" data-user="metrics" data-uses="logs"/>
+      <text class="d" x="20" y="972">Only the code that builds a server uses these two:</text>
+      <a href="#support">
+        <rect class="b " x="532" y="942" width="184" height="60" rx="7"/>
+        <text class="t m" x="542" y="968">connections</text>
+        <text class="d" x="542" y="989">limits HTTP connections</text>
+        <rect class="b " x="744" y="942" width="184" height="60" rx="7"/>
+        <text class="t m" x="754" y="968">metered_store</text>
+        <text class="d" x="754" y="989">measures store calls</text>
+      </a>
+      <path class="w" d="M844 942V904" marker-end="url(#un)" data-user="metered_store" data-uses="metrics"/>
+    </svg>
+  </div>
+  <figcaption>
+    An arrow goes from a module to one that it uses.
+    The dashed one stands for two types only, an error and an outcome of <code>storage</code>.
+    No two modules use each other, directly or through others.
+    <code>server</code>, <code>config</code>, <code>dev</code> and <code>main</code> are left out. They build the parts, and none of the modules here uses them.
+    The same is written down <a href="governance/principles.md#which-module-uses-which">as a table</a>, and a check compares that table with the code.
+  </figcaption>
+</figure>
 
 <h2 id="modules"><span class="no">Stage 7</span> Inside each module</h2>
 <p>
