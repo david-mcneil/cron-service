@@ -39,7 +39,7 @@ pub enum Format {
 }
 
 /// Writes out what is in the queue when it is dropped, or gives up after
-/// [`MAX_LAST_WRITE`].
+/// `MAX_LAST_WRITE`.
 #[must_use]
 pub struct Logs {
     writer: Option<WorkerGuard>,

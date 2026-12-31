@@ -41,6 +41,10 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      # Finds links in comments that lead nowhere.
+      - run: cargo doc --locked --workspace --no-deps --document-private-items --all-features
+        env:
+          RUSTDOCFLAGS: "-D warnings"
       - run: scripts/test-dynamodb.sh
         env:
           DYNAMODB_ENDPOINT: http://127.0.0.1:8000

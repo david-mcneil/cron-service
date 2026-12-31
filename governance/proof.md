@@ -11,6 +11,7 @@ What has to pass before a change is accepted. The person who accepts a change re
 | T-ALL-3 | `cargo test --locked --workspace` | Unit, simulation and end-to-end tests |
 | T-ALL-4 | `scripts/test-dynamodb.sh` | The service and the store on DynamoDB Local |
 | T-ALL-5 | `python3 governance/check.py` | These artifacts still describe the code |
+| T-ALL-6 | `RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items --all-features` | The links in comments lead somewhere |
 
 GitHub runs all of these for every push to `main` and every pull request, and `cargo audit` as well.
 

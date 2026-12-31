@@ -17,6 +17,7 @@ cargo fmt --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items --all-features
 python3 governance/check.py
 scripts/test-dynamodb.sh        # needs Java and DynamoDB Local
 ```
