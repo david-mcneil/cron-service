@@ -4,13 +4,16 @@
 //! A schedule is written several times for each event, and stores charge for
 //! the size of the whole item each time. A large input therefore gets an item
 //! of its own, which is seldom written. This file also makes sure that the
-//! input is not deleted while its schedule still needs it.
+//! input is not deleted while its schedule still needs it. A schedule has one
+//! input at a time: an update that brings another one deletes the old one, or a
+//! tenant could fill the table by updating a single schedule.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use kv::{Changes, Condition, Key, KvError, KvStore, Version};
 
+use super::encoding::{text, unreadable};
 use super::keys::input_key;
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{Schedule, Timestamp};
@@ -75,10 +78,11 @@ impl Inputs {
 
     /// Makes sure that an input outlasts a schedule that is due at `due_at`.
     ///
-    /// Never fails with [`StorageError::Conflict`], which would tell the caller that
-    /// the schedule has changed. If the input has, it was given more time: by an
-    /// earlier try of the same change, or by another server. Whether the
-    /// schedule has changed is found out when it is written.
+    /// Fails with [`StorageError::Conflict`] only if the input is gone. An update
+    /// has then replaced it, so the schedule has changed as well. If the input is
+    /// there and has changed, it was given more time: by an earlier try of the
+    /// same change, or by another server. Whether the schedule has changed is
+    /// found out when it is written.
     pub async fn keep(
         &self,
         input: &StoredInput,
@@ -100,7 +104,7 @@ impl Inputs {
                 expires_at,
             }),
             Err(KvError::Conflict) => {
-                let (_, current) = self.load(input.key.clone()).await?;
+                let (_, current) = self.load(&input.key).await?.ok_or(StorageError::Conflict)?;
                 if is_enough(&current) {
                     Ok(current)
                 } else {
@@ -112,25 +116,24 @@ impl Inputs {
         }
     }
 
-    /// The text of an input, and what is needed to change its item.
-    pub async fn load(&self, key: Key) -> Result<(String, StoredInput), StorageError> {
-        let missing = || StorageError::Unreadable {
-            key: key.clone(),
-            reason: "the input is missing".to_owned(),
+    /// The text of an input, and what is needed to change its item. Returns
+    /// `None` if there is no such item.
+    pub async fn load(&self, key: &Key) -> Result<Option<(String, StoredInput)>, StorageError> {
+        let Some(item) = self.store.get(key).await? else {
+            return Ok(None);
         };
-        let stored = self.store.get(&key).await?.ok_or_else(missing)?;
-        let attribute = |name| stored.attributes.get(name);
-        let text = attribute(attribute::INPUT).and_then(|text| text.as_str());
-        let expires_at = attribute(attribute::EXPIRES_AT).and_then(|time| time.as_integer());
-        let (Some(text), Some(expires_at)) = (text, expires_at) else {
-            return Err(missing());
-        };
+        let text = text(&item, attribute::INPUT)?.to_owned();
+        let expires_at = item
+            .attributes
+            .get(attribute::EXPIRES_AT)
+            .and_then(|time| time.as_integer())
+            .ok_or_else(|| unreadable(&item, "it does not say when it expires".to_owned()))?;
         let input = StoredInput {
-            key: key.clone(),
+            key: item.key,
             expires_at,
-            version: stored.version.clone(),
+            version: item.version,
         };
-        Ok((text.to_owned(), input))
+        Ok(Some((text, input)))
     }
 
     /// Deletes an input that no schedule refers to. If that fails, it expires.

@@ -12,7 +12,9 @@ use kv::{
 };
 
 use super::due::{DuePage, DueSchedule};
-use super::encoding::{decode_item, encode, encode_progress, has_expired, text, to_due};
+use super::encoding::{
+    decode_item, encode, encode_progress, has_expired, text, to_due, unreadable,
+};
 use super::inputs::{Inputs, StoredInput};
 use super::keys::schedule_key;
 use super::{DUE_INDEX, StorageError, attribute};
@@ -98,7 +100,7 @@ impl ScheduleStorage {
             ));
         };
         if !has_expired(&item, now) {
-            let existing = self.decode(&item).await?;
+            let existing = self.decode(item).await?;
             return Ok(CreateOutcome::Exists(Box::new(existing.schedule)));
         }
         // The store deletes expired items in its own time. Replacing one is
@@ -118,7 +120,7 @@ impl ScheduleStorage {
         now: Timestamp,
     ) -> Result<Option<StoredSchedule>, StorageError> {
         match self.store.get(&schedule_key(tenant, name)).await? {
-            Some(item) if !has_expired(&item, now) => Ok(Some(self.decode(&item).await?)),
+            Some(item) if !has_expired(&item, now) => Ok(Some(self.decode(item).await?)),
             _ => Ok(None),
         }
     }
@@ -164,8 +166,6 @@ impl ScheduleStorage {
             (Some(input), Some(due_at)) if is_same_input => {
                 Some(self.inputs.keep(input, due_at).await?)
             }
-            // The old input stays until it expires, because a server may have
-            // read the old schedule and be about to read its input.
             _ => self.inputs.store_if_large(updated, Some(now)).await?,
         };
         let input_key = input.as_ref().map(|input| input.key.sort.as_str());
@@ -182,11 +182,18 @@ impl ScheduleStorage {
 
         let key = schedule_key(&updated.tenant, &updated.name);
         let result = self.store.update(&key, changes, &current.version).await;
-        if result == Err(KvError::Conflict)
-            && !is_same_input
-            && let Some(input) = input
+        // One of the two inputs is not needed any more, unless they are the
+        // same. After an unclear answer both have to stay until they expire.
+        let unused = match &result {
+            Ok(_) => current.input.as_ref(),
+            Err(KvError::Conflict) => input.as_ref(),
+            Err(_) => None,
+        };
+        let old_key = current.input.as_ref().map(|input| &input.key);
+        if let Some(unused) = unused
+            && old_key != input.as_ref().map(|input| &input.key)
         {
-            self.inputs.delete_unused(&input).await;
+            self.inputs.delete_unused(unused).await;
         }
         result?;
         Ok(())
@@ -254,28 +261,49 @@ impl ScheduleStorage {
         due: &DueSchedule,
     ) -> Result<Option<StoredSchedule>, StorageError> {
         match self.store.get(&due.key).await? {
-            Some(item) => Ok(Some(self.decode(&item).await?)),
+            Some(item) => Ok(Some(self.decode(item).await?)),
             None => Ok(None),
         }
     }
 
     /// Rebuilds a schedule from its item, and from its input's item if it has
     /// one.
-    async fn decode(&self, item: &StoredItem) -> Result<StoredSchedule, StorageError> {
-        let mut schedule = decode_item(item)?;
-        let mut input = None;
-        if item.attributes.contains_key(attribute::INPUT_KEY) {
-            let key = Key::new(&item.key.partition, text(item, attribute::INPUT_KEY)?);
-            let (text, stored) = self.inputs.load(key).await?;
-            schedule.request.target.input = text;
-            input = Some(stored);
+    ///
+    /// An update deletes the input that it replaces, and that can happen between
+    /// the two reads. The schedule is then read again, and comes back as the
+    /// update left it. Every further turn needs another update in between.
+    async fn decode(&self, mut item: StoredItem) -> Result<StoredSchedule, StorageError> {
+        loop {
+            let mut schedule = decode_item(&item)?;
+            let mut input = None;
+            if let Some(key) = key_of_input(&item)? {
+                let Some((text, stored)) = self.inputs.load(&key).await? else {
+                    match self.store.get(&item.key).await? {
+                        Some(current) if key_of_input(&current)? != Some(key) => item = current,
+                        _ => return Err(unreadable(&item, "its input is missing".to_owned())),
+                    }
+                    continue;
+                };
+                schedule.request.target.input = text;
+                input = Some(stored);
+            }
+            return Ok(StoredSchedule {
+                schedule,
+                version: item.version,
+                input,
+            });
         }
-        Ok(StoredSchedule {
-            schedule,
-            version: item.version.clone(),
-            input,
-        })
     }
+}
+
+/// The key of the item that has the input, if the schedule does not have it
+/// itself.
+fn key_of_input(item: &StoredItem) -> Result<Option<Key>, StorageError> {
+    if !item.attributes.contains_key(attribute::INPUT_KEY) {
+        return Ok(None);
+    }
+    let sort = text(item, attribute::INPUT_KEY)?;
+    Ok(Some(Key::new(&item.key.partition, sort)))
 }
 
 #[cfg(test)]
@@ -700,12 +728,14 @@ mod tests {
         store.delete(&input.key, &input.version).await.unwrap();
         let later = Progress::waiting_until(seconds(200 * 24 * 60 * 60));
         let result = storage.update(&current, later).await;
-        assert!(matches!(result, Err(StorageError::Unreadable { .. })));
+        assert_eq!(result.unwrap_err(), StorageError::Conflict);
+        // Reading it again, as after any conflict, shows what is wrong.
+        let result = storage.get(&schedule.tenant, &schedule.name, seconds(0));
+        assert!(matches!(result.await, Err(StorageError::Unreadable { .. })));
     }
 
-    /// The old input stays, because a server may be about to read it.
     #[tokio::test]
-    async fn an_update_gets_an_input_of_its_own() {
+    async fn an_update_deletes_the_input_that_it_replaces() {
         let (store, storage) = new_storage();
         let first = with_large_input("a");
         storage.create(&first, seconds(0)).await.unwrap();
@@ -717,7 +747,7 @@ mod tests {
         assert_eq!(new.schedule, second);
         let key_of = |stored: &StoredSchedule| stored.input.as_ref().unwrap().key.clone();
         assert_ne!(key_of(&old), key_of(&new));
-        assert!(store.get(&key_of(&old)).await.unwrap().is_some());
+        assert_eq!(store.get(&key_of(&old)).await, Ok(None));
 
         // Too late, so nothing changes and no input is left behind.
         let mut third = first.clone();
@@ -742,6 +772,31 @@ mod tests {
         let stored = get(&storage, "a", 0).await.unwrap();
         assert_eq!(stored.schedule, small);
         assert!(stored.input.is_none());
+        assert_eq!(store.get(&key_of(&newest)).await, Ok(None));
+    }
+
+    /// Another server may have read the schedule and not yet its input.
+    #[tokio::test]
+    async fn a_schedule_is_read_again_if_its_input_was_replaced_meanwhile() {
+        let (store, storage) = new_storage();
+        let first = with_large_input("a");
+        storage.create(&first, seconds(0)).await.unwrap();
+        let mut large = first.clone();
+        large.request.target.input = "y".repeat(LARGE_INPUT + 1);
+        for (time, updated) in [(1, large), (2, test_schedule("a"))] {
+            let read_before = store.get(&key(&first)).await.unwrap().unwrap();
+            let old = get(&storage, "a", 0).await.unwrap();
+            storage
+                .replace(&old, &updated, seconds(time))
+                .await
+                .unwrap();
+            let read = storage.decode(read_before).await.unwrap();
+            assert_eq!(read.schedule, updated);
+            // A server that got further with the old one learns the same.
+            let later = Progress::waiting_until(seconds(200 * 24 * 60 * 60));
+            let late = storage.update(&old, later).await;
+            assert_eq!(late.unwrap_err(), StorageError::Conflict);
+        }
     }
 
     #[tokio::test]

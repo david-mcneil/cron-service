@@ -1574,7 +1574,8 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>
           Written before the schedule, and kept for about 30 days longer than the schedule should need it.
           While a recurring schedule goes on, the servers move that date about every 15 days.
-          An update with another input writes a new item, and the old one stays until its date, because a server may be about to read it.
+          An update with another input writes a new item and then deletes the old one.
+          A server that finds an input missing reads the schedule again.
         </td>
       </tr>
       <tr>
@@ -2091,7 +2092,10 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <tr>
         <td><code>input</code></td>
         <td>String</td>
-        <td>The input.</td>
+        <td>
+          The input.
+          An update that brings another input writes a new item, and deletes this one once the schedule refers to the new one.
+        </td>
       </tr>
       <tr>
         <td><code>expiresAt</code></td>
