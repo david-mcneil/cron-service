@@ -5,14 +5,14 @@ Schedules events and delivers them by HTTP POST, at least once, at some moment w
 | You want to | Read |
 |---|---|
 | Try it, use the API, or run it | This file |
-| Watch it work in a browser, with crashes, retries and slow targets | [The page to try it](#in-a-browser) |
+| Watch it work in a browser, with crashes, retries and slow targets | [The page to try it](https://david-mcneil.github.io/cron-service/try-it.html) |
 | See why something is late, lost or refused | [When something is wrong](#when-something-is-wrong) |
-| Understand how the running system works, and what happens when parts of it fail | [`architecture.html`](architecture.html), in stages. You can stop after any of them. |
-| Find your way in the code | [`code-guide.html`](code-guide.html) |
-| See how much load it can take, with measurements, and plan a deployment | [`scale.html`](scale.html) |
+| Understand how the running system works, and what happens when parts of it fail | [Architecture](https://david-mcneil.github.io/cron-service/architecture.html), in stages. You can stop after any of them. |
+| Find your way in the code | [Code guide](https://david-mcneil.github.io/cron-service/code-guide.html) |
+| See how much load it can take, with measurements, and plan a deployment | [Scale](https://david-mcneil.github.io/cron-service/scale.html) |
 | Know what the service promises, its limits, and what a change needs | [`governance/`](governance/README.md) |
 
-The pages in HTML are files of this repository. Open them in a browser.
+The HTML pages are published at [david-mcneil.github.io/cron-service](https://david-mcneil.github.io/cron-service/), because GitHub shows such files only as source text. In a copy of the repository, open the files themselves.
 
 ## Try it
 
@@ -43,6 +43,8 @@ The inbox is a target built into development mode. Add `?status=503&times=2` to 
 ### In a browser
 
 A page can run whole servers by itself and shows what they do. You click to create schedules, make a target slow or silent, kill a server, or let the clock run faster. Guides lead through a retry, a crash, a tenant that floods the service, and more.
+
+[Open the page](https://david-mcneil.github.io/cron-service/try-it.html), or build it from your copy of the code:
 
 ```sh
 rustup target add wasm32-wasip1   # once
@@ -329,11 +331,11 @@ ulimit -n 100000
 cargo run --release --example load -- run --tenants 80000 --seconds 12
 ```
 
-This starts servers in a process of their own and gives each tenant a schedule. The target is a small HTTP server in the load tool, which nearly every tenant reaches at an address of its own on this machine. The store is in memory and takes 5 ms for each call, and `--shard-writes 1000` gives it the limit of DynamoDB's index as well. The result is one JSON object. `--help` lists the options. [`scale.html`](scale.html) shows the results of such runs.
+This starts servers in a process of their own and gives each tenant a schedule. The target is a small HTTP server in the load tool, which nearly every tenant reaches at an address of its own on this machine. The store is in memory and takes 5 ms for each call, and `--shard-writes 1000` gives it the limit of DynamoDB's index as well. The result is one JSON object. `--help` lists the options. [`scale.html`](https://david-mcneil.github.io/cron-service/scale.html) shows the results of such runs.
 
 Run nothing else at the same time, and compare short runs. A laptop can get hot within ten seconds of a high load, and then lowers its clock speed.
 
-On GitHub, [`checks.yml`](.github/workflows/checks.yml) runs all tests, `clippy` and `governance/check.py` for every push to `main` and every pull request. It also looks for known security problems in the libraries, and does all of this once a week as well.
+On GitHub, [`checks.yml`](.github/workflows/checks.yml) runs all tests, `clippy` and `governance/check.py` for every push to `main` and every pull request. It also looks for known security problems in the libraries, and does all of this once a week as well. [`pages.yml`](.github/workflows/pages.yml) publishes the HTML pages after every push to `main`.
 
 The simulation runs several servers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation, and that the runs of a recurring schedule never overlap, also while it is being updated. Other tests in the same file check that one tenant's backlog does not hold up another tenant.
 
@@ -346,7 +348,7 @@ cargo build --release --features dynamodb
 target/release/cron-service serve --config config.toml
 ```
 
-`config.example.toml` explains every setting. The [capacity worksheet](scale.html#worksheet) calculates how many servers a load needs, which quota to ask AWS for, and what DynamoDB costs.
+`config.example.toml` explains every setting. The [capacity worksheet](https://david-mcneil.github.io/cron-service/scale.html#worksheet) calculates how many servers a load needs, which quota to ask AWS for, and what DynamoDB costs.
 
 - **Run at least three servers** in different availability zones, all with the same configuration. Each serves the API and delivers events. The servers divide the deliveries evenly between them, and do so again whenever one is added, stops or crashes. An added server gets its share after about 20 seconds. The ones left after losing a zone have to be able to carry the whole load. More than 256 servers add no delivery capacity, because there are 256 shards to divide.
 - **Use the DynamoDB store.** The in-memory store loses every schedule when the process stops.
@@ -453,7 +455,7 @@ Warnings are problems that the service handles itself, such as a store call that
 | Callers get status 429 | `tenant` in the lines `handled a request` | This tenant is over its limits, and the others are not affected. To end what it has scheduled, [stop it](#stopping-a-tenant). |
 | A line of level `ERROR` | Its text | It needs a person. Everything that the service handles itself is a warning. |
 
-[One event in the table, the logs and the metrics](architecture.html#example) shows what these look like when all is well.
+[One event in the table, the logs and the metrics](https://david-mcneil.github.io/cron-service/architecture.html#example) shows what these look like when all is well.
 
 ### Upgrades that change the stored form
 

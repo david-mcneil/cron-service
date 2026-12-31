@@ -1,0 +1,41 @@
+# Publishes the HTML pages, because GitHub shows them only as source text.
+# Needs once, in the settings of the repository: Pages, Source, "GitHub Actions".
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One at a time. A run that has begun is finished, so that the site is never half new.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  RUSTUP_TOOLCHAIN: "1.99.1"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.site.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      # Fails at once if the setting above is missing.
+      - uses: actions/configure-pages@v6
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-wasip1
+      - run: scripts/build-try-it-page.sh
+      - run: scripts/build-site.py
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: target/site
+      - id: site
+        uses: actions/deploy-pages@v5

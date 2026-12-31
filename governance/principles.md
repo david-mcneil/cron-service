@@ -40,7 +40,7 @@ How the code has to be built. Each principle says what breaks without it, and wh
 
 ### Which module uses which
 
-This table belongs to P-STR-10. A name such as `storage::StorageError` allows only that item. `parts`, `server`, `config`, `dev`, `main` and `try_it` put a server together or run one, so they are not listed, and no listed module may use them. The code guide has [a drawing](../code-guide.html#uses) of the same, which `check.py` compares with the table.
+This table belongs to P-STR-10. A name such as `storage::StorageError` allows only that item. `parts`, `server`, `config`, `dev`, `main` and `try_it` put a server together or run one, so they are not listed, and no listed module may use them. The code guide has [a drawing](https://david-mcneil.github.io/cron-service/code-guide.html#uses) of the same, which `check.py` compares with the table.
 
 | Module | Uses |
 |---|---|
@@ -90,4 +90,4 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 | P-OPS-3 | A warning is handled by the service. An error needs a person. | Alerts that nobody reads. | Review |
 | P-OPS-4 | A number in a document says whether it was measured, simulated or calculated. | Plans that rest on guesses. | Review |
 
-The reliability principles are taken from the Reliable Services series. The [architecture](../architecture.html#principles) compares the service with all of them.
+The reliability principles are taken from the Reliable Services series. The [architecture](https://david-mcneil.github.io/cron-service/architecture.html#principles) compares the service with all of them.

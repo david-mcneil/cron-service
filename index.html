@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cron-service</title>
+<style>
+:root{color-scheme:light;--bg:#fbfbfa;--card:#fff;--ink:#1d2329;--mut:#59636e;--rule:#dfe2e6;--link:#1d5fa8}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#14171a;--card:#1b1f24;--ink:#e4e7ea;--mut:#9ba5af;--rule:#343a41;--link:#82b8f2}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{max-width:46rem;margin:0 auto;padding:2.5rem 1.25rem 5rem}
+h1{font-size:2rem;line-height:1.2;margin:0 0 .5rem}
+.lead{font-size:1.1rem;color:var(--mut);margin:0 0 1.8rem}
+ul{list-style:none;margin:0;padding:0;display:grid;gap:.9rem}
+li{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:1rem 1.1rem}
+a{color:var(--link);text-decoration:none}a:hover,a:focus-visible{text-decoration:underline}
+li a{font-size:1.1rem;font-weight:650}li p{margin:.15rem 0 0;color:var(--mut)}
+</style>
+</head>
+<body>
+<main>
+<h1>cron-service</h1>
+<p class="lead">
+  Schedules events and delivers them by HTTP POST, at least once, at some moment within a time window that the caller chooses.
+</p>
+<ul>
+  <li><a href="https://david-mcneil.github.io/cron-service/try-it.html">Try it</a>
+    <p>Whole servers run in the page. Create schedules, make a target fail, kill a server, and let the clock run faster.</p></li>
+  <li><a href="architecture.html">Architecture</a>
+    <p>How the service delivers events on time, and goes on when parts of it fail.</p></li>
+  <li><a href="code-guide.html">Code guide</a>
+    <p>Where things are in the code, and why they are there.</p></li>
+  <li><a href="scale.html">Scale</a>
+    <p>How much load the service is built for, where its ceilings are, and what it did in load tests.</p></li>
+  <li><a href="governance/effort.html">Where the effort went</a>
+    <p>What the commits of the repository were for, and how much each kind of work took.</p></li>
+  <li><a href="README.md">README</a>
+    <p>The API, and how to run and operate the service.</p></li>
+</ul>
+</main>
+</body>
+</html>

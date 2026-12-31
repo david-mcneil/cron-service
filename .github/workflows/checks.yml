@@ -33,6 +33,8 @@ jobs:
       # that a browser does not have.
       - run: rustup target add wasm32-wasip1
       - run: scripts/build-try-it-page.sh
+      # Fails if a link in the documents leads nowhere.
+      - run: scripts/build-site.py
 
   dynamodb:
     runs-on: ubuntu-latest

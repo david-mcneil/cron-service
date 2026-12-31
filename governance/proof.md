@@ -44,6 +44,6 @@ GitHub runs all of these for every push to `main` and every pull request, and `c
 | ID | Gap |
 |---|---|
 | T-GAP-1 | Nothing has run on real DynamoDB. The tests use DynamoDB Local, which has no throughput limits and no index lag. |
-| T-GAP-2 | There has been no load test over a network, with TLS or on several machines. The numbers for speed come from simulations, and from [load tests](../scale.html) on one machine with real HTTP and an in-memory store with added delays. |
+| T-GAP-2 | There has been no load test over a network, with TLS or on several machines. The numbers for speed come from simulations, and from [load tests](https://david-mcneil.github.io/cron-service/scale.html) on one machine with real HTTP and an in-memory store with added delays. |
 | T-GAP-3 | No faults have been injected into a deployed system. |
 | T-GAP-4 | `dispatcher/every_sequence.rs` tries every order of steps for claims, with one schedule, two servers and a few attempts. It assumes that the servers have the same time, and it repeats the steps of the worker by hand. There is nothing like it for the leases of shards. |
