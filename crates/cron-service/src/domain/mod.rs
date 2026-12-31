@@ -4,6 +4,9 @@
 //! Nothing here does I/O, reads a clock or picks a random number. Those come in
 //! as arguments, so every rule can be tested by calling a function.
 
+// A new state or kind of item needs a decision wherever they are told apart.
+#![warn(clippy::wildcard_enum_match_arm)]
+
 mod api_key;
 mod client_token;
 mod cron;

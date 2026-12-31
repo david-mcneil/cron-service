@@ -393,7 +393,10 @@ impl Schedule {
             (_, Some(replaced)) if replaced.claim_id == *claim_id => {
                 let error = match outcome {
                     Transition::Fail { error, .. } | Transition::Reject { error } => Some(error),
-                    _ => None,
+                    Transition::Claim { .. }
+                    | Transition::Accept
+                    | Transition::Cancel
+                    | Transition::Stop => None,
                 };
                 Some(progress.with_end_of_replaced(replaced, error, now))
             }
@@ -503,7 +506,11 @@ impl Schedule {
         let start = self.fire_at().max(self.timing_since);
         match self.progress.state {
             State::Scheduled { due_at } if self.progress.attempts == 0 => start.max(due_at),
-            _ => start,
+            State::Scheduled { .. }
+            | State::Delivering { .. }
+            | State::Delivered { .. }
+            | State::Failed { .. }
+            | State::Cancelled { .. } => start,
         }
     }
 
@@ -647,14 +654,20 @@ impl Schedule {
         let error = if progress.attempts >= self.request.retry.max_attempts() {
             match progress.state {
                 State::Delivering { .. } => UNKNOWN_OUTCOME,
-                _ => "an update left no attempts",
+                State::Scheduled { .. }
+                | State::Delivered { .. }
+                | State::Failed { .. }
+                | State::Cancelled { .. } => "an update left no attempts",
             }
         } else if now > self.deadline() {
             match progress.state {
                 State::Delivering { .. } => {
                     "the last attempt ended without a known outcome, and it is too late for another"
                 }
-                _ => "the event expired before it could be delivered",
+                State::Scheduled { .. }
+                | State::Delivered { .. }
+                | State::Failed { .. }
+                | State::Cancelled { .. } => "the event expired before it could be delivered",
             }
         } else {
             return Progress {
@@ -674,7 +687,11 @@ impl Schedule {
                 ..self.clone()
             }
             .start_attempt(until, claim_id, now),
-            _ => ended,
+            State::Scheduled { .. }
+            | State::Delivering { .. }
+            | State::Delivered { .. }
+            | State::Failed { .. }
+            | State::Cancelled { .. } => ended,
         }
     }
 }

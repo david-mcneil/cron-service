@@ -74,7 +74,7 @@ impl GuardedStore {
             Kind::Input if condition != Condition::Absent => {
                 return Err(refused(key, "it would overwrite an input"));
             }
-            _ => {}
+            Kind::Schedule | Kind::Input | Kind::Other => {}
         }
         self.0.put(key, attributes, condition).await
     }
@@ -101,7 +101,7 @@ impl GuardedStore {
             Kind::Input if changes.contains_key(attribute::INPUT) => {
                 return Err(refused(key, "it would change an input"));
             }
-            _ => {}
+            Kind::Schedule | Kind::Input | Kind::Other => {}
         }
         self.0.update(key, changes, version).await
     }
@@ -113,7 +113,7 @@ impl GuardedStore {
             Kind::Input if self.is_needed(key).await? => {
                 return Err(refused(key, "its schedule refers to it"));
             }
-            _ => {}
+            Kind::Input | Kind::Other => {}
         }
         self.0.delete(key, version).await
     }

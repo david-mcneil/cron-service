@@ -109,7 +109,10 @@ pub fn encode_progress(
         .map(|at| at.plus(retention).as_seconds().into());
     let failed_order = match progress.state {
         State::Failed { at } => Some(failed_order(at).into()),
-        _ => None,
+        State::Scheduled { .. }
+        | State::Delivering { .. }
+        | State::Delivered { .. }
+        | State::Cancelled { .. } => None,
     };
     let changes = [
         (attribute::STATE, Some(state_name(&progress.state).into())),

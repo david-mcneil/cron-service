@@ -44,6 +44,9 @@
 //! left, so that they can be counted. A schedule enters it when it is created
 //! and leaves it when it finishes, and nothing in between costs a write to it.
 
+// A new state or kind of item needs a decision wherever they are told apart.
+#![warn(clippy::wildcard_enum_match_arm)]
+
 mod api_keys;
 mod due;
 mod encoding;

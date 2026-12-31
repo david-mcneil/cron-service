@@ -75,7 +75,7 @@ impl TryFrom<&str> for Host {
                 Some(address) => address.to_string(),
                 None => host.to_string(),
             },
-            _ => host.to_string(),
+            url::Host::Domain(_) | url::Host::Ipv4(_) => host.to_string(),
         };
         if host.is_empty() || host.contains('*') {
             return Err(InvalidHost);
