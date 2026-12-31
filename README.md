@@ -83,6 +83,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 - Times in requests are whole minutes: their seconds have to be `00`.
 - An event is still accepted up to two minutes after its time or the end of its window, and is then delivered at once.
 - Unknown fields are errors.
+- Every error has a [`Reason`](#errors) that a program can use.
 - **Status 429 means that a tenant sends too much,** or that a host has [been sent enough codes](#registering-a-target). With the default settings, each server takes 50 requests per second from a tenant, or 100 at once after a pause, and works on at most 100 of them at the same time. Status 503 means that the server is busy or could not reach its store. Both come with a `Retry-After` header: wait that many seconds, then repeat the request.
 - With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, it fires at the given time. An event created, or due for a retry, less than about two seconds ahead can start up to about a second late, because a poll has to find it first.
 - An event that fires late because its create call arrived late still gets its full `MaximumEventAgeInSeconds`.
@@ -152,6 +153,39 @@ curl "$server/targets/confirm" -H "Authorization: Bearer $key" -d '{"Url":"https
 - A host gets few codes, because whoever runs it may not want them. A tenant can have 5 sent to one host and then one a minute, on each server. All tenants together can have 20 and then 12 a minute. Over all hosts, a tenant can have 20 and then 6 a minute. Beyond that, the call gets status 429. Without `require_registered_targets`, these limits do not apply.
 - Some services show nobody what they receive, so no code can be read there. An operator can [allow such a host](#allowing-and-blocking-hosts), and then no tenant has to register it.
 - `delivery.require_registered_targets = false` turns this off, as in development mode. Registering works there too, for trying it out.
+
+### Errors
+
+An answer with an error has this body:
+
+```json
+{ "Code": "ConflictException", "Reason": "NAME_TAKEN", "Message": "a schedule with this name already exists" }
+```
+
+- **`Reason` is for programs.** A reason keeps its name and its meaning. New ones can be added, so handle one that you do not know by its status.
+- **`Message` is for people.** Its wording can change.
+- **`Code` is one of the names that EventBridge Scheduler uses.** One code can have several reasons.
+
+| Reason | Status | What it means | What the caller can do |
+|---|---|---|---|
+| `INVALID_REQUEST` | 400, 404, 405, 413 | A field, the path or the method is wrong, or the body is too large | Correct the program. `Message` says what is wrong |
+| `TIME_HAS_PASSED` | 400 | The time of the event is more than two minutes ago | Choose a later time |
+| `TARGET_NOT_ALLOWED` | 400 | No event can go to this URL, because of its form, its address or a rule of the operator | Use another URL |
+| `TARGET_NOT_REGISTERED` | 400 | The tenant has not confirmed the target | [Register it](#registering-a-target) |
+| `TARGET_DID_NOT_ACCEPT` | 400 | The code was sent, and the target did not answer with 2xx in time | Return the code if it arrived, or correct the target and ask for another |
+| `WRONG_CODE` | 400 | The code is wrong or has run out | Ask for another one |
+| `TOO_MANY_TARGETS` | 400 | The tenant has as many targets as it can have | Remove one |
+| `INVALID_API_KEY` | 401 | There is no API key in the request, or it is not valid | Use a valid key |
+| `NOT_FOUND` | 404 | There is no schedule or API key like this | Stop asking for it |
+| `NAME_TAKEN` | 409 | A schedule with this name exists | Choose another name, or [update](#updating-a-schedule) the schedule |
+| `TOKEN_REUSED` | 409 | The `ClientToken` belongs to a call with other details, or the schedule has been updated since | Read the schedule to see what is stored |
+| `DELIVERY_IN_PROGRESS` | 409 | The event is being delivered at this moment | Try again in a few seconds |
+| `SCHEDULE_FINISHED` | 409 | The schedule has ended, so it cannot be changed | Create another one |
+| `KEY_OF_OTHER_TENANT` | 409 | The API key belongs to another tenant. Only operators get this | Remove the key first, or make another |
+| `TOO_MANY_REQUESTS` | 429 | The tenant sends too much, or a host has been sent enough codes | Wait as long as `Retry-After` says |
+| `SERVER_BUSY` | 503 | The server is busy, and did nothing | Wait as long as `Retry-After` says, then repeat the call |
+| `OUTCOME_UNKNOWN` | 503 | The call may or may not have taken effect | Repeat it, with the same `ClientToken` if it has one |
+| `INTERNAL_ERROR` | 500 | The service has a defect, or an item in its table cannot be read | Tell the operator |
 
 ### What a target receives
 

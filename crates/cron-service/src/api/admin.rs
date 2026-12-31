@@ -15,7 +15,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
-use super::error::ApiError;
+use super::error::{ApiError, Reason};
 use super::json::{ListSchedulesBody, StopSchedulesBody, StopSchedulesQuery};
 use super::{Api, ListQuery, read_body, read_query};
 use crate::domain::{ApiKey, Host, HostAccess, HostRule, KeyHash, Name};
@@ -60,6 +60,7 @@ pub async fn add_key(
     match api.keys.add(hash, body.tenant).await? {
         AddKeyOutcome::Stored(key) => Ok(Json(key.into())),
         AddKeyOutcome::OtherTenant => Err(ApiError::Conflict(
+            Reason::KeyOfOtherTenant,
             "the key belongs to another tenant".to_owned(),
         )),
     }

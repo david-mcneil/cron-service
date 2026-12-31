@@ -235,6 +235,10 @@ async fn a_repeated_create_call_is_recognised() {
     assert_eq!(changed.status(), StatusCode::CONFLICT);
     let error: Value = changed.json().await.unwrap();
     assert_eq!(error["Code"], "ConflictException");
+    assert_eq!(error["Reason"], "TOKEN_REUSED");
+    body.as_object_mut().unwrap().remove("ClientToken");
+    let error: Value = server.create("a", &body).await.json().await.unwrap();
+    assert_eq!(error["Reason"], "NAME_TAKEN");
 }
 
 #[tokio::test]
@@ -292,6 +296,10 @@ async fn bad_requests_get_a_clear_answer() {
     complete["Target"]["RetryPolicy"] =
         json!({ "MaximumRetryAttempts": 20, "MaximumEventAgeInSeconds": 86_400 });
     for (field, value, message) in refused {
+        let reason = match field.as_str() {
+            "/Target/Url" => "TARGET_NOT_ALLOWED",
+            _ => "INVALID_REQUEST",
+        };
         let mut body = complete.clone();
         *body.pointer_mut(&field).unwrap() = value;
         let response = server.create("a", &body).await;
@@ -299,7 +307,7 @@ async fn bad_requests_get_a_clear_answer() {
         let error: Value = response.json().await.unwrap();
         assert_eq!(
             error,
-            json!({ "Code": "ValidationException", "Message": message })
+            json!({ "Code": "ValidationException", "Reason": reason, "Message": message })
         );
     }
 

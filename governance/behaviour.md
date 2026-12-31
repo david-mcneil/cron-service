@@ -54,6 +54,7 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 | B-API-3 | A server beyond its limits answers 503 at once and stays healthy. A tenant beyond its limits gets 429. | `a_full_server_sheds_load_and_stays_healthy`, `a_tenant_over_its_rate_is_turned_away`, `an_error_says_who_has_too_many_codes_in_progress` |
 | B-API-4 | Unknown fields are errors, so that a misspelt one is noticed. | `unknown_fields_are_errors` |
 | B-API-5 | An error says what the caller can do about it, in JSON. | `bad_requests_get_a_clear_answer`, `a_badly_encoded_name_gets_a_json_error` |
+| B-API-6 | Every error has a `Reason`, one for each case in which a client would do something else. A reason keeps its name, its meaning and its status codes. The README lists all of them, and new ones can be added. The wording of a message can change. | `an_error_keeps_its_reason`, and `check.py` for the list |
 
 ## Protection against callers
 

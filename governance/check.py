@@ -194,6 +194,13 @@ for name, text in others.items():
             if not re.search(rf"\b{word.split('::')[-1]}\b", everything):
                 problems.append(f"{name}: the code has no {word}")
 
+# The README lists every reason that an error of the API can have (B-API-6).
+variants = re.search(r"pub enum Reason \{\n(.*?)\n\}", code[SOURCE / "api/error.rs"], re.S)[1]
+reasons = {re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name).upper() for name in re.findall(r"^    (\w+),$", variants, re.M)}
+listed = set(re.findall(r"^\| `([A-Z_]+)` \|", others["README.md"].partition("\n### Errors\n")[2].partition("\n### ")[0], re.M))
+for reason in sorted(reasons ^ listed):
+    problems.append(f"README.md: the errors and api/error.rs do not agree on {reason} (B-API-6)")
+
 # Links between files lead somewhere.
 documents = {HERE / name: text for name, text in documents.items()}
 documents |= {ROOT / name: text for name, text in others.items()}
