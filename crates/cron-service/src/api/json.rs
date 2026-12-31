@@ -27,11 +27,6 @@ use crate::signing::SigningSecret;
 const MAX_RESULTS: std::ops::RangeInclusive<usize> = 1..=100;
 const DEFAULT_RESULTS: usize = 20;
 
-/// About 7 to 14 minutes of waiting, so that an event survives the restart of
-/// its target.
-const DEFAULT_RETRIES: u32 = 10;
-const DEFAULT_MAX_AGE_SECONDS: u32 = 60 * 60;
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct ScheduleRequestBody {
@@ -81,9 +76,15 @@ struct RetryPolicyBody {
 
 impl Default for RetryPolicyBody {
     fn default() -> Self {
+        RetryPolicy::default().into()
+    }
+}
+
+impl From<RetryPolicy> for RetryPolicyBody {
+    fn from(policy: RetryPolicy) -> Self {
         Self {
-            maximum_retry_attempts: DEFAULT_RETRIES,
-            maximum_event_age_in_seconds: DEFAULT_MAX_AGE_SECONDS,
+            maximum_retry_attempts: policy.max_retries,
+            maximum_event_age_in_seconds: policy.max_age_seconds,
         }
     }
 }
@@ -530,10 +531,7 @@ impl From<Schedule> for ScheduleBody {
             target: ScheduleTarget {
                 url: target.url.into(),
                 input: Some(target.input),
-                retry_policy: RetryPolicyBody {
-                    maximum_retry_attempts: retry.max_retries,
-                    maximum_event_age_in_seconds: retry.max_age_seconds,
-                },
+                retry_policy: retry.into(),
             },
             event_id,
             creation_time: schedule.created_at.to_string(),
@@ -611,8 +609,7 @@ mod tests {
         let window = Window::new(start, Duration::ZERO).unwrap();
         assert_eq!(request.timing, Timing::Once(window));
         assert_eq!(request.target.input, "");
-        assert_eq!(request.retry.max_retries, DEFAULT_RETRIES);
-        assert_eq!(request.retry.max_age_seconds, DEFAULT_MAX_AGE_SECONDS);
+        assert_eq!(request.retry, RetryPolicy::default());
         assert_eq!(token, None);
     }
 

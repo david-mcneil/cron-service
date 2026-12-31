@@ -15,6 +15,11 @@ pub const MAX_RETRIES: u32 = 20;
 /// What a caller can choose as the age at which an event is given up.
 pub const MAX_AGE_SECONDS: RangeInclusive<u32> = 60..=24 * 60 * 60;
 
+/// About 7 to 14 minutes of waiting, so that an event survives the restart of
+/// its target.
+const DEFAULT_RETRIES: u32 = 10;
+const DEFAULT_MAX_AGE_SECONDS: u32 = 60 * 60;
+
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LONGEST_RETRY: Duration = Duration::from_secs(5 * 60);
 
@@ -26,6 +31,16 @@ pub struct RetryPolicy {
     pub max_retries: u32,
     /// How long after its fire time an attempt may still start.
     pub max_age_seconds: u32,
+}
+
+/// For a caller that does not choose.
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: DEFAULT_RETRIES,
+            max_age_seconds: DEFAULT_MAX_AGE_SECONDS,
+        }
+    }
 }
 
 impl RetryPolicy {
