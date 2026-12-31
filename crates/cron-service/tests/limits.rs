@@ -3,14 +3,27 @@
 
 #![allow(clippy::unwrap_used)]
 
-use cron_service::{Config, Server};
+use std::sync::Arc;
+use std::time::Duration;
+
+use cron_service::{Config, Server, table_schema};
+use kv::{
+    Attributes, Changes, Condition, IndexPage, IndexQuery, Key, KvError, KvStore, MemoryStore,
+    Page, PartitionQuery, StoredItem, Version,
+};
 use reqwest::{Client, StatusCode};
+use tokio::sync::Semaphore;
 
 /// The hash of the key "secret", which is the admin key and also the key of
 /// the tenant "acme".
 const HASH: &str = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
 
 async fn start(api_settings: &str) -> (Server, String) {
+    let store = MemoryStore::new(table_schema("test"));
+    start_on(api_settings, Arc::new(store)).await
+}
+
+async fn start_on(api_settings: &str, store: Arc<dyn KvStore>) -> (Server, String) {
     let config = Config::parse(&format!(
         r#"
         listen = "127.0.0.1:0"
@@ -22,7 +35,7 @@ async fn start(api_settings: &str) -> (Server, String) {
         "#
     ))
     .unwrap();
-    let server = Server::start(config).await.unwrap();
+    let server = Server::start_on(config, store).await.unwrap();
     let url = format!("http://{}", server.address());
     let client = Client::builder().no_proxy().build().unwrap();
     let added = client
@@ -249,5 +262,105 @@ async fn an_answer_says_when_the_connection_closes() {
         let answer = String::from_utf8_lossy(&answer[..count.unwrap()]).into_owned();
         assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
         assert!(answer.contains("connection: close"), "{answer}");
+    }
+}
+
+/// A store that keeps every write of a schedule waiting until the test lets it
+/// go on. Large inputs are written at once.
+struct GatedStore {
+    store: MemoryStore,
+    gate: Semaphore,
+    /// Gets a permit for each write that waits.
+    waiting: Semaphore,
+}
+
+#[async_trait::async_trait]
+impl KvStore for GatedStore {
+    async fn put(
+        &self,
+        key: &Key,
+        attributes: Attributes,
+        condition: Condition,
+    ) -> Result<Version, KvError> {
+        if key.sort == "schedule" {
+            self.waiting.add_permits(1);
+            self.gate.acquire().await.unwrap().forget();
+        }
+        self.store.put(key, attributes, condition).await
+    }
+
+    async fn get(&self, key: &Key) -> Result<Option<StoredItem>, KvError> {
+        self.store.get(key).await
+    }
+
+    async fn query(&self, query: &PartitionQuery) -> Result<Page, KvError> {
+        self.store.query(query).await
+    }
+
+    async fn query_index(&self, query: &IndexQuery) -> Result<IndexPage, KvError> {
+        self.store.query_index(query).await
+    }
+
+    async fn update(
+        &self,
+        key: &Key,
+        changes: Changes,
+        version: &Version,
+    ) -> Result<Version, KvError> {
+        self.store.update(key, changes, version).await
+    }
+
+    async fn delete(&self, key: &Key, version: &Version) -> Result<(), KvError> {
+        self.store.delete(key, version).await
+    }
+}
+
+/// Otherwise a tenant could leave a large input in the table with every call
+/// that it gives up, and no schedule would refer to it.
+#[tokio::test]
+async fn a_call_that_was_given_up_still_finishes_its_writes() {
+    let store = Arc::new(GatedStore {
+        store: MemoryStore::new(table_schema("test")),
+        gate: Semaphore::new(0),
+        waiting: Semaphore::new(0),
+    });
+    let limits = "max_concurrent_requests_per_tenant = 1, request_timeout_ms = 1000";
+    let (_server, url) = start_on(limits, store.clone()).await;
+    let list = url.strip_suffix("/a").unwrap();
+    let client = Client::builder().no_proxy().build().unwrap();
+    let get = async |name: &str| {
+        let request = client.get(format!("{list}/{name}")).bearer_auth("secret");
+        request.send().await.unwrap().status()
+    };
+    let body = serde_json::json!({
+        "ScheduleExpression": "rate(1 day)",
+        "FlexibleTimeWindow": { "Mode": "OFF" },
+        "Target": { "Url": "https://example.com/", "Input": "x".repeat(10_000) }
+    });
+    for (name, caller_leaves) in [("a", true), ("b", false)] {
+        let leaving = Client::builder().no_proxy().build().unwrap();
+        let request = leaving.post(format!("{list}/{name}")).bearer_auth("secret");
+        let call = tokio::spawn(request.json(&body).send());
+        store.waiting.acquire().await.unwrap().forget();
+        if caller_leaves {
+            call.abort();
+            assert!(call.await.unwrap_err().is_cancelled());
+            drop(leaving);
+            // Until the server has noticed.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        } else {
+            let answer = call.await.unwrap().unwrap();
+            assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        // The call keeps its slot, so this is no way around the limit.
+        assert_eq!(get(name).await, StatusCode::TOO_MANY_REQUESTS, "{name}");
+        store.gate.add_permits(1);
+        let finished = async {
+            while get(name).await != StatusCode::OK {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let finished = tokio::time::timeout(Duration::from_secs(10), finished);
+        assert!(finished.await.is_ok(), "{name} was not stored");
     }
 }

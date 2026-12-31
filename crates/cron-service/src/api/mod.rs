@@ -27,7 +27,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use crate::api_keys::ApiKeys;
@@ -35,7 +35,7 @@ use crate::domain::{KeyHash, MAX_INPUT_BYTES, Name};
 use crate::host_rules::HostRules;
 use crate::metrics::Metrics;
 use crate::rate_limit::RateLimits;
-use crate::service::ScheduleService;
+use crate::service::{ScheduleService, ServiceError};
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
 use crate::slots::{Slot, Slots};
 use crate::targets::Targets;
@@ -140,7 +140,7 @@ struct Api {
     targets: Arc<Targets>,
     request_timeout: Duration,
     rate_limits: RateLimits<Name>,
-    slots: Semaphore,
+    slots: Arc<Semaphore>,
     tenant_slots: Slots<Name>,
     metrics: Metrics,
 }
@@ -165,7 +165,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         targets,
         request_timeout: settings.request_timeout,
         service,
-        slots: Semaphore::new(settings.max_concurrent_requests),
+        slots: Arc::new(Semaphore::new(settings.max_concurrent_requests)),
         tenant_slots: Slots::new(settings.max_concurrent_requests_per_tenant),
         metrics,
     });
@@ -288,8 +288,9 @@ impl Api {
         access: Access,
         mut request: Request,
         tenant: &mut Option<Name>,
-    ) -> Result<(Request, RequestSlots<'_>), ApiError> {
-        let slot = self.slots.try_acquire().map_err(|_| ApiError::Overloaded)?;
+    ) -> Result<(Request, RequestSlots), ApiError> {
+        let slot = self.slots.clone().try_acquire_owned();
+        let slot = slot.map_err(|_| ApiError::Overloaded)?;
         let mut tenant_slot = None;
         let key = auth::key_of(request.headers()).ok_or(ApiError::Unauthorized)?;
         match access {
@@ -309,12 +310,37 @@ impl Api {
                 request.extensions_mut().insert(known);
             }
         }
-        Ok((request, (slot, tenant_slot)))
+        let slots = Arc::new((slot, tenant_slot));
+        request.extensions_mut().insert(slots.clone());
+        Ok((request, slots))
     }
 }
 
-/// The slots of the server and of the tenant, if it is a tenant's request.
-type RequestSlots<'a> = (SemaphorePermit<'a>, Option<Slot<Name>>);
+/// The slots of the server and of the tenant, if it is a tenant's request. They
+/// are free again when the last copy is dropped.
+type RequestSlots = Arc<(OwnedSemaphorePermit, Option<Slot<Name>>)>;
+
+/// Does what a call asks for to the end, even if the caller goes away or the
+/// time for the call is over.
+///
+/// A schedule with a large input takes two writes. A call that stopped between
+/// them would leave the input behind, and a tenant could fill the table that
+/// way. The call keeps its slots until the end, so giving calls up does not let
+/// a tenant have more of them in progress.
+async fn finish<T: Send + 'static>(
+    slots: RequestSlots,
+    work: impl Future<Output = Result<T, ServiceError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    let work = tokio::spawn(async move {
+        let result = work.await;
+        drop(slots);
+        result
+    });
+    match work.await {
+        Ok(result) => Ok(result?),
+        Err(error) => Err(ApiError::Internal(error.to_string())),
+    }
+}
 
 type ListQuery = Result<Query<ListSchedulesQuery>, QueryRejection>;
 
@@ -325,29 +351,31 @@ type ScheduleName = Result<Path<String>, PathRejection>;
 async fn create_schedule(
     State(api): State<Arc<Api>>,
     Extension(tenant): Extension<Name>,
+    Extension(slots): Extension<RequestSlots>,
     name: ScheduleName,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
     let (request, client_token) = ScheduleRequestBody::parse(&read_body(body)?)?.into_request()?;
-    let schedule = api
-        .service
-        .create(tenant, name, request, client_token)
-        .await?;
-    Ok(Json(schedule.into()))
+    let work = async move {
+        let service = &api.service;
+        service.create(tenant, name, request, client_token).await
+    };
+    Ok(Json(finish(slots, work).await?.into()))
 }
 
 async fn update_schedule(
     State(api): State<Arc<Api>>,
     Extension(tenant): Extension<Name>,
+    Extension(slots): Extension<RequestSlots>,
     name: ScheduleName,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
     let body = ScheduleRequestBody::parse(&read_body(body)?)?;
     let request = body.into_update()?;
-    let schedule = api.service.update(&tenant, &name, request).await?;
-    Ok(Json(schedule.into()))
+    let work = async move { api.service.update(&tenant, &name, request).await };
+    Ok(Json(finish(slots, work).await?.into()))
 }
 
 async fn list_schedules(
