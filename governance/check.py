@@ -145,6 +145,40 @@ for module, others in allowed.items():
     for other in sorted(others - used[module]):
         problems.append(f"principles.md: {module} does not use {other} (P-STR-10)")
 
+# The drawing in the code guide shows what the table says (P-STR-10). Each arrow
+# names its modules, and has to lead from the box of one to the box of the other.
+drawing = re.search(r'<h3 id="uses">.*?</figure>', (ROOT / "code-guide.html").read_text(), re.S)[0]
+rect = r'<rect class="b[^"]*" x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)"[^>]*>\s*<text class="t m"[^>]*>(\w+)<'
+boxes = {name: [int(number) for number in box] for *box, name in re.findall(rect, drawing)}
+
+
+def is_at(module, x, y):
+    left, top, width, height = boxes.get(module, (0, 0, 0, 0))
+    return left - 3 <= x <= left + width + 3 and top - 3 <= y <= top + height + 3
+
+
+drawn = {module: set() for module in allowed.keys() | boxes.keys()}
+for user, text in re.findall(r'data-user="(\w+)">([^<]*)<', drawing):
+    drawn.setdefault(user, set()).update(re.findall(r"\w+", text))
+# It says that every module above `domain` uses it.
+for module, (_, top, _, _) in boxes.items():
+    if "domain" in boxes and top < boxes["domain"][1]:
+        drawn[module].add("domain")
+arrow = r'<path class="([^"]*)" d="M(\d+) (\d+)([HV])(\d+)"[^>]* data-user="(\w+)" data-uses="(\w+)"/>'
+for style, x, y, way, end, user, other in re.findall(arrow, drawing):
+    x, y, end = int(x), int(y), int(end)
+    if not is_at(user, x, y) or not is_at(other, *((end, y) if way == "H" else (x, end))):
+        problems.append(f"code-guide.html: the arrow for {user} and {other} does not lead from one to the other")
+    shown = {other}
+    if "dash" in style:  # It stands for some items only.
+        shown = {name for name in allowed.get(user, ()) if name.startswith(f"{other}::")} or {f"{other}::"}
+    drawn.setdefault(user, set()).update(shown)
+for module in sorted(drawn):
+    if module not in boxes:
+        problems.append(f"code-guide.html: the drawing of the modules leaves out {module} (P-STR-10)")
+    for other in sorted(allowed.get(module, set()) ^ drawn[module]):
+        problems.append(f"code-guide.html: the drawing and the table do not agree on whether {module} uses {other} (P-STR-10)")
+
 # The modules keep to their other borders.
 for path, text in code.items():
     if SOURCE not in path.parents:

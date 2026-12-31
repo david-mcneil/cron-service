@@ -37,7 +37,7 @@ An incident goes through the same steps, and starts with a question: which state
 - A statement that nothing checks says so. Those are the places to look at first when something goes wrong.
 - A statement that no longer helps is removed.
 
-`python3 governance/check.py` checks that every test named here exists, that every limit matches the code and none is missing, that IDs are unique, and that the modules keep to their borders.
+`python3 governance/check.py` checks that every test named here exists, that every limit matches the code and none is missing, that IDs are unique, that the modules keep to their borders, and that the drawing of them in the code guide is right.
 
 ## Where these came from
 

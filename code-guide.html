@@ -446,6 +446,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 </p>
 <figure>
   <div class="scroll">
+    <!-- governance/check.py compares this with a table. It reads the boxes, the small text in them, and data-user and data-uses of the arrows. -->
     <svg viewBox="0 0 1060 1040" style="min-width:820px" role="img" aria-labelledby="ut ud">
       <title id="ut">Which module uses which</title>
       <desc id="ud">api uses service, targets, api_keys and host_rules, and two types of storage. service uses targets and storage. targets uses delivery and storage. dispatcher uses delivery and storage. delivery uses host_rules. api_keys and host_rules use storage. All of them use domain, which uses nothing.</desc>
@@ -516,7 +517,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <a href="#domain">
         <rect class="b c" x="20" y="712" width="1020" height="66" rx="7"/>
         <text class="t m" x="34" y="738">domain</text>
-        <text class="d" x="34" y="760" data-used-by="api dispatcher service targets delivery api_keys host_rules">The rules. Every module above uses it, and it uses none.</text>
+        <text class="d" x="34" y="760">The rules. Every module above uses it, and it uses none.</text>
       </a>
       <path class="w a dash" d="M40 106V598" marker-end="url(#ua)" data-user="api" data-uses="storage"/>
       <path class="w a" d="M150 106V458" marker-end="url(#ua)" data-user="api" data-uses="api_keys"/>
@@ -580,7 +581,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     The dashed one stands for two types only, an error and an outcome of <code>storage</code>.
     No two modules use each other, directly or through others.
     <code>server</code>, <code>config</code>, <code>dev</code> and <code>main</code> are left out. They build the parts, and none of the modules here uses them.
-    The same is written down <a href="governance/principles.md#which-module-uses-which">as a table</a>, and a check compares that table with the code.
+    The same is written down <a href="governance/principles.md#which-module-uses-which">as a table</a>, and a check compares that table with the code and with this drawing.
   </figcaption>
 </figure>
 

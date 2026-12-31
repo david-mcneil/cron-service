@@ -35,7 +35,7 @@ How the code has to be built. Each principle says what breaks without it, and wh
 
 ### Which module uses which
 
-This table belongs to P-STR-10. A name such as `storage::StorageError` allows only that item. `server`, `config`, `dev` and `main` put the parts together, so they are not listed, and no listed module may use them.
+This table belongs to P-STR-10. A name such as `storage::StorageError` allows only that item. `server`, `config`, `dev` and `main` put the parts together, so they are not listed, and no listed module may use them. The code guide has [a drawing](../code-guide.html#uses) of the same, which `check.py` compares with the table.
 
 | Module | Uses |
 |---|---|
