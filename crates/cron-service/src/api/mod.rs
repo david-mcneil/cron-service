@@ -12,6 +12,7 @@ mod auth;
 mod error;
 mod json;
 mod request_body;
+mod strict_json;
 mod targets;
 
 use std::collections::HashSet;
@@ -21,7 +22,6 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
-use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -364,7 +364,8 @@ async fn create_schedule(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
-    let (request, client_token) = ScheduleRequestBody::parse(&read_body(body)?)?.into_request()?;
+    let body: ScheduleRequestBody = strict_json::read(body)?;
+    let (request, client_token) = body.into_request()?;
     let work = async move {
         let service = &api.service;
         service.create(tenant, name, request, client_token).await
@@ -380,7 +381,7 @@ async fn update_schedule(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<ScheduleBody>, ApiError> {
     let name = parse_name(name)?;
-    let body = ScheduleRequestBody::parse(&read_body(body)?)?;
+    let body: ScheduleRequestBody = strict_json::read(body)?;
     let request = body.into_update()?;
     let work = async move { api.service.update(&tenant, &name, request).await };
     Ok(Json(finish(slots, work).await?.into()))
@@ -439,16 +440,8 @@ async fn render_metrics(State(api): State<Arc<Api>>) -> Result<String, ApiError>
         .map_err(|error| ApiError::Internal(error.to_string()))
 }
 
-/// Gives a body that cannot be read the same form of error as everything else.
+/// Gives a query that cannot be read the same form of error as everything else.
 /// The answer of axum would not be JSON.
-fn read_body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
-    body.map_err(|rejection| match rejection.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => ApiError::TooLarge,
-        _ => ApiError::Validation("the request body could not be read".to_owned()),
-    })
-}
-
-/// Does the same for the query of a URL.
 fn read_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
     let Query(query) = query.map_err(|rejection| ApiError::Validation(rejection.body_text()))?;
     Ok(query)

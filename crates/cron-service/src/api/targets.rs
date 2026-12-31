@@ -11,13 +11,12 @@ use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::error::ApiError;
 use super::json::parse_url;
-use super::{Api, read_body, read_query};
+use super::{Api, read_query, strict_json};
 use crate::domain::{Name, RegisteredTarget, Registration};
 
 /// Sending a code makes a request to somebody who may not want it, so it uses up
@@ -85,7 +84,7 @@ pub async fn register(
     // It has been counted as one request already.
     let more = REQUESTS_PER_CODE - 1;
     api.rate_limits.charge(&tenant, more, Instant::now());
-    let body: TargetUrl = parse(body)?;
+    let body: TargetUrl = strict_json::read(body)?;
     let url = parse_url(&body.url)?;
     let target = api.targets.register(&tenant, url, CONFIRM_CALL).await?;
     Ok(Json(target.into()))
@@ -98,7 +97,7 @@ pub async fn confirm(
     Extension(tenant): Extension<Name>,
     body: Body,
 ) -> Result<Json<TargetBody>, ApiError> {
-    let body: ConfirmBody = parse(body)?;
+    let body: ConfirmBody = strict_json::read(body)?;
     let url = parse_url(&body.url)?;
     let target = api.targets.confirm(&tenant, url, &body.code).await?;
     Ok(Json(target.into()))
@@ -125,9 +124,4 @@ pub async fn remove(
     let url = parse_url(&read_query(query)?.url)?;
     api.targets.remove(&tenant, url).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-fn parse<T: DeserializeOwned>(body: Body) -> Result<T, ApiError> {
-    serde_json::from_slice(&read_body(body)?)
-        .map_err(|error| ApiError::Validation(error.to_string()))
 }

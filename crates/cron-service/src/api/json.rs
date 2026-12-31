@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::error::ApiError;
+use super::strict_json;
 use crate::domain::{
     ClientToken, EventId, ListPosition, Listed, Name, PastRun, Recurrence, Request, RetryPolicy,
     Rule, Schedule, SchedulePage, State, Target, Timestamp, Timing, Window, Zone,
@@ -37,7 +38,9 @@ pub struct ScheduleRequestBody {
     schedule_expression_timezone: Option<String>,
     start_date: Option<String>,
     end_date: Option<String>,
+    #[serde(deserialize_with = "strict_json::object")]
     flexible_time_window: FlexibleTimeWindow,
+    #[serde(deserialize_with = "strict_json::object")]
     target: TargetBody,
     client_token: Option<String>,
 }
@@ -45,6 +48,7 @@ pub struct ScheduleRequestBody {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 struct FlexibleTimeWindow {
+    #[serde(deserialize_with = "strict_json::word")]
     mode: WindowMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     maximum_window_in_minutes: Option<u32>,
@@ -63,7 +67,7 @@ struct TargetBody {
     url: String,
     #[serde(default)]
     input: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "strict_json::object")]
     retry_policy: RetryPolicyBody,
 }
 
@@ -84,12 +88,6 @@ impl Default for RetryPolicyBody {
 }
 
 impl ScheduleRequestBody {
-    /// Reads the body of a create or update call. An unknown field is an error,
-    /// so that a misspelt one is noticed.
-    pub fn parse(body: &[u8]) -> Result<Self, ApiError> {
-        serde_json::from_slice(body).map_err(|error| invalid(error.to_string()))
-    }
-
     /// Returns the request of an update.
     pub fn into_update(self) -> Result<Request, ApiError> {
         match self.into_request()? {
@@ -553,7 +551,7 @@ mod tests {
     }
 
     fn parse(body: &Value) -> Result<(Request, Option<ClientToken>), String> {
-        ScheduleRequestBody::parse(body.to_string().as_bytes())
+        strict_json::parse(body.to_string().as_bytes())
             .and_then(ScheduleRequestBody::into_request)
             .map_err(|error| match error {
                 ApiError::Validation(message) => message,

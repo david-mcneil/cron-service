@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::{ApiError, Reason};
 use super::json::{ListSchedulesBody, StopSchedulesBody, StopSchedulesQuery};
-use super::{Api, ListQuery, read_body, read_query};
+use super::{Api, ListQuery, read_query, strict_json};
 use crate::domain::{ApiKey, Host, HostAccess, HostRule, KeyHash, Name};
 use crate::storage::AddKeyOutcome;
 
@@ -57,8 +57,7 @@ pub async fn add_key(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<KeyBody>, ApiError> {
     let hash = parse_hash(hash)?;
-    let body: AddKeyBody = serde_json::from_slice(&read_body(body)?)
-        .map_err(|error| ApiError::Validation(error.to_string()))?;
+    let body: AddKeyBody = strict_json::read(body)?;
     match api.keys.add(hash, body.tenant).await? {
         AddKeyOutcome::Stored(key) => Ok(Json(key.into())),
         AddKeyOutcome::OtherTenant => Err(ApiError::Conflict(
@@ -85,6 +84,7 @@ pub async fn remove_key(State(api): State<Arc<Api>>, hash: Hash) -> Result<Statu
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 struct SetHostBody {
+    #[serde(deserialize_with = "strict_json::word")]
     access: AccessBody,
 }
 
@@ -139,8 +139,7 @@ pub async fn set_host(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<HostBody>, ApiError> {
     let host = parse_host(host)?;
-    let body: SetHostBody = serde_json::from_slice(&read_body(body)?)
-        .map_err(|error| ApiError::Validation(error.to_string()))?;
+    let body: SetHostBody = strict_json::read(body)?;
     let access = match body.access {
         AccessBody::Allowed => HostAccess::Allowed,
         AccessBody::Blocked => HostAccess::Blocked,
