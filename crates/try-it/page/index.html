@@ -52,10 +52,11 @@
         <div class="head">
           <h2>Table <small>the store that all servers share</small></h2>
           <span id="calls"></span>
+          <button type="button" id="look">See what it holds</button>
           <label>The store <select id="store"><option value="works">works</option><option value="slow">is slow</option><option value="fails">fails</option></select></label>
         </div>
         <div id="shards" role="img" aria-label="Which server polls which shard"></div>
-        <p class="note">Each cell is a shard, one part of the index of due schedules. Its colour is the server that polls it. A dot marks a shard with a schedule that has work left.</p>
+        <p class="note">Each cell is a shard, one part of the index of due schedules. Its colour is the server that polls it. A dot marks a shard with a schedule that has work left. Click a cell to see the lease.</p>
       </div>
       <canvas id="packets" aria-hidden="true"></canvas>
     </section>
@@ -78,6 +79,16 @@
       <div class="split">
         <ol id="list"></ol>
         <div id="detail"><p class="note">Choose a message to read the request and its answer.</p></div>
+      </div>
+    </section>
+
+    <section id="items" class="card">
+      <div class="head"><h2>What the table holds <small>every item, as the servers have written it</small></h2></div>
+      <div id="kinds"></div>
+      <p class="note" id="about"></p>
+      <div class="split">
+        <div><ul id="entries"></ul><p class="note" id="more"></p></div>
+        <div id="item"></div>
       </div>
     </section>
   </main>

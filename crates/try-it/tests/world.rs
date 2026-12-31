@@ -6,8 +6,12 @@
     reason = "a test fails by panicking"
 )]
 
-use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
+use cron_service::table_schema;
+use serde_json::{Map, Value, json};
+
+use try_it::contents::Contents;
 use try_it::happenings::{Happening, TimedHappening};
 use try_it::targets::Outcome;
 use try_it::world::{Command, ServerState, View, World};
@@ -238,4 +242,65 @@ fn a_target_that_is_silent_or_down_gets_more_attempts() {
             "{outcomes:?}"
         );
     }
+}
+
+/// The attributes of the item with this key.
+fn item<'a>(contents: &'a Contents, partition: &str, sort: &str) -> &'a Map<String, Value> {
+    let mut items = contents.items.iter();
+    let item = items.find(|item| item.partition == partition && item.sort == sort);
+    &item.unwrap().attributes
+}
+
+/// The names of the indexes that list this schedule.
+fn indexes_with<'a>(contents: &'a Contents, partition: &str) -> Vec<&'a str> {
+    let indexes = contents.indexes.iter();
+    let with = indexes.filter(|index| index.entries.iter().any(|e| e.item[0] == partition));
+    with.map(|index| index.name.as_str()).collect()
+}
+
+#[test]
+fn the_page_can_look_at_everything_that_is_stored() {
+    let mut page = Page::open();
+    let due = page.create("report");
+    let view = page.run(json!({ "do": "look" }));
+    let contents = view.contents.unwrap();
+    let stored = item(&contents, "schedule~acme~report", "schedule");
+    assert_eq!(stored["dueAt"], due);
+    assert_eq!(stored["state"], "scheduled");
+    assert_eq!(
+        indexes_with(&contents, "schedule~acme~report"),
+        ["due", "created", "unfinished"]
+    );
+    // The server that polls the shard is one that the page knows.
+    let shard = stored["dueShard"].as_u64().unwrap() as usize;
+    let lease = item(&contents, "servers", &format!("shard{shard:02}"));
+    let owner = &view.servers[view.shards[shard].unwrap()];
+    assert_eq!(lease["leaseOwner"], owner.id.as_str());
+
+    // A look must not let the servers do anything, and other views stay small.
+    let again = page.run(json!({ "do": "look" }));
+    assert_eq!(again.now, view.now);
+    assert!(again.happenings.is_empty());
+    let view = page.pass(due + 1000 - again.now);
+    assert!(view.contents.is_none());
+
+    let contents = page.run(json!({ "do": "look" })).contents.unwrap();
+    let stored = item(&contents, "schedule~acme~report", "schedule");
+    assert_eq!(stored["state"], "delivered");
+    assert!(stored.get("dueAt").is_none());
+    assert_eq!(indexes_with(&contents, "schedule~acme~report"), ["created"]);
+}
+
+#[test]
+fn the_page_explains_every_attribute() {
+    let page = include_str!("../page/items.js");
+    let explained = page.split_once("const MEANS = {").unwrap().1;
+    let explained = explained.split_once("\n};").unwrap().0;
+    let explained: BTreeSet<_> = explained
+        .lines()
+        .filter_map(|line| Some(line.trim().split_once(": ")?.0))
+        .collect();
+    let schema = table_schema("page");
+    let stored: BTreeSet<_> = schema.attributes.keys().map(String::as_str).collect();
+    assert_eq!(explained, stored);
 }

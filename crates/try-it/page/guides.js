@@ -25,11 +25,11 @@ const GUIDES = [
         run: async kept => {
           Object.assign(kept, once());
           kept.call = await createSchedule({ tenant: "acme", name: "first", when: kept.when, url: urlOf("shop.example"), server: 0 });
-          showExchange(kept.call);
+          showExchange(kept.call); chooseItem("schedule~acme~first", "schedule");
         },
         then: kept => p(
           `The tenant acme asked ${server(0)} for one event at ${at(kept.due)}. The request and its answer are under <b>Messages</b>.`,
-          `Server 1 stored the <b>schedule</b> in the table before it answered with status 200. No server has to remember it, so any of them could stop now and the event would still be sent.`),
+          `Server 1 stored the <b>schedule</b> in the table before it answered with status 200. You can read what it wrote under <b>What the table holds</b>. No server has to remember it, so any of them could stop now and the event would still be sent.`),
       },
       {
         mark: ["#table"],
@@ -44,14 +44,14 @@ const GUIDES = [
         run: async kept => { await runUntil(() => eventsOf("first").length, 10); setRunning(false); kept.sent = eventsOf("first")[0]; showExchange(kept.sent); },
         then: kept => p(
           `${server(kept.sent.server).replace("s", "S")} sent the event ${lateness(kept.sent.at - kept.due)}. It had found the schedule with a poll before, and waited for the moment.`,
-          `Before it sent anything, it wrote to the table that it makes this attempt. This is a <b>claim</b>. It keeps the other servers from sending the same event.`,
+          `Before it sent anything, it wrote to the table that it makes this attempt. This is a <b>claim</b>. It keeps the other servers from sending the same event. Under <b>What the table holds</b>, the claim is in <code>progress</code>.`,
           `The store in this page answers without any delay. A real one needs some milliseconds for the claim, and the event is late by that much.`),
       },
       {
         mark: ["#target-shop-example", "#times"],
         run: async () => { await runUntil(() => stored("first").state === "delivered", 1); setRunning(false); },
         then: () => p(
-          `The target answered with status 200, so the event is <b>delivered</b>. The server wrote that to the table, and the schedule has no work left.`,
+          `The target answered with status 200, so the event is <b>delivered</b>. The server wrote that to the table. The schedule has no work left, so its <code>dueAt</code> is gone, and the due index no longer lists it.`,
           `The row under <b>Schedules over time</b> shows the attempt in the colour of the server, with a tick for its outcome. Point at it to see its times.`),
       },
     ],

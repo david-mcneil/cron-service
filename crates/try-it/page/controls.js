@@ -9,8 +9,9 @@ const WHEN = {
   "within 5 minutes from the next one": () => ({ ScheduleExpression: `at(${minuteOf(nextMinute())})`, FlexibleTimeWindow: { Mode: "FLEXIBLE", MaximumWindowInMinutes: 5 } }),
 };
 const COUNTS = { 1: 1, 20: 20, 100: 100 };
+const INPUTS = { "small": tenant => ({ from: tenant }), "large, 5 KB": tenant => ({ from: tenant, text: "x".repeat(5000) }) };
 
-const chosen = { tenant: "acme", host: "shop.example", when: "at the next minute", count: "1" };
+const chosen = { tenant: "acme", host: "shop.example", when: "at the next minute", count: "1", input: "small" };
 
 function chips(element, names, field, changed) {
   const buttons = names.map(name => make("button", { type: "button" }, escape(name)));
@@ -25,19 +26,20 @@ const urlOf = host => session.targets.find(target => target.host === host).url;
 function buildCreate() {
   const box = $("#create");
   box.innerHTML = `<div class="row"><span>Tenant</span><div class="chips"></div></div><div class="row"><span>Target</span><div class="chips"></div></div>
-    <div class="row"><span>When</span><div class="chips"></div></div><div class="row"><span>How many</span><div class="chips"></div></div>
+    <div class="row"><span>When</span><div class="chips"></div></div><div class="row"><span>Input</span><div class="chips"></div></div><div class="row"><span>How many</span><div class="chips"></div></div>
     <button type="button" class="main">Create</button><details><summary>The request</summary><pre></pre></details>`;
-  const [tenants, hosts, whens, counts] = box.querySelectorAll(".chips");
-  const body = () => scheduleBody(WHEN[chosen.when](), urlOf(chosen.host), { from: chosen.tenant });
+  const [tenants, hosts, whens, inputs, counts] = box.querySelectorAll(".chips");
+  const body = () => scheduleBody(WHEN[chosen.when](), urlOf(chosen.host), INPUTS[chosen.input](chosen.tenant));
   const preview = () => { box.querySelector("pre").textContent = `POST /schedules/${chosen.tenant}-${session.names + 1}\nAuthorization: Bearer ${chosen.tenant}\n\n${JSON.stringify(body(), null, 2)}`; };
   chips(tenants, TENANTS, "tenant", preview);
   chips(hosts, session.targets.map(target => target.host), "host", preview);
   chips(whens, Object.keys(WHEN), "when", preview);
+  chips(inputs, Object.keys(INPUTS), "input", preview);
   chips(counts, Object.keys(COUNTS), "count", preview);
   box.querySelector("details").addEventListener("toggle", preview);
   box.querySelector("button.main").addEventListener("click", async () => {
-    const { tenant, host, when, count } = chosen;
-    const all = Array.from({ length: COUNTS[count] }, () => createSchedule({ tenant, when: WHEN[when](), url: urlOf(host) }));
+    const { tenant, host, when, count, input } = chosen;
+    const all = Array.from({ length: COUNTS[count] }, () => createSchedule({ tenant, when: WHEN[when](), url: urlOf(host), input: INPUTS[input](tenant) }));
     preview();
     report(await Promise.all(all));
   });
@@ -117,6 +119,7 @@ function drawChosen() {
     const { tenant, name } = schedule, path = `/schedules/${name}`;
     buildRequests(box.querySelector(".chips"), {
       "read it": () => call({ method: "GET", path, tenant }),
+      "see it in the table": () => goToSchedule(schedule),
       "change it to every 2 minutes": () => {
         const request = session.requests.get(name);
         const { ScheduleExpressionTimezone, ...body } = request.body;

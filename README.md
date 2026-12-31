@@ -42,7 +42,7 @@ The inbox is a target built into development mode. Add `?status=503&times=2` to 
 
 ### In a browser
 
-A page can run whole servers by itself and shows what they do. You click to create schedules, make a target slow or silent, kill a server, or let the clock run faster. Guides lead through a retry, a crash, a tenant that floods the service, and more.
+A page can run whole servers by itself and shows what they do. You click to create schedules, make a target slow or silent, kill a server, or let the clock run faster. Guides lead through a retry, a crash, a tenant that floods the service, and more. You can also look at every item that the servers have stored, and see what each write changes.
 
 [Open the page](https://david-mcneil.github.io/cron-service/try-it.html), or build it from your copy of the code:
 

@@ -17,7 +17,7 @@ import base64, gzip, pathlib, sys
 service, result = map(pathlib.Path, sys.argv[1:])
 page = pathlib.Path("crates/try-it/page")
 # In this order, because each file can use what the ones before it define.
-scripts = "world session clock stage timeline messages controls guides main".split()
+scripts = "world session clock stage timeline messages items controls guides main".split()
 parts = {
     "/* STYLE */": (page / "style.css").read_text(),
     "/* SERVICE */": base64.b64encode(gzip.compress(service.read_bytes(), 9, mtime=0)).decode(),

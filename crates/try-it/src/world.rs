@@ -18,6 +18,7 @@ use tokio::task::yield_now;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
+use crate::contents::Contents;
 use crate::happenings::{Happening, Happenings, TimedHappening};
 use crate::store::{Connection, SharedStore, StoreBehaviour};
 use crate::targets::{Client, TargetBehaviour, Targets};
@@ -68,6 +69,8 @@ pub enum Command {
     SetStore {
         behaviour: StoreBehaviour,
     },
+    /// Changes nothing. The view after it has everything that is stored.
+    Look,
 }
 
 /// What the page draws.
@@ -80,10 +83,14 @@ pub struct View {
     pub schedules: Vec<StoredSchedule>,
     pub store: StoreBehaviour,
     pub happenings: Vec<TimedHappening>,
+    /// Only after [`Command::Look`], because it can be large.
+    pub contents: Option<Contents>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ServerView {
+    /// The name that it has in the table.
+    pub id: String,
     pub state: ServerState,
     pub load: Load,
     pub reads: u64,
@@ -116,6 +123,8 @@ pub struct World {
     happenings: Arc<Happenings>,
     /// Those that have ended stay, so that a server keeps its number.
     servers: Vec<Server>,
+    /// Whether the next view has everything that is stored.
+    is_looked_into: bool,
 }
 
 impl World {
@@ -137,6 +146,7 @@ impl World {
             targets: Arc::new(Targets::new(happenings.clone())),
             happenings,
             servers: Vec::new(),
+            is_looked_into: false,
         };
         for _ in 0..servers {
             world.add_server()?;
@@ -146,7 +156,10 @@ impl World {
 
     /// Does what the page asks for.
     pub fn run(&mut self, command: Command) -> Result<(), Error> {
+        self.is_looked_into = matches!(command, Command::Look);
         match command {
+            // It must not let anything go on that waits for the next command.
+            Command::Look => return Ok(()),
             Command::Start { now, servers } => *self = Self::new(now, servers)?,
             Command::Pass { milliseconds } => self.pass(Duration::from_millis(milliseconds)),
             Command::Call {
@@ -259,8 +272,12 @@ impl World {
     /// The present state, and what has happened since the last view.
     pub fn view(&self) -> Result<View, Error> {
         let store = self.store.always_working();
-        let table = Table::read(store, &self.clock, &TENANTS);
+        let table = Table::read(store.clone(), &self.clock, &TENANTS);
         let table = self.runtime.block_on(table)?;
+        let contents = match self.is_looked_into {
+            true => Some(self.runtime.block_on(Contents::read(&store))?),
+            false => None,
+        };
         let number_of = |id: String| {
             let mut servers = self.servers.iter();
             servers.position(|server| server.server.id() == id)
@@ -268,6 +285,7 @@ impl World {
         let servers = self.servers.iter().map(|server| {
             let (reads, writes) = server.store.calls();
             ServerView {
+                id: server.server.id().to_owned(),
                 state: server.state,
                 load: server.server.load(),
                 reads,
@@ -285,6 +303,7 @@ impl World {
             schedules: table.schedules,
             store: self.store.behaviour(),
             happenings: self.happenings.take(),
+            contents,
         })
     }
 }

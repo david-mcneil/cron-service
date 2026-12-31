@@ -17,7 +17,7 @@ async function decode(text) {
 
 function draw() {
   const time = performance.now();
-  drawClock(); drawStage(); drawTimeline(); drawPackets(time); drawMessages(time); drawChosen(); drawChoices();
+  drawClock(); drawStage(); drawTimeline(); drawPackets(time); drawMessages(time); drawItems(time); drawChosen(); drawChoices();
 }
 
 // A new world with something in it, so that there is something to see.
@@ -25,6 +25,7 @@ async function begin() {
   setRunning(false);
   Object.assign(timeline, { chosen: null, isChosen: false, lanes: new Map() });
   messages.shown = null;
+  forgetItems();
   setHtml($("#detail"), `<p class="note">Choose a message to read the request and its answer.</p>`);
   setSpeed(10);
   await startAgain(); buildStage(); buildCreate();
@@ -39,7 +40,7 @@ async function main() {
   $("#legend").innerHTML = LEGEND.map(([shape, text]) => `<li><svg viewBox="0 0 26 12" aria-hidden="true">${shape}</svg>${text}</li>`).join("");
   drawGuides();
   await begin();
-  buildControls(); buildTimeline();
+  buildControls(); buildTimeline(); buildItems();
   requestAnimationFrame(frame);
 }
 

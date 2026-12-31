@@ -19,6 +19,7 @@ const session = {
   targets: [],
   listeners: [],      // Called with every new or ended exchange.
   lastId: 0,
+  commands: 0,        // How many there were that can have changed something.
   names: 0,
 };
 
@@ -28,6 +29,7 @@ const minuteOf = at => new Date(at).toISOString().slice(0, 16) + ":00";
 const nextMinute = (from = session.view.now, more = 0) => (Math.floor(from / 60000) + 1 + more) * 60000;
 
 function command(what) {
+  if (what.do !== "look") session.commands++;
   const view = session.service(what);
   for (const happening of view.happenings) note(happening);
   for (const schedule of view.schedules) {

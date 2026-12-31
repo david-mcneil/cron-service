@@ -9,6 +9,7 @@
 //! the memory at [`input`] and calls [`run`]. It then finds a [`world::View`], or
 //! an error, at [`output`].
 
+pub mod contents;
 pub mod happenings;
 pub mod store;
 pub mod targets;

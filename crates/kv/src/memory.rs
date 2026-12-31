@@ -87,6 +87,18 @@ impl MemoryStore {
         self
     }
 
+    /// Everything that is stored, in the order of the keys. The other stores have
+    /// no such call, so only a program that shows a store like this one can use it.
+    pub fn items(&self) -> Vec<StoredItem> {
+        let state = self.lock();
+        let items = state.items.iter();
+        items.map(|(key, entry)| stored_item(key, entry)).collect()
+    }
+
+    pub fn schema(&self) -> &TableSchema {
+        &self.schema
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         // Every method validates before it modifies, so a panic elsewhere
         // cannot leave the state half changed.
