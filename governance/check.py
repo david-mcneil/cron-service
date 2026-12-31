@@ -205,6 +205,26 @@ for path, text in code.items():
     if file.name != "random.rs" and re.search(r"\brand::", text):
         problems.append(f"{file}: makes its own random numbers (P-CODE-1)")
 
+# Nothing in `storage` gets past the guard (P-STR-11). The parts of `storage` take
+# a store to put the guard around it, and may not keep it as it is.
+for path in (SOURCE / "storage").glob("*.rs"):
+    if path.name == "guard.rs" or path.stem in for_tests:
+        continue
+    for line in without_tests(code[path]).splitlines():
+        if "dyn KvStore" in line and not re.search(r"pub fn new\(store: |pub async fn check_access\(", line):
+            problems.append(f"storage/{path.name}: uses the store without the guard (P-STR-11)")
+
+# Nothing here can delete a table, a backup or many items (P-STR-12).
+LOSES_DATA = re.compile(
+    r"delete[-_]?table|batch[-_]?write|delete[-_]?backup|delete[-_]?resource[-_]?policy|update[-_]?table\b"
+    r"|no-deletion-protection|deletion_protection_enabled\(false|point_in_time_recovery_enabled\(false",
+    re.I,
+)
+scripts = {path: path.read_text() for folder in ("scripts", ".github") for path in (ROOT / folder).rglob("*") if path.is_file()}
+for path, text in (code | scripts).items():
+    for found in LOSES_DATA.findall(text):
+        problems.append(f"{path.relative_to(ROOT)}: has {found}, which can lose the data of tenants (P-STR-12)")
+
 # The other documents name files, functions, constants and metrics that exist.
 # Pages give a place in the code as `file.rs · function, Type::function`.
 everything = "\n".join(code.values())

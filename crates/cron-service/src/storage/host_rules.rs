@@ -8,6 +8,7 @@ use std::sync::Arc;
 use kv::{Condition, Key, KvStore, PartitionQuery, StoredItem};
 
 use super::encoding::unreadable;
+use super::guard::GuardedStore;
 use super::keys::hash_of;
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{Host, HostAccess, HostRule, Timestamp};
@@ -21,12 +22,14 @@ const BLOCKED: &str = "blocked";
 
 /// Stores the rules for hosts.
 pub struct HostRuleStorage {
-    store: Arc<dyn KvStore>,
+    store: GuardedStore,
 }
 
 impl HostRuleStorage {
     pub fn new(store: Arc<dyn KvStore>) -> Self {
-        Self { store }
+        Self {
+            store: GuardedStore::new(store),
+        }
     }
 
     /// Reads the rules for all hosts, which every server keeps in memory.

@@ -875,6 +875,10 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td>A schedule as attributes, and back. It calls nothing.</td>
       </tr>
       <tr>
+        <td><a href="crates/cron-service/src/storage/guard.rs"><code>guard.rs</code></a></td>
+        <td>The only way to the store. It refuses every write that could lose a schedule or its input.</td>
+      </tr>
+      <tr>
         <td><a href="crates/cron-service/src/storage/inputs.rs"><code>inputs.rs</code></a></td>
         <td>Large inputs, which have an item of their own.</td>
       </tr>

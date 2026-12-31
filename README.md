@@ -414,7 +414,7 @@ The item of a schedule has two JSON attributes: `schedule`, which holds what was
 - **A new attribute** is ignored and kept by servers that do not know it. This suits data that an older server can safely ignore.
 - **A new field in `schedule` or `progress`** makes an older server refuse the schedule, because it would otherwise deliver something other than what was asked for, or erase the field. Such a change takes two deployments: first a version that can read the new form, and once all servers run it, a version that writes it.
 
-Earlier commits in this repository stored schedules or API keys in another form, or had no `failed`, `created` or `unfinished` index, so do not use a table that they created. A server does not start if an index is missing. `SHARD_COUNT` in `storage/mod.rs` describes how to add shards.
+Earlier commits in this repository stored schedules, large inputs or API keys in another form, or had no `failed`, `created` or `unfinished` index, so do not use a table that they created. A server does not start if an index is missing. `SHARD_COUNT` in `storage/mod.rs` describes how to add shards.
 
 ## Not included yet
 

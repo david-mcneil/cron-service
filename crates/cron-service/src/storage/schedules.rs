@@ -15,13 +15,14 @@ use super::due::{DuePage, DueSchedule};
 use super::encoding::{
     decode_item, encode, encode_progress, has_expired, text, to_due, unreadable,
 };
+use super::guard::GuardedStore;
 use super::inputs::{Inputs, StoredInput};
-use super::keys::schedule_key;
+use super::keys::{input_key_of_schedule, schedule_key};
 use super::{DUE_INDEX, StorageError, attribute};
 use crate::domain::{Name, Progress, Schedule, Timestamp};
 
 pub struct ScheduleStorage {
-    pub(super) store: Arc<dyn KvStore>,
+    pub(super) store: GuardedStore,
     inputs: Inputs,
     /// How long a finished schedule can still be read. Its name stays taken
     /// for as long, so that a late repeat of the create call cannot bring back
@@ -47,6 +48,7 @@ pub enum CreateOutcome {
 
 impl ScheduleStorage {
     pub fn new(store: Arc<dyn KvStore>, retention: Duration) -> Self {
+        let store = GuardedStore::new(store);
         Self {
             inputs: Inputs::new(store.clone(), retention),
             store,
@@ -303,7 +305,7 @@ fn key_of_input(item: &StoredItem) -> Result<Option<Key>, StorageError> {
         return Ok(None);
     }
     let sort = text(item, attribute::INPUT_KEY)?;
-    Ok(Some(Key::new(&item.key.partition, sort)))
+    Ok(Some(input_key_of_schedule(&item.key, sort)))
 }
 
 #[cfg(test)]
@@ -311,6 +313,7 @@ mod tests {
 
     use super::super::encoding::shard_of;
     use super::super::inputs::LARGE_INPUT;
+    use super::super::keys::input_key;
     use super::super::test_support::*;
     use super::*;
     use crate::domain::{PastRun, Recurrence, ReplacedRun, Run, State, Timing, Transition};
@@ -672,7 +675,7 @@ mod tests {
         let mut schedule = recurring("a");
         schedule.request.target.input = "x".repeat(LARGE_INPUT + 1);
         storage.create(&schedule, seconds(0)).await.unwrap();
-        let input_key = Key::new(key(&schedule).partition, "inputida");
+        let input_key = input_key(&schedule.tenant, &schedule.name, &schedule.id, None);
         let expiry = async || {
             let input = store.get(&input_key).await.unwrap().unwrap();
             input.attributes[attribute::EXPIRES_AT].as_integer()

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use kv::{Condition, Key, KvError, KvStore, PartitionQuery, StoredItem};
 
 use super::encoding::unreadable;
+use super::guard::GuardedStore;
 use super::keys;
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{ApiKey, KeyHash, Timestamp};
@@ -20,7 +21,7 @@ pub const KEY_PARTS: u8 = 16;
 ///
 /// The hash of a key is its storage key, so a key cannot belong to two tenants.
 pub struct ApiKeyStorage {
-    store: Arc<dyn KvStore>,
+    store: GuardedStore,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -32,7 +33,9 @@ pub enum AddKeyOutcome {
 
 impl ApiKeyStorage {
     pub fn new(store: Arc<dyn KvStore>) -> Self {
-        Self { store }
+        Self {
+            store: GuardedStore::new(store),
+        }
     }
 
     /// The part that a key is in.

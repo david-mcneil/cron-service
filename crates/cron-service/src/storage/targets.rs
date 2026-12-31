@@ -9,6 +9,7 @@ use kv::{Condition, Key, KvError, KvStore, PartitionQuery, StoredItem, Version};
 use url::Url;
 
 use super::encoding::unreadable;
+use super::guard::GuardedStore;
 use super::keys::{hash_of, partition};
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{Name, RegisteredTarget, Registration, Timestamp};
@@ -21,7 +22,7 @@ const DELETED_PER_CALL: usize = 20;
 /// All targets of a tenant are in one partition, and there are few of them, so
 /// one small query finds the one that covers a URL.
 pub struct TargetStorage {
-    store: Arc<dyn KvStore>,
+    store: GuardedStore,
 }
 
 /// A target with the version that a change of it has to name.
@@ -33,7 +34,9 @@ pub struct StoredTarget {
 
 impl TargetStorage {
     pub fn new(store: Arc<dyn KvStore>) -> Self {
-        Self { store }
+        Self {
+            store: GuardedStore::new(store),
+        }
     }
 
     /// The targets of a tenant, without those whose code has run out.

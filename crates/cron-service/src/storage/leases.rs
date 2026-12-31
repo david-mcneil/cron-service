@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use kv::{Attributes, Condition, Key, KvStore, PartitionQuery, StoredItem, Version};
 
+use super::guard::GuardedStore;
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{ServerId, Timestamp};
 
@@ -56,12 +57,14 @@ pub struct Leases {
 }
 
 pub struct LeaseStorage {
-    store: Arc<dyn KvStore>,
+    store: GuardedStore,
 }
 
 impl LeaseStorage {
     pub fn new(store: Arc<dyn KvStore>) -> Self {
-        Self { store }
+        Self {
+            store: GuardedStore::new(store),
+        }
     }
 
     /// Reads which servers are running and who polls which shard. A server

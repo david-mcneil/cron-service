@@ -1946,7 +1946,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       </tr>
       <tr>
         <td>Large input, of more than 4 KB</td>
-        <td><code>schedule~&lt;tenant>~&lt;name></code></td>
+        <td><code>input~&lt;tenant>~&lt;name></code></td>
         <td>
           <code>input&lt;schedule ID></code>, or <code>input&lt;schedule ID>t&lt;time></code> after an update
         </td>
@@ -1982,6 +1982,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 <p>
   A <code>~</code> separates the parts of a partition key.
   Names cannot contain it, and it never has to be encoded in a URL.
+  Inputs have partitions apart from their schedules, so that the access rights of a server can let it delete inputs and never a schedule.
   Sort keys consist of letters and digits only, which Cosmos DB advises for the ID of an item.
 </p>
 <p>

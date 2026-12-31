@@ -7,7 +7,7 @@
 //! | Item | Partition key | Sort key |
 //! |---|---|---|
 //! | Schedule | `schedule~<tenant>~<name>` | `schedule` |
-//! | Large input | `schedule~<tenant>~<name>` | `input<schedule id>`, and after an update `input<schedule id>t<time>` |
+//! | Large input | `input~<tenant>~<name>` | `input<schedule id>`, and after an update `input<schedule id>t<time>` |
 //! | Shard lease | `servers` | `shard<shard>` |
 //! | Running server | `servers` | `server<server id>` |
 //! | API key | `api-keys~<first digit>` | the hash of the key |
@@ -19,6 +19,9 @@
 //! attributes that follow from it, moves the schedule to another shard before a
 //! retry, and leaves all other attributes as they are. Only an update that the
 //! caller asked for writes `schedule` again.
+//!
+//! All of these are written through `guard`, which refuses a write that could lose
+//! a schedule or its input.
 //!
 //! Releases that share a table have to respect each other's data:
 //!
@@ -45,6 +48,7 @@ mod api_keys;
 mod due;
 mod encoding;
 mod error;
+mod guard;
 mod host_rules;
 mod inputs;
 mod keys;
@@ -98,6 +102,17 @@ const CREATED_INDEX: &str = "created";
 const UNFINISHED_INDEX: &str = "unfinished";
 
 mod attribute {
+    /// What a schedule cannot be delivered or listed without.
+    pub const OF_EVERY_SCHEDULE: [&str; 7] = [
+        TENANT,
+        CREATED_AT,
+        STATE,
+        TARGET_HOST,
+        DUE_SHARD,
+        SCHEDULE,
+        PROGRESS,
+    ];
+
     /// Whose schedule it is.
     pub const TENANT: &str = "tenant";
     /// Whose API key it is. This has a name of its own because an index lists

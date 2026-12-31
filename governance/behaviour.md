@@ -16,6 +16,7 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 | B-DEL-6 | A one-time event that has been cancelled is not attempted afterwards. | `every_promise_holds_despite_faults`, `a_cancelled_event_is_not_delivered`, `no_sequence_breaks_a_promise_about_a_one_time_event` |
 | B-DEL-7 | A 2xx answer accepts an event. Status 408, 409, 425, 429 and 5xx and connection errors lead to a retry. Any other answer is final. | `statuses_decide_whether_to_retry`, `slow_and_unreachable_targets_are_temporary_failures` |
 | B-DEL-8 | Events can arrive more than once and in any order. Callers are told so. | Documented, nothing to test |
+| B-DEL-9 | The service never deletes a schedule that has work left, or its input. One that has finished can be read for the time of L-DEL-11, and is deleted after that. | `no_schedule_can_be_deleted`, `no_schedule_with_work_left_can_be_replaced`, `no_schedule_with_work_left_can_expire`, `an_input_that_its_schedule_refers_to_cannot_be_lost`, `an_input_is_kept_for_as_long_as_its_schedule_goes_on` |
 
 ## Time
 

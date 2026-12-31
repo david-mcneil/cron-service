@@ -8,12 +8,12 @@
 //! input at a time: an update that brings another one deletes the old one, or a
 //! tenant could fill the table by updating a single schedule.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use kv::{Changes, Condition, Key, KvError, KvStore, Version};
+use kv::{Changes, Condition, Key, KvError, Version};
 
 use super::encoding::{text, unreadable};
+use super::guard::GuardedStore;
 use super::keys::input_key;
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{Schedule, Timestamp};
@@ -30,7 +30,7 @@ const INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// The inputs that have an item of their own.
 pub struct Inputs {
-    store: Arc<dyn KvStore>,
+    store: GuardedStore,
     /// How long a finished schedule is kept, and its input with it.
     retention: Duration,
 }
@@ -44,7 +44,7 @@ pub struct StoredInput {
 }
 
 impl Inputs {
-    pub fn new(store: Arc<dyn KvStore>, retention: Duration) -> Self {
+    pub fn new(store: GuardedStore, retention: Duration) -> Self {
         Self { store, retention }
     }
 
