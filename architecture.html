@@ -2462,6 +2462,18 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         </td>
       </tr>
       <tr>
+        <td>Strangers hold all connections of a server</td>
+        <td>
+          Callers of that server wait.
+          Events are sent as usual.
+        </td>
+        <td>
+          A connection without a complete request header is closed after 75 seconds.
+          It takes no API key to open one, and a server takes 2,000.
+        </td>
+        <td>Something in front of the service has to end such connections, or limit how many come from one address.</td>
+      </tr>
+      <tr>
         <td>More events than the due index can take, about 10,000 per second in total with the default quotas of AWS</td>
         <td>Events start late, and some create calls get status 503.</td>
         <td>A delivery slot whose store call failed stays closed for about a second.</td>

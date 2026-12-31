@@ -26,7 +26,7 @@ All of these hold for each server, except L-API-7. The total of a fleet is the l
 | L-API-2 | Requests in progress for one tenant | `max_concurrent_requests_per_tenant = 100` | One tenant cannot use all of L-API-1 |
 | L-API-3 | Requests per second for one tenant | `requests_per_second = 50.0` | |
 | L-API-4 | Requests at once after a pause | `burst = 100` | |
-| L-API-5 | Open connections from callers | `max_connections = 2000` | Has to fit into the limit on open files |
+| L-API-5 | Open connections from callers | `max_connections = 2000` | Has to fit into the limit on open files. Strangers can use them up, D-GAP-9. |
 | L-API-6 | Time for one request | `request_timeout_ms = 5000` | |
 | L-API-7 | Schedules with work left that one tenant can have, on all servers together | `max_unfinished_schedules = 10000` | One day of L-LOAD-3 can be planned ahead. Each server counts only after it has let a tenant create a tenth of this, so a tenant can go over it by about a tenth for each server. |
 | L-STO-1 | Time for one call to the store | `call_timeout_ms = 2000` | |

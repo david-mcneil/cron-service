@@ -49,5 +49,6 @@ These were made while building, and explained in the documents. An engineer shou
 | D-GAP-5 | All tenants share all servers, shards and one table. | A fault can reach everybody. There are no cells and no shuffle sharding. |
 | D-GAP-6 | The service runs in one region. | It stops if the region is lost. |
 | D-GAP-8 | There is no limit on how many finished schedules a tenant can have. | L-NONE-4. Only the request rate and the speed of its targets hold back a tenant that fills the table with them. |
+| D-GAP-9 | Anybody who can reach a server can hold its connections without an API key, for as long as L-FIX-30 says. | Callers of that server wait once L-API-5 is reached. Events are not affected. Whatever is in front of the service has to prevent it. |
 
 "Accepted" means that the gap is known and documented. No engineer has formally accepted these yet. A number that is missing belonged to a gap that was closed: there was no list of blocked hosts, and now there is one, B-SEC-5. The number of schedules with work left had no limit, and now it has one, L-API-7.
