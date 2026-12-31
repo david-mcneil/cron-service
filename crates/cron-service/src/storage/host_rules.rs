@@ -9,13 +9,9 @@ use kv::{Condition, Key, KvStore, PartitionQuery, StoredItem};
 
 use super::encoding::unreadable;
 use super::guard::GuardedStore;
-use super::keys::hash_of;
+use super::keys::{self, Kind, hash_of};
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{Host, HostAccess, HostRule, Timestamp};
-
-/// All rules are in one partition. Only operators add them, and every server
-/// reads all of them once a minute.
-const PARTITION: &str = "hosts";
 
 const ALLOWED: &str = "allowed";
 const BLOCKED: &str = "blocked";
@@ -36,7 +32,7 @@ impl HostRuleStorage {
     pub async fn list(&self) -> Result<Vec<HostRule>, StorageError> {
         let mut rules = Vec::new();
         let mut query = PartitionQuery {
-            partition: PARTITION.to_owned(),
+            partition: partition(),
             limit: 1000,
             cursor: None,
         };
@@ -87,8 +83,14 @@ impl HostRuleStorage {
     }
 }
 
+/// All rules are in one partition. Only operators add them, and every server
+/// reads all of them once a minute.
+fn partition() -> String {
+    keys::partition(Kind::HostRule, [])
+}
+
 fn key_of(host: &Host) -> Key {
-    Key::new(PARTITION, hash_of(host.as_str()))
+    Key::new(partition(), hash_of(host.as_str()))
 }
 
 /// Whatever is wrong with a rule, its host is blocked. Leaving the rule out would
@@ -129,7 +131,7 @@ mod tests {
     async fn a_damaged_rule_blocks_its_host() {
         let store = Arc::new(MemoryStore::new(table_schema("test")));
         let storage = HostRuleStorage::new(store.clone());
-        let damaged = Key::new(PARTITION, "0");
+        let damaged = Key::new(partition(), "0");
         let put = store.put(&damaged, Attributes::new(), Condition::Absent);
         put.await.unwrap();
         let rule = HostRule {

@@ -10,7 +10,7 @@ use url::Url;
 
 use super::encoding::unreadable;
 use super::guard::GuardedStore;
-use super::keys::{hash_of, partition};
+use super::keys::{Kind, hash_of, partition};
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{Name, RegisteredTarget, Registration, Timestamp};
 
@@ -195,7 +195,7 @@ fn is_valid(target: &RegisteredTarget, now: Timestamp) -> bool {
 }
 
 fn partition_of(tenant: &Name) -> String {
-    partition(["targets", tenant.as_str()])
+    partition(Kind::Target, [tenant.as_str()])
 }
 
 fn key_of(tenant: &Name, url: &Url) -> Key {

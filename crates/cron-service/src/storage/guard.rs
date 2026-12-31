@@ -13,6 +13,11 @@
 //! - A write never removes what a schedule was accepted with, or how far it got.
 //! - An input is never overwritten, and only deleted if its schedule does not refer
 //!   to it.
+//! - An item is of a kind that is known here. A schedule under a mistyped key would
+//!   otherwise have no protection, and nobody would notice.
+//!
+//! The other kinds need no rules. Tenants and operators can add their keys, targets
+//! and rules for hosts again, and servers renew their leases all the time.
 //!
 //! A write that breaks a rule is a mistake in this program. It fails, and is logged
 //! as an error. The access rights in the README forbid some of it in the database
@@ -60,7 +65,7 @@ impl GuardedStore {
         condition: Condition,
     ) -> Result<Version, KvError> {
         let has = |name| attributes.contains_key(name);
-        match kind_of(key) {
+        match known_kind(key)? {
             Kind::Schedule if !attribute::OF_EVERY_SCHEDULE.into_iter().all(has) => {
                 return Err(refused(key, "it would leave out a part of the schedule"));
             }
@@ -74,7 +79,8 @@ impl GuardedStore {
             Kind::Input if condition != Condition::Absent => {
                 return Err(refused(key, "it would overwrite an input"));
             }
-            Kind::Schedule | Kind::Input | Kind::Other => {}
+            Kind::Schedule | Kind::Input => {}
+            Kind::Server | Kind::ApiKey | Kind::Target | Kind::HostRule => {}
         }
         self.0.put(key, attributes, condition).await
     }
@@ -93,7 +99,7 @@ impl GuardedStore {
             (has(attribute::DUE_AT), has(attribute::EXPIRES_AT)),
             (None, None) | (Some(true), Some(false)) | (Some(false), Some(true))
         );
-        match kind_of(key) {
+        match known_kind(key)? {
             Kind::Schedule if attribute::OF_EVERY_SCHEDULE.into_iter().any(is_removed) => {
                 return Err(refused(key, "it would remove a part of the schedule"));
             }
@@ -101,19 +107,21 @@ impl GuardedStore {
             Kind::Input if changes.contains_key(attribute::INPUT) => {
                 return Err(refused(key, "it would change an input"));
             }
-            Kind::Schedule | Kind::Input | Kind::Other => {}
+            Kind::Schedule | Kind::Input => {}
+            Kind::Server | Kind::ApiKey | Kind::Target | Kind::HostRule => {}
         }
         self.0.update(key, changes, version).await
     }
 
     /// See [`KvStore::delete`].
     pub async fn delete(&self, key: &Key, version: &Version) -> Result<(), KvError> {
-        match kind_of(key) {
+        match known_kind(key)? {
             Kind::Schedule => return Err(refused(key, "schedules are never deleted")),
             Kind::Input if self.is_needed(key).await? => {
                 return Err(refused(key, "its schedule refers to it"));
             }
-            Kind::Input | Kind::Other => {}
+            Kind::Input => {}
+            Kind::Server | Kind::ApiKey | Kind::Target | Kind::HostRule => {}
         }
         self.0.delete(key, version).await
     }
@@ -139,6 +147,10 @@ impl GuardedStore {
 
 const NOT_ONE_OF_BOTH: &str =
     "a schedule has either a due time or a time at which it expires, and never both or neither";
+
+fn known_kind(key: &Key) -> Result<Kind, KvError> {
+    kind_of(key).ok_or_else(|| refused(key, "no kind of item has such a key"))
+}
 
 fn refused(key: &Key, reason: &str) -> KvError {
     tracing::error!(?key, reason, "refused a write that could lose data");
@@ -195,6 +207,28 @@ mod tests {
         let stored = get(&storage, "a", 0).await.unwrap();
         storage.update(&stored, cancelled("a", 0)).await.unwrap();
         assert!(replace().await.is_ok());
+    }
+
+    /// Such an item would have no protection.
+    #[tokio::test]
+    async fn no_item_of_an_unknown_kind_can_be_written() {
+        let (store, storage) = new_storage();
+        let schedule = test_schedule("a");
+        storage.create(&schedule, seconds(0)).await.unwrap();
+        let item = store.get(&key(&schedule)).await.unwrap().unwrap();
+        let mistyped = Key::new(format!("s{}", item.key.partition), &item.key.sort);
+        let guarded = GuardedStore::new(store.clone());
+        let put = guarded.put(&mistyped, item.attributes.clone(), Condition::Absent);
+        let put = put.await;
+        assert!(matches!(put, Err(KvError::Invalid(_))), "{put:?}");
+
+        // Even if one is there already.
+        let put = store.put(&mistyped, item.attributes, Condition::Absent);
+        let version = put.await.unwrap();
+        let updated = guarded.update(&mistyped, Changes::new(), &version).await;
+        assert!(matches!(updated, Err(KvError::Invalid(_))), "{updated:?}");
+        let deleted = guarded.delete(&mistyped, &version).await;
+        assert!(matches!(deleted, Err(KvError::Invalid(_))), "{deleted:?}");
     }
 
     /// The store deletes what expires, so this would be the same as deleting it.

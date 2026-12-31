@@ -11,12 +11,10 @@ use std::sync::Arc;
 use kv::{Attributes, Condition, Key, KvStore, PartitionQuery, StoredItem, Version};
 
 use super::guard::GuardedStore;
+use super::keys::{self, Kind};
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{ServerId, Timestamp};
 
-/// Everything that servers tell each other is in one partition, so that a
-/// single query reads it all.
-const PARTITION: &str = "servers";
 const SHARD_PREFIX: &str = "shard";
 const SERVER_PREFIX: &str = "server";
 
@@ -72,7 +70,7 @@ impl LeaseStorage {
     pub async fn list(&self) -> Result<Leases, StorageError> {
         let mut leases = Leases::default();
         let mut query = PartitionQuery {
-            partition: PARTITION.to_owned(),
+            partition: partition(),
             // As much as a store allows, because this runs before every renewal
             // and the pages have to be read one after another.
             limit: 1000,
@@ -183,12 +181,18 @@ impl Leases {
     }
 }
 
+/// Everything that servers tell each other is in one partition, so that a
+/// single query reads it all.
+fn partition() -> String {
+    keys::partition(Kind::Server, [])
+}
+
 fn shard_key(shard: u32) -> Key {
-    Key::new(PARTITION, format!("{SHARD_PREFIX}{shard:02}"))
+    Key::new(partition(), format!("{SHARD_PREFIX}{shard:02}"))
 }
 
 fn server_key(id: &ServerId) -> Key {
-    Key::new(PARTITION, format!("{SERVER_PREFIX}{id}"))
+    Key::new(partition(), format!("{SERVER_PREFIX}{id}"))
 }
 
 fn decode_presence(attributes: &Attributes) -> Option<Presence> {

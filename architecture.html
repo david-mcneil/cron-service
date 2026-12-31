@@ -2848,7 +2848,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>A mistake in the program would delete or damage schedules</td>
         <td>The calls or polls that contain the mistake fail.</td>
         <td>
-          Everything is written through one file, <code>storage/guard.rs</code>, which refuses to delete a schedule, to replace one with work left or let it expire, and to delete an input that is needed.
+          Everything is written through one file, <code>storage/guard.rs</code>, which refuses to delete a schedule, to replace one with work left or let it expire, to delete an input that is needed, and to write anything under a key that it does not know.
           It logs an error.
         </td>
         <td>A corrected version. The guard knows only the mistakes that it was written for.</td>

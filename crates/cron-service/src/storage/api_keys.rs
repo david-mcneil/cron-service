@@ -9,7 +9,7 @@ use kv::{Condition, Key, KvError, KvStore, PartitionQuery, StoredItem};
 
 use super::encoding::unreadable;
 use super::guard::GuardedStore;
-use super::keys;
+use super::keys::{self, Kind};
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{ApiKey, KeyHash, Timestamp};
 
@@ -108,7 +108,7 @@ impl ApiKeyStorage {
 }
 
 fn partition(part: u8) -> String {
-    keys::partition(["api-keys", &format!("{part:x}")])
+    keys::partition(Kind::ApiKey, [&format!("{part:x}")])
 }
 
 fn key_of(hash: &KeyHash) -> Key {

@@ -12,32 +12,59 @@ use sha2::{Digest, Sha256};
 use crate::domain::{Name, ScheduleId, Timestamp};
 
 const SEPARATOR: &str = "~";
-const SCHEDULE: &str = "schedule";
-const INPUT: &str = "input";
 
-/// What the guard has to know about an item before it is written.
+/// The sort key of every schedule, which has a partition to itself.
+const SCHEDULE: &str = "schedule";
+
+/// What an item is. The partition key begins with it, so the guard can tell from
+/// the key which rules a write has to keep to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Schedule,
     /// A large input, which has an item of its own.
     Input,
-    /// Something that a tenant or an operator can add again, such as a target, or
-    /// that servers renew all the time, such as a lease.
-    Other,
+    /// The lease on a shard, or a server that runs.
+    Server,
+    ApiKey,
+    Target,
+    HostRule,
 }
 
-pub fn kind_of(key: &Key) -> Kind {
-    match key.partition.split(SEPARATOR).next() {
-        Some(SCHEDULE) => Kind::Schedule,
-        Some(INPUT) => Kind::Input,
-        _ => Kind::Other,
+impl Kind {
+    /// The guard refuses to write items of a kind that is missing here.
+    const ALL: [Self; 6] = [
+        Self::Schedule,
+        Self::Input,
+        Self::Server,
+        Self::ApiKey,
+        Self::Target,
+        Self::HostRule,
+    ];
+
+    /// The first part of the partition key.
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Schedule => "schedule",
+            Self::Input => "input",
+            Self::Server => "servers",
+            Self::ApiKey => "api-keys",
+            Self::Target => "targets",
+            Self::HostRule => "hosts",
+        }
     }
 }
 
-/// Joins the parts of a partition key. No part can contain the separator, so
+/// `None` if this service has no items with such a key.
+pub fn kind_of(key: &Key) -> Option<Kind> {
+    let prefix = key.partition.split(SEPARATOR).next()?;
+    Kind::ALL.into_iter().find(|kind| kind.prefix() == prefix)
+}
+
+/// The partition key for items of a kind. No part can contain the separator, so
 /// different parts never give the same key.
-pub fn partition<const N: usize>(parts: [&str; N]) -> String {
-    parts.join(SEPARATOR)
+pub fn partition<const N: usize>(kind: Kind, parts: [&str; N]) -> String {
+    let parts = parts.into_iter().flat_map(|part| [SEPARATOR, part]);
+    std::iter::once(kind.prefix()).chain(parts).collect()
 }
 
 /// Stands for a text that a sort key cannot contain.
@@ -49,15 +76,15 @@ pub fn hash_of(text: &str) -> String {
 /// Each schedule has a partition to itself, so writes spread over the store
 /// however the schedules are divided between tenants.
 pub fn schedule_key(tenant: &Name, name: &Name) -> Key {
-    let partition = partition([SCHEDULE, tenant.as_str(), name.as_str()]);
+    let partition = partition(Kind::Schedule, [tenant.as_str(), name.as_str()]);
     Key::new(partition, SCHEDULE)
 }
 
 /// The tenant and the name of the schedule that has this key.
 pub fn schedule_of(key: &Key) -> Option<(Name, Name)> {
     let mut parts = key.partition.split(SEPARATOR);
-    let (kind, tenant, name) = (parts.next()?, parts.next()?, parts.next()?);
-    if kind != SCHEDULE || parts.next().is_some() {
+    let (_, tenant, name) = (parts.next()?, parts.next()?, parts.next()?);
+    if kind_of(key) != Some(Kind::Schedule) || parts.next().is_some() {
         return None;
     }
     Some((tenant.try_into().ok()?, name.try_into().ok()?))
@@ -80,26 +107,26 @@ pub fn input_key(
         Some(time) => format!("input{id}t{}", time.as_millis()),
         None => format!("input{id}"),
     };
-    let partition = partition([INPUT, tenant.as_str(), name.as_str()]);
+    let partition = partition(Kind::Input, [tenant.as_str(), name.as_str()]);
     Key::new(partition, sort)
 }
 
 /// The key of the input that a schedule with the key `schedule` refers to by
 /// `sort`.
 pub fn input_key_of_schedule(schedule: &Key, sort: &str) -> Key {
-    Key::new(with_kind(schedule, INPUT), sort)
+    Key::new(with_kind(schedule, Kind::Input), sort)
 }
 
 /// The key of the schedule that an input belongs to.
 pub fn schedule_key_of_input(input: &Key) -> Key {
-    Key::new(with_kind(input, SCHEDULE), SCHEDULE)
+    Key::new(with_kind(input, Kind::Schedule), SCHEDULE)
 }
 
 /// The partition for another kind of item of the same tenant and name.
-fn with_kind(key: &Key, kind: &str) -> String {
+fn with_kind(key: &Key, kind: Kind) -> String {
     match key.partition.split_once(SEPARATOR) {
-        Some((_, tenant_and_name)) => partition([kind, tenant_and_name]),
-        None => kind.to_owned(),
+        Some((_, tenant_and_name)) => partition(kind, [tenant_and_name]),
+        None => partition(kind, []),
     }
 }
 
@@ -114,13 +141,26 @@ mod tests {
         let input = input_key(&tenant, &schedule, &"1f".to_owned().into(), None);
         let key = schedule_key(&tenant, &schedule);
         assert_ne!(input.partition, key.partition);
-        assert_eq!(
-            (kind_of(&key), kind_of(&input)),
-            (Kind::Schedule, Kind::Input)
-        );
         assert_eq!(schedule_key_of_input(&input), key);
         assert_eq!(input_key_of_schedule(&key, &input.sort), input);
-        assert_eq!(kind_of(&Key::new("hosts", "input")), Kind::Other);
+    }
+
+    #[test]
+    fn the_kind_of_an_item_is_found_from_its_key() {
+        for kind in Kind::ALL {
+            for partition in [partition(kind, []), partition(kind, ["a", "schedule"])] {
+                assert_eq!(kind_of(&Key::new(partition, "input")), Some(kind));
+            }
+        }
+        for unknown in [
+            "",
+            "schedules~a~b",
+            "Schedule~a~b",
+            "a~schedule",
+            "schedule-a",
+        ] {
+            assert_eq!(kind_of(&Key::new(unknown, "schedule")), None, "{unknown}");
+        }
     }
 
     #[test]
