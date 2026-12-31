@@ -73,6 +73,7 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 | P-CODE-8 | A comment says why, in plain words. It does not repeat the code or tell its history. | Comments that nobody trusts. | Review |
 | P-CODE-9 | A new library needs a reason that is written down, and an MIT or Apache 2.0 licence. | More to update, and more that can be attacked. | `cargo audit` for known problems, review |
 | P-CODE-10 | Every `.rs` file starts with a comment that says what the file is for and why it exists. It is written for an engineer who is new to the team, and uses the words of [terms.md](terms.md). | The reader has to work out the purpose of a file from its code. | `check.py` that there is one, review of what it says |
+| P-CODE-11 | A function that other modules call has a comment that says what it is for in the service and, where that helps, who needs it. The comment uses the words of [terms.md](terms.md). Constructors, getters, conversions, helpers for tests and private functions need one only if the name leaves something open. | The reader has to go through the callers of a function to learn why it exists. | Review |
 
 ## Operating
 
