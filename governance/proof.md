@@ -24,7 +24,7 @@ GitHub runs all of these for every push to `main` and every pull request, and `c
 | T-KIND-4 | The stored form | A test that reads what the previous release wrote |
 | T-KIND-5 | `kv` or a store | `conformance::check_all` on every store |
 | T-KIND-6 | Which addresses are allowed | A test for each new address or spelling, and a review by a person |
-| T-KIND-7 | How fast or how fair deliveries are | A simulation with a number in its assertion, compared with the number before |
+| T-KIND-7 | How fast or how fair deliveries are | A simulation with a number in its assertion, compared with the number before. The [load test](../README.md#tests) before and after, with nothing else running, if the work for each event or each poll changes. |
 | T-KIND-8 | Structure only | The same tests as before, unchanged except for names |
 | T-KIND-9 | A defect | A test that shows the defect first |
 

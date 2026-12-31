@@ -2,7 +2,7 @@
 
 Engineers on this team work above the code. They decide what the service must do, how it has to be built, and what it may use. They write those decisions down in this folder. Agents write and maintain the code, and everything they do has to agree with what is written here.
 
-An **agent** is a program such as Claude Code that reads the repository, changes it and runs its tests. A **governing artifact** is a file in this folder. It is shared by the whole team, versioned with the code, and changed only by a decision of an engineer.
+An **agent** is a program such as Claude Code that reads the repository, changes it and runs its tests. [`CLAUDE.md`](../CLAUDE.md) in the root of the repository sends it here. A **governing artifact** is a file in this folder. It is shared by the whole team, versioned with the code, and changed only by a decision of an engineer.
 
 ## The artifacts
 
@@ -37,7 +37,7 @@ An incident goes through the same steps, and starts with a question: which state
 - A statement that nothing checks says so. Those are the places to look at first when something goes wrong.
 - A statement that no longer helps is removed.
 
-`python3 governance/check.py` checks that every test named here exists, that every limit matches the code, that IDs are unique, and that the modules keep to their borders.
+`python3 governance/check.py` checks that every test named here exists, that every limit matches the code and none is missing, that IDs are unique, and that the modules keep to their borders.
 
 ## Where these came from
 

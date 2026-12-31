@@ -2,7 +2,7 @@
 
 Everything that the service uses or accepts has a limit. The limits are fixed by configuration or in the code, and none of them adapts to load, so the worst case is known in advance.
 
-The column "Source" is copied from the code or from `config.example.toml`. `check.py` fails if they differ, so a limit cannot change without a change here.
+The column "Source" is copied from the code or from `config.example.toml`. `check.py` fails if they differ, so a limit cannot change without a change here. It also fails if the code of the service has a number or a duration as a constant that this file does not name.
 
 An agent may not change a limit alone. See [agents.md](agents.md).
 
@@ -67,12 +67,36 @@ All of these hold for each server. The total of a fleet is the limit times the n
 | L-FIX-19 | Codes that a server sends to one host, at once and then per minute | `CODES_PER_HOST_BURST: u32 = 20`, `CODES_PER_HOST_AND_MINUTE: f64 = 12.0` | Whoever runs the host may not want them |
 | L-FIX-20 | The same for each tenant | `CODES_PER_HOST_OF_TENANT_BURST: u32 = 5`, `CODES_PER_HOST_OF_TENANT_AND_MINUTE: f64 = 1.0` | One tenant alone cannot use up L-FIX-19 |
 | L-FIX-21 | Codes that a server sends for one tenant to all hosts, at once and then per minute | `CODES_PER_TENANT_BURST: u32 = 20`, `CODES_PER_TENANT_AND_MINUTE: f64 = 6.0` | Any number of host names can lead to one place |
+| L-FIX-22 | Size of the body of a request to the API, and of one to the port for operators | `MAX_BODY_BYTES: usize = 6 * MAX_INPUT_BYTES + 16 * 1024`, `MAX_BODY_BYTES: usize = 1024` | JSON can turn one byte of L-FIX-1 into six |
+| L-FIX-23 | Length of the name of a tenant or a schedule, and of a `ClientToken` | `MAX_LENGTH: usize = 64`, `MAX_TOKEN_LENGTH: usize = 64` | |
+| L-FIX-24 | Length of a window | `MAX_LENGTH: Duration = Duration::from_secs(24 * 60 * 60)` | |
+| L-FIX-25 | How long after the end of its window an event is still accepted | `LATE_REQUEST_GRACE: Duration = Duration::from_secs(2 * 60)` | B-TIME-3. Somebody who means "now" can only give the minute that has begun. |
+| L-FIX-26 | Longest period of a `rate` rule, and length of a rule | `MAX_PERIOD: Duration = Duration::from_secs(366 * 24 * 60 * 60)`, `MAX_EXPRESSION: usize = 256` | |
+| L-FIX-27 | Schedules that one call stops, and how many of them at the same time | `STOPPED_PER_CALL: usize = 100`, `STOPS_AT_ONCE: usize = 10` | The call has to end within L-API-6 |
+| L-FIX-28 | Schedules that a list call reads for each request that it counts as, and how many of them at the same time | `READS_PER_REQUEST: usize = 10`, `READS_AT_ONCE: usize = 10` | Without it, L-API-3 would allow a hundred times as many reads |
+| L-FIX-29 | Requests that sending one code counts as | `REQUESTS_PER_CODE: usize = 10` | |
+| L-FIX-30 | Time for a caller to send the header of the next request, and to read an answer | `HEADER_TIMEOUT: Duration = Duration::from_secs(75)`, `WRITE_TIMEOUT: Duration = Duration::from_secs(30)` | Longer than the 60 seconds for which load balancers keep idle connections |
+| L-FIX-31 | How long a server can go on with an old set of API keys or rules for hosts | `REFRESH_INTERVAL: Duration = Duration::from_secs(60)` | |
+| L-FIX-32 | Highest setting for L-DEL-2 | `MOST_DELIVERY_SLOTS: usize = 10_000` | Each delivery can need a thread |
+| L-FIX-33 | Events in memory for one tenant or one target, for each of its slots | `WAITING_PER_SLOT: usize = 10` | Enough to go on until the next poll |
+| L-FIX-34 | How far ahead polls look, in intervals of L-DEL-7 | `LOOK_AHEAD: u32 = 2` | Events are in memory before they are due, which B-TIME-1 depends on |
+| L-FIX-35 | How much sooner than L-DEL-7 the next poll comes while a shard has more | `CATCH_UP_FACTOR: u32 = 10` | |
+| L-FIX-36 | Index entries that a server remembers to leave alone, and for how long | `MAX_REMEMBERED: usize = 50_000`, `SETTLED_PAUSE: Duration = Duration::from_secs(10)`, `UNREADABLE_PAUSE: Duration = Duration::from_secs(10 * 60)` | Forgetting one too early costs a read |
+| L-FIX-37 | Hosts whose addresses a server remembers, and for how long | `MAX_HOSTS: usize = 100_000`, `MAX_AGE: Duration = Duration::from_secs(30)` | L-LOAD-1, if every tenant has its own host |
+| L-FIX-38 | Hosts with idle connections, and how long those are kept | `MAX_KEPT_HOSTS: usize = 100`, `MAX_IDLE_TIME: Duration = Duration::from_secs(4)` | Has to fit into the limit on open files. Many servers close idle connections after five seconds. |
+| L-FIX-39 | How much of a target's answer is read, and for how long | `MAX_IGNORED_BODY: usize = 64 * 1024`, `MAX_IGNORED_BODY_TIME: Duration = Duration::from_secs(1)` | Beyond this the connection is not used again |
+| L-FIX-40 | Runs left out by an outage that are counted | `MOST_LEFT_OUT: usize = 7 * 24 * 60` | A week with a run every minute |
+| L-FIX-41 | How much longer an input is kept than its schedule should need it | `INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60)` | Half of it covers an outage of the service |
 
-Limits that depend on each other are checked together when a server starts. `a_claim_has_to_outlast_a_delivery`, `a_lease_has_to_outlast_its_renewal`, `a_takeover_has_to_fit_in_the_margin_of_a_window` `one_tenant_cannot_have_every_slot` and `a_full_backlog_has_to_fill_every_slot` test those checks.
+These constants are no limits, or only the code notices them. They can change without an engineer: `ACCEPT_PAUSE`, `CHANGE_ATTEMPTS`, `CLEANUP_INTERVAL`, `DAY`, `DEFAULT_RESULTS`, `DELETED_PER_CALL`, `KEY_PARTS`, `LARGE_INPUT`, `LEFTOVERS_PER_REFRESH`, `LEFTOVER_AFTER`, `MAX_JOIN_AGE`, `MAX_LAST_WRITE`, `MAX_LOGGED_PATH`, `MAX_WAIT`, `MINUTE`, `MIN_CLEANUP`, `MOST_REQUESTS`, `OTHER_BLOCKING_THREADS`, `SHARDS_IN_USE`.
+
+Limits that depend on each other are checked together when a server starts. `a_claim_has_to_outlast_a_delivery`, `a_lease_has_to_outlast_its_renewal`, `a_takeover_has_to_fit_in_the_margin_of_a_window`, `one_tenant_cannot_have_every_slot` and `a_full_backlog_has_to_fill_every_slot` test those checks.
 
 ## Known ceilings
 
 These were calculated from the limits that AWS documents. They have not been measured on DynamoDB.
+
+L-LOAD-2, spread evenly, is below L-CEIL-1. Schedules are for whole minutes, so without windows it can also mean 240,000 events at one moment. At L-CEIL-1 those take about 24 seconds to start with the first quota, and about 4 seconds with a higher one. L-CEIL-3 depends on how many different hosts the targets have.
 
 | ID | Ceiling | What happens beyond it |
 |---|---|---|
@@ -85,5 +109,5 @@ These were calculated from the limits that AWS documents. They have not been mea
 | ID | What | Consequence |
 |---|---|---|
 | L-NONE-1 | Pending schedules of a tenant | A tenant can fill the table, at the rate of L-API-3 |
-| L-NONE-3 | Rules for hosts | Every server reads all of them once a minute. Only operators can add them. |
 | L-NONE-2 | Runs of a tenant per day | See L-LOAD-3 |
+| L-NONE-3 | Rules for hosts | Every server reads all of them once a minute. Only operators can add them. |

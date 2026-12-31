@@ -32,10 +32,10 @@ These were made while building, and explained in the documents. An engineer shou
 | D-AGT-4 | Limits hold for each server | Limits for the whole fleet | No coordination, and totals that depend on the number of servers |
 | D-AGT-5 | Every server keeps all API keys in memory | Reading a key for each request | A removed key works for up to about a minute |
 | D-AGT-6 | Only HTTPS and public addresses | Leaving this to the network | Internal targets are not possible |
+| D-AGT-7 | A schedule with an unknown field is refused | Ignoring the field | P-OPS-1 |
 | D-AGT-9 | Every host can be used unless a rule blocks it | Only allowed hosts, which `only_allowed_hosts` turns on | Tenants need no operator to add a target |
 | D-AGT-10 | Signatures use a secret for each tenant and origin, calculated from one key | Stored secrets, or a public key | No reads during a delivery. The key in the configuration is a secret of the whole service. |
 | D-AGT-11 | A tenant returns a code that was sent to its target | The target answers the code itself | Every target works without a change. Somebody has to look at what it received. |
-| D-AGT-7 | A schedule with an unknown field is refused | Ignoring the field | P-OPS-1 |
 
 ## Accepted gaps
 
@@ -48,4 +48,4 @@ These were made while building, and explained in the documents. An engineer shou
 | D-GAP-6 | The service runs in one region. | It stops if the region is lost. |
 | D-GAP-7 | There is no limit on how many schedules a tenant can have pending. | Only the request rate holds back a tenant that fills the table. |
 
-"Accepted" means that the gap is known and documented. No engineer has formally accepted these yet.
+"Accepted" means that the gap is known and documented. No engineer has formally accepted these yet. A number that is missing belonged to a gap that was closed: there was no list of blocked hosts, and now there is one, B-SEC-5.
