@@ -35,11 +35,22 @@ const MAX_BAD_AGE: Duration = Duration::from_millis(500);
 /// Beyond this many hosts, those that are too old are removed.
 const MAX_HOSTS: usize = 100_000;
 
+/// How long to wait before looking for old ones again. That takes some
+/// milliseconds, in which all other lookups wait.
+const MIN_CLEANUP_PAUSE: Duration = Duration::from_secs(1);
+
 /// The lookups in progress, and the answers of recent ones.
 pub struct Lookups {
     look_up: LookUp,
     max_hosts: usize,
-    hosts: Mutex<HashMap<String, Lookup>>,
+    hosts: Mutex<Hosts>,
+}
+
+#[derive(Default)]
+struct Hosts {
+    by_name: HashMap<String, Lookup>,
+    /// When the old ones were removed for the last time.
+    cleaned_at: Option<Instant>,
 }
 
 pub type LookUp = fn(&str) -> io::Result<Vec<SocketAddr>>;
@@ -95,7 +106,8 @@ impl Lookups {
     fn join_or_start(&self, name: &str, slots: HeldSlots) -> Lookup {
         let now = Instant::now();
         let mut hosts = self.lock();
-        if let Some(lookup) = hosts.get(name).filter(|lookup| lookup.is_usable(now)) {
+        let known = hosts.by_name.get(name);
+        if let Some(lookup) = known.filter(|lookup| lookup.is_usable(now)) {
             return lookup.clone();
         }
         let (sender, result) = watch::channel(None);
@@ -104,11 +116,12 @@ impl Lookups {
             result,
             is_unreachable: false,
         };
-        if hosts.len() >= self.max_hosts {
-            hosts.retain(|_, lookup| lookup.is_usable(now));
+        if hosts.by_name.len() >= self.max_hosts {
+            hosts.remove_old(now);
         }
-        if hosts.len() < self.max_hosts {
-            hosts.insert(name.to_owned(), lookup.clone());
+        // Without room, the next attempt to this host asks again.
+        if hosts.by_name.len() < self.max_hosts {
+            hosts.by_name.insert(name.to_owned(), lookup.clone());
         }
         drop(hosts);
 
@@ -127,13 +140,24 @@ impl Lookups {
     /// Has the host looked up again soon, because its addresses may have
     /// changed.
     pub fn report_unreachable(&self, name: &str) {
-        if let Some(lookup) = self.lock().get_mut(name) {
+        if let Some(lookup) = self.lock().by_name.get_mut(name) {
             lookup.is_unreachable = true;
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Lookup>> {
+    fn lock(&self) -> MutexGuard<'_, Hosts> {
         self.hosts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Hosts {
+    /// Does nothing if the last time was a moment ago.
+    fn remove_old(&mut self, now: Instant) {
+        let pause = self.cleaned_at.map(|at| now.duration_since(at));
+        if pause.is_none_or(|pause| pause >= MIN_CLEANUP_PAUSE) {
+            self.by_name.retain(|_, lookup| lookup.is_usable(now));
+            self.cleaned_at = Some(now);
+        }
     }
 }
 
@@ -268,9 +292,29 @@ mod tests {
         for name in ["a", "b", "c"] {
             assert!(lookups.addresses(name, no_slots()).await.is_ok());
         }
-        assert_eq!(lookups.lock().len(), 2);
+        assert_eq!(lookups.lock().by_name.len(), 2);
         tokio::time::advance(MAX_AGE).await;
         assert!(lookups.addresses("d", no_slots()).await.is_ok());
-        assert_eq!(lookups.lock().len(), 1);
+        assert_eq!(lookups.lock().by_name.len(), 1);
+    }
+
+    /// Otherwise each new host would cost as much time as all known ones, just
+    /// when there are most of them.
+    #[tokio::test(start_paused = true)]
+    async fn old_hosts_are_looked_for_once_a_second_at_most() {
+        let mut lookups = Lookups::new(|_| Ok(vec![address(1)]));
+        lookups.max_hosts = 2;
+        let known_after = async |name| {
+            assert!(lookups.addresses(name, no_slots()).await.is_ok());
+            lookups.lock().by_name.len()
+        };
+        assert_eq!([known_after("a").await, known_after("b").await], [1, 2]);
+        tokio::time::advance(MAX_AGE - Duration::from_millis(1)).await;
+        // Nothing is old yet, and this has been found out now.
+        assert_eq!(known_after("c").await, 2);
+        tokio::time::advance(MIN_CLEANUP_PAUSE - Duration::from_millis(1)).await;
+        assert_eq!(known_after("d").await, 2);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(known_after("e").await, 1);
     }
 }
