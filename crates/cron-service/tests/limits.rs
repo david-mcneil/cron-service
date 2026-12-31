@@ -165,6 +165,40 @@ async fn the_largest_input_fits_however_it_is_escaped() {
     assert!(response.text().await.unwrap().contains("in the past"));
 }
 
+/// A `ClientToken` in the URL would otherwise be ignored, and a repeated call would
+/// not be recognised.
+#[tokio::test]
+async fn a_query_that_a_call_does_not_take_is_an_error() {
+    let (_server, url) = start("").await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    let base = url.strip_suffix("/schedules/a").unwrap();
+    let hash = format!("/admin/keys/{HASH}");
+    for (path, methods) in [
+        ("/schedules/a", "POST PUT GET DELETE"),
+        ("/targets", "POST GET"),
+        ("/targets/confirm", "POST"),
+        (&hash, "PUT GET DELETE"),
+        ("/admin/hosts", "GET"),
+        ("/admin/hosts/example.com", "PUT DELETE"),
+    ] {
+        for method in methods.split(' ') {
+            let method: Method = method.parse().unwrap();
+            let request = client.request(method.clone(), format!("{base}{path}?ClientToken=a"));
+            let response = request.bearer_auth("secret").send().await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "{method} {path}"
+            );
+            let text = response.text().await.unwrap();
+            assert!(
+                text.contains("no query parameters"),
+                "{method} {path}: {text}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_badly_encoded_name_gets_a_json_error() {
     let (_server, url) = start("").await;

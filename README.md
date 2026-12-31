@@ -97,7 +97,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 - Times in requests are whole minutes: their seconds have to be `00`.
 - An event is still accepted up to two minutes after its time or the end of its window, and is then delivered at once.
 - `Url` starts with `https://` and has at most 2,048 characters. It cannot have spaces, control characters or backslashes, so write a space as `%20`.
-- Unknown fields are errors.
+- Unknown fields are errors, and so is a query on a call that takes none.
 - Every error has a [`Reason`](#errors) that a program can use.
 - **Status 429 means that a tenant sends too much,** or that a host has [been sent enough codes](#registering-a-target). With the default settings, each server takes 50 requests per second from a tenant, or 100 at once after a pause, and works on at most 100 of them at the same time. Status 503 means that the server is busy or could not reach its store. Both come with a `Retry-After` header: wait that many seconds, then repeat the request.
 - With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, it fires at the given time. An event created, or due for a retry, less than about two seconds ahead can start up to about a second late, because a poll has to find it first.

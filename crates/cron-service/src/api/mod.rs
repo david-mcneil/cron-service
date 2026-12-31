@@ -207,17 +207,21 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         metrics,
     });
     let admit = |access| middleware::from_fn_with_state((api.clone(), access), admit);
+    let no_query = || middleware::from_fn(refuse_query);
     let admin = Router::new()
         .route(
             "/admin/keys/{sha256}",
             put(admin::add_key)
                 .get(admin::get_key)
-                .delete(admin::remove_key),
+                .delete(admin::remove_key)
+                .layer(no_query()),
         )
-        .route("/admin/hosts", get(admin::list_hosts))
+        .route("/admin/hosts", get(admin::list_hosts).layer(no_query()))
         .route(
             "/admin/hosts/{host}",
-            put(admin::set_host).delete(admin::remove_host),
+            put(admin::set_host)
+                .delete(admin::remove_host)
+                .layer(no_query()),
         )
         .route(
             "/admin/tenants/{tenant}/schedules",
@@ -230,17 +234,20 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         .route("/signing-secrets", get(list_signing_secrets))
         .route(
             "/targets",
+            // The layer is for the methods above it.
             post(targets::register)
                 .get(targets::list)
+                .layer(no_query())
                 .delete(targets::remove),
         )
-        .route("/targets/confirm", post(targets::confirm))
+        .route("/targets/confirm", post(targets::confirm).layer(no_query()))
         .route(
             "/schedules/{name}",
             post(create_schedule)
                 .put(update_schedule)
                 .get(get_schedule)
-                .delete(cancel_schedule),
+                .delete(cancel_schedule)
+                .layer(no_query()),
         )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(admit(Access::Tenant))
@@ -326,6 +333,17 @@ async fn admit(
         );
     }
     response
+}
+
+/// For the routes that take no query. Ignoring one would hide a mistake, such as a
+/// `ClientToken` that is in the URL and not in the body.
+async fn refuse_query(request: Request, next: Next) -> Response {
+    match request.uri().query() {
+        None | Some("") => next.run(request).await,
+        Some(_) => {
+            ApiError::Validation("this call takes no query parameters".to_owned()).into_response()
+        }
+    }
 }
 
 impl Api {
