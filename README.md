@@ -345,7 +345,7 @@ A server never waits for whoever reads its logs. If they are not read fast enoug
 
 An error that ends the program is logged too, and so is a panic. Of a path, only the first 300 characters are logged.
 
-Warnings are problems that the service handles itself, such as a store call that failed. Errors need somebody to look at them. API keys, signing keys and the inputs of events are not logged. The hash of a key is, when an operator manages it.
+Warnings are problems that the service handles itself, such as a store call that failed. Errors need somebody to look at them. API keys, signing keys, the inputs of events and the URLs of targets are not logged. Of a target, only the host is. The hash of a key is, when an operator manages it.
 
 ### When something is wrong
 

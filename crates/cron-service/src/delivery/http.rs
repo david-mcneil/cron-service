@@ -186,7 +186,9 @@ impl HttpDelivery {
                 {
                     self.lookups.report_unreachable(name);
                 }
-                describe(&error)
+                // For some targets, whoever knows the URL can use it. It is
+                // therefore as secret as a key.
+                describe(&error.without_url())
             })?;
         let status = response.status();
         // Only the status matters, so the outcome does not wait for the body.

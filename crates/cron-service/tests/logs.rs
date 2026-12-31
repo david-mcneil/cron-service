@@ -1,6 +1,6 @@
-//! Checks that a server goes on delivering events when nobody reads its logs.
-//! These tests start the real program, because the logs belong to the whole
-//! process.
+//! Checks that a server goes on delivering events when nobody reads its logs, and
+//! that nothing secret is in them. These tests start the real program, because the
+//! logs belong to the whole process.
 
 #![allow(clippy::unwrap_used)]
 
@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use cron_service::logs;
 use reqwest::{Client, Method, StatusCode};
+use sha2::{Digest, Sha256};
 
 struct Process(Child);
 
@@ -24,9 +25,13 @@ impl Drop for Process {
 
 /// Starts a server whose logs go to a pipe, and returns its address.
 fn start() -> (Process, String) {
+    start_at("info")
+}
+
+fn start_at(level: &str) -> (Process, String) {
     let mut process = Command::new(env!("CARGO_BIN_EXE_cron-service"))
         .args(["dev", "--port", "0"])
-        .env("RUST_LOG", "info")
+        .env("RUST_LOG", level)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -42,10 +47,16 @@ fn client() -> Client {
     client.timeout(Duration::from_secs(5)).build().unwrap()
 }
 
+/// The minute that has begun, for which an event is delivered at once.
+fn this_minute() -> String {
+    let time = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:00");
+    time.to_string()
+}
+
 /// Schedules an event for the minute that has begun, and waits until its
 /// delivery is stored.
 async fn deliver(client: &Client, url: &str) {
-    let time = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:00");
+    let time = this_minute();
     let schedule = serde_json::json!({
         "ScheduleExpression": format!("at({time})"),
         "FlexibleTimeWindow": { "Mode": "OFF" },
@@ -54,15 +65,29 @@ async fn deliver(client: &Client, url: &str) {
     let address = format!("{url}/schedules/a");
     let request = client.post(&address).bearer_auth("dev").json(&schedule);
     assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
+    wait_for_state(client, &address, "dev", "DELIVERED").await;
+}
+
+async fn wait_for_state(client: &Client, address: &str, key: &str, state: &str) {
     for _ in 0..100 {
-        let answer = client.get(&address).bearer_auth("dev").send().await;
+        let answer = client.get(address).bearer_auth(key).send().await;
         let schedule: serde_json::Value = answer.unwrap().json().await.unwrap();
-        if schedule["State"] == "DELIVERED" {
+        if schedule["State"] == state {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("the event was not delivered");
+    panic!("the event did not become {state}");
+}
+
+/// Kills a server and returns what it has logged.
+fn logs_of(mut process: Process) -> String {
+    thread::sleep(Duration::from_millis(300));
+    process.0.kill().unwrap();
+    let mut text = String::new();
+    let mut output = process.0.stderr.take().unwrap();
+    output.read_to_string(&mut text).unwrap();
+    text
 }
 
 #[tokio::test]
@@ -157,7 +182,7 @@ fn a_panic_is_logged_and_waits_for_nobody() {
 /// The lines wait in memory, and no key is needed to cause one.
 #[tokio::test]
 async fn no_request_makes_a_long_line() {
-    let (mut process, url) = start();
+    let (process, url) = start();
     let long = "a".repeat(60_000);
     for (method, path) in [
         (Method::GET, format!("/schedules/{long}")),
@@ -176,12 +201,52 @@ async fn no_request_makes_a_long_line() {
             .send()
             .await;
     }
-    thread::sleep(Duration::from_millis(300));
-    process.0.kill().unwrap();
-    let mut text = String::new();
-    let mut output = process.0.stderr.take().unwrap();
-    output.read_to_string(&mut text).unwrap();
+    let text = logs_of(process);
     assert!(text.contains("handled a request"), "{text}");
     let longest = text.lines().map(str::len).max().unwrap();
     assert!(longest < 1000, "{longest}");
+}
+
+/// Neither keys nor inputs nor the URLs of targets, also at the level that somebody
+/// sets to look for a problem. Whoever knows the URL of a target can often use it.
+#[tokio::test]
+async fn nothing_secret_is_logged() {
+    let (process, url) = start_at("debug");
+    let client = client();
+    let key = "secret-key";
+    let hash: String = Sha256::digest(key)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let add_key = client
+        .put(format!("{url}/admin/keys/{hash}"))
+        .bearer_auth("admin")
+        .body(r#"{"Tenant":"acme"}"#);
+    assert_eq!(add_key.send().await.unwrap().status(), StatusCode::OK);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let refuses = listener.local_addr().unwrap();
+    drop(listener);
+    let works = format!("{url}/dev/inbox/secret-path");
+    let fails = format!("http://{refuses}/secret-path?token=secret-token");
+    for (name, target, state) in [("a", works, "DELIVERED"), ("b", fails, "FAILED")] {
+        let schedule = serde_json::json!({
+            "ScheduleExpression": format!("at({})", this_minute()),
+            "FlexibleTimeWindow": { "Mode": "OFF" },
+            "Target": {
+                "Url": target,
+                "Input": "secret-input",
+                "RetryPolicy": { "MaximumRetryAttempts": 0 }
+            }
+        });
+        let address = format!("{url}/schedules/{name}");
+        let request = client.post(&address).bearer_auth(key).json(&schedule);
+        assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
+        wait_for_state(&client, &address, key, state).await;
+    }
+
+    let text = logs_of(process);
+    assert!(text.contains("delivery failed"), "{text}");
+    let bad = text.lines().find(|line| line.contains("secret"));
+    assert_eq!(bad, None);
 }
