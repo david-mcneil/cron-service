@@ -9,6 +9,7 @@ Schedules events and delivers them by HTTP POST, at least once, at some moment w
 | See why something is late, lost or refused | [When something is wrong](#when-something-is-wrong) |
 | Understand how the running system works, and what happens when parts of it fail | [Architecture](https://david-mcneil.github.io/cron-service/architecture.html), in stages. You can stop after any of them. |
 | Find your way in the code | [Code guide](https://david-mcneil.github.io/cron-service/code-guide.html) |
+| Look up what a call of the API takes, guarantees and costs, and how it can fail | [API](https://david-mcneil.github.io/cron-service/api.html) |
 | See how much load it can take, with measurements, and plan a deployment | [Scale](https://david-mcneil.github.io/cron-service/scale.html) |
 | Know what the service promises, its limits, and what a change needs | [`governance/`](governance/README.md) |
 
@@ -60,7 +61,7 @@ This makes one file, `target/try-it.html`. It opens without a server or a connec
 
 ## API
 
-Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and tenants cannot see each other's schedules. The JSON follows EventBridge Scheduler's `CreateSchedule`, `UpdateSchedule` and `ListSchedules`.
+Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and tenants cannot see each other's schedules. The JSON follows EventBridge Scheduler's `CreateSchedule`, `UpdateSchedule` and `ListSchedules`. The [API page](https://david-mcneil.github.io/cron-service/api.html) has every field, limit and guarantee of each call.
 
 | Request | Effect |
 |---|---|

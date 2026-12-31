@@ -1,7 +1,7 @@
 //! A server for the tests of the whole API. It delivers no events, so every call to
 //! the store comes from a call to the API and can be counted.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -36,16 +36,21 @@ max_unfinished_schedules = 5
 pub const NOON: Timestamp = Timestamp::from_millis(1_799_064_000_000);
 
 /// Answers every request to a target.
-pub struct Client;
+pub struct Client {
+    pub status: Mutex<StatusCode>,
+    /// The body of the last request.
+    pub body: Mutex<String>,
+}
 
 #[async_trait]
 impl SendRequest for Client {
     async fn send(
         &self,
-        _request: OutgoingRequest,
+        request: OutgoingRequest,
         _slots: HeldSlots,
     ) -> Result<StatusCode, DeliveryError> {
-        Ok(StatusCode::OK)
+        *self.body.lock().unwrap() = request.body;
+        Ok(*self.status.lock().unwrap())
     }
 }
 
@@ -53,6 +58,8 @@ impl SendRequest for Client {
 pub struct TestServer {
     router: Router,
     metrics: Metrics,
+    pub client: Arc<Client>,
+    pub store: Arc<MemoryStore>,
 }
 
 pub struct Answer {
@@ -67,9 +74,12 @@ impl TestServer {
     pub async fn start() -> Self {
         let store = Arc::new(MemoryStore::new(table_schema("test")));
         let metrics = Metrics::new().unwrap();
-        let client = Arc::new(Client);
+        let client = Arc::new(Client {
+            status: Mutex::new(StatusCode::OK),
+            body: Mutex::default(),
+        });
         let outside = Outside {
-            store,
+            store: store.clone(),
             clock: Arc::new(TokioClock::starting_at(NOON)),
             random: Arc::new(Random::from_seed(1)),
             metrics: metrics.clone(),
@@ -82,6 +92,8 @@ impl TestServer {
         Self {
             router: parts.router,
             metrics,
+            client,
+            store,
         }
     }
 

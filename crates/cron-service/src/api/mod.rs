@@ -11,6 +11,8 @@ mod admin;
 #[cfg(test)]
 mod any_call_tests;
 mod auth;
+#[cfg(test)]
+mod contract;
 mod error;
 mod json;
 mod request_body;

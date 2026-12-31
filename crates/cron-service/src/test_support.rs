@@ -89,3 +89,18 @@ pub fn test_targets_with(
 pub fn zone(name: &str) -> Zone {
     name.to_owned().try_into().unwrap()
 }
+
+/// A page of the repository, for tests that compare it with the code.
+pub fn page(name: &str) -> String {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    std::fs::read_to_string(format!("{root}/{name}")).unwrap()
+}
+
+/// What stands between each `start` and `end`, as a reader sees it.
+pub fn texts(html: &str, start: &str, end: &str) -> Vec<String> {
+    let texts = html.split(start).skip(1);
+    texts
+        .map(|text| text.split_once(end).unwrap().0)
+        .map(|text| text.replace("&lt;", "<").replace("&amp;", "&"))
+        .collect()
+}

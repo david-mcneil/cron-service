@@ -1,0 +1,1079 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cron-service: API</title>
+<style>
+:root{color-scheme:light;--bg:#fbfbfa;--card:#fff;--ink:#1d2329;--mut:#59636e;--rule:#dfe2e6;--code:#f0f2f4;--link:#1d5fa8;--srv:#1d5fa8;
+--note:#94640a;--note-bg:#fcefcf}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#14171a;--card:#1b1f24;--ink:#e4e7ea;--mut:#9ba5af;--rule:#343a41;--code:#262b31;--link:#82b8f2;--srv:#82b8f2;
+--note:#e9bd62;--note-bg:#3a2e14}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:1rem}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:2.5rem 1.25rem 5rem}
+p,li{max-width:46rem}
+h1{font-size:2rem;line-height:1.2;margin:0 0 .5rem}
+h2{font-size:1.35rem;margin:3.2rem 0 .7rem;padding-top:1.2rem;border-top:1px solid var(--rule)}
+h3{font-size:1.05rem;margin:1.8rem 0 .4rem}
+.lead{font-size:1.1rem;color:var(--mut)}
+a{color:var(--link);text-decoration:none}a:hover,a:focus-visible{text-decoration:underline}
+code{font:.87em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code);padding:.1em .32em;border-radius:4px}
+pre{background:var(--code);padding:.8rem 1rem;border-radius:8px;overflow-x:auto;font:.87rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+nav{display:flex;flex-wrap:wrap;gap:.35rem 1.2rem;margin:1.4rem 0 0;font-size:.94rem}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.94rem;line-height:1.5}
+th,td{text-align:left;vertical-align:top;padding:.55rem .8rem .55rem 0;border-bottom:1px solid var(--rule)}
+th{font-size:.84rem;color:var(--mut);font-weight:600}
+.kind{display:inline-block;font-size:.8rem;font-weight:650;color:var(--mut);border:1px solid var(--rule);border-radius:99px;padding:.05rem .6rem;margin-bottom:.4rem}
+.proposal{color:var(--note);background:var(--note-bg);border-color:transparent}
+td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-child code{background:none;padding:0;font-weight:600}
+.call{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:1rem 1.2rem .4rem;margin:1.4rem 0}
+.call h3{margin:0 0 .3rem;font-size:1rem}.call h3 code{background:none;padding:0;font-size:1rem;font-weight:650}.call>p{margin:.2rem 0 .8rem}
+.call table{font-size:.92rem}.call th{width:9.5rem;font-size:.92rem;color:var(--ink);padding-right:1rem}.call tr:last-child>*{border-bottom:0}
+.num{text-align:right;padding-right:1.4rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(max-width:640px){.call th{width:7rem}td:first-child{white-space:normal}}
+</style>
+</head>
+<body>
+<main>
+<h1>cron-service: API</h1>
+<p class="lead">
+  What each call takes and returns, what it guarantees, what it costs, and how it can fail.
+  For examples, see the <a href="README.md#api">README</a>.
+</p>
+<p>
+  A test compares this page with the code: the calls and their fields, the reasons for errors, most limits, and how many reads and writes a call makes.
+  The numbers are those of the default configuration.
+</p>
+<nav>
+  <a href="#every-call">Every call</a>
+  <a href="#content">What a request can contain</a>
+  <a href="#tenant">What a tenant can use</a>
+  <a href="#tenants">Calls for tenants</a>
+  <a href="#operators">Calls for operators</a>
+  <a href="#schedule">Fields of a schedule</a>
+  <a href="#answer">Fields of an answer</a>
+  <a href="#not-promised">Not promised</a>
+</nav>
+
+<h2 id="every-call">What holds for every call</h2>
+<div class="scroll">
+  <table>
+    <tbody>
+      <tr>
+        <td>Where it runs</td>
+        <td>In one AWS region, the one of its table. A caller or a target far away adds the time of its own network. If the region is lost, the service stops.</td>
+      </tr>
+      <tr>
+        <td>Who may call</td>
+        <td>Whoever sends <code>Authorization: Bearer</code> and an API key. The key decides which tenant it is, and a tenant sees only what is its own. The calls for operators need a key from the configuration.</td>
+      </tr>
+      <tr>
+        <td>Consistency</td>
+        <td>An answer with status 200 comes after the change has been stored. Whoever reads the schedule by its name afterwards sees it, on every server. Lists come from an index, which can be behind by about a second.</td>
+      </tr>
+      <tr>
+        <td>Calling again</td>
+        <td>Every call can be repeated after a timeout or status 503. Creating needs a <code>ClientToken</code> for that.</td>
+      </tr>
+      <tr>
+        <td>Giving up</td>
+        <td>A call that has started to write goes on to its end, also if the caller closes the connection.</td>
+      </tr>
+      <tr>
+        <td>Time</td>
+        <td>After 5 seconds, a call gets status 503 with the reason <code>OUTCOME_UNKNOWN</code>. Most of the time of a call goes into its reads and writes, which it makes one after the other.</td>
+      </tr>
+      <tr>
+        <td>Rate</td>
+        <td>Each server takes 50 requests per second from a tenant, or 100 at once after a pause, and has at most 100 of them in progress. Some calls count as several requests, as the tables below say. The limits hold for each server, so the total grows with their number.</td>
+      </tr>
+      <tr>
+        <td>Price</td>
+        <td>The service charges nothing for a call. Whoever runs it pays for the reads and writes in the table, which the tables below have for each call. A write also updates the indexes that hold the schedule.</td>
+      </tr>
+      <tr>
+        <td>Failures</td>
+        <td>An answer with an error is JSON with a <code>Reason</code> for programs. The README has <a href="README.md#errors">what each reason means</a>.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<h3 id="any-error">Errors that any call can get</h3>
+<div class="scroll">
+  <table>
+    <thead>
+      <tr>
+        <th>Reason</th>
+        <th>Status</th>
+        <th>When</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>INVALID_REQUEST</code></td>
+        <td>400, 404, 405, 413</td>
+        <td>The request does not have the form that this page describes</td>
+      </tr>
+      <tr>
+        <td><code>INVALID_API_KEY</code></td>
+        <td>401</td>
+        <td>There is no valid key</td>
+      </tr>
+      <tr>
+        <td><code>TOO_MANY_REQUESTS</code></td>
+        <td>429</td>
+        <td>The tenant is over its rate. Calls for operators never get this</td>
+      </tr>
+      <tr>
+        <td><code>SERVER_BUSY</code></td>
+        <td>503</td>
+        <td>The server has 500 requests in progress. It did nothing</td>
+      </tr>
+      <tr>
+        <td><code>OUTCOME_UNKNOWN</code></td>
+        <td>503</td>
+        <td>The store did not answer, or the 5 seconds were over. The call may or may not have taken effect</td>
+      </tr>
+      <tr>
+        <td><code>INTERNAL_ERROR</code></td>
+        <td>500</td>
+        <td>The service has a defect, or an item in its table cannot be read</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="content">What a request can contain</h2>
+<p>Anything else is an error. The service does not repair a request, and does not leave out what it cannot use.</p>
+<div class="scroll">
+  <table>
+    <thead>
+      <tr>
+        <th>Part</th>
+        <th>What is accepted</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Body</td>
+        <td>One JSON object in UTF-8, of at most 400 KB. That is enough for an <code>Input</code> of 64 KB even if all of it is escaped. An array in place of an object, a field that is not on this page and a field that comes twice are errors.</td>
+      </tr>
+      <tr>
+        <td>Encoding</td>
+        <td>Only UTF-8. A body that is compressed or in another encoding is not valid JSON, and gets that error. The header <code>Content-Type</code> is not looked at.</td>
+      </tr>
+      <tr>
+        <td>Numbers</td>
+        <td>Whole numbers without a sign, a fraction or an exponent. <code>10.0</code> is an error.</td>
+      </tr>
+      <tr>
+        <td>Names</td>
+        <td>Of schedules and tenants: 1 to 64 letters from A to Z, digits, hyphens, underscores or periods. Capitals matter. <code>.</code> and <code>..</code> are errors.</td>
+      </tr>
+      <tr>
+        <td>Texts</td>
+        <td><code>Input</code> can have any character, also those that cannot be seen. All other fields have a form that rules them out.</td>
+      </tr>
+      <tr>
+        <td>Path and query</td>
+        <td>Escaped as in every URL. A parameter that is not on this page or comes twice is an error, and so is a query on a call that takes none.</td>
+      </tr>
+      <tr>
+        <td>Headers</td>
+        <td>At most 32 KB together with the first line, and at most 100 of them. Beyond that, the answer is status 431 without JSON, as nobody has been identified yet. Two <code>Authorization</code> headers count as none.</td>
+      </tr>
+      <tr>
+        <td>Errors</td>
+        <td><code>Message</code> has at most 500 characters, however long the request was.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="tenant">What one tenant can use</h2>
+<p>
+  These limits keep a tenant from using up what all share.
+  A tenant can go over the first two by about a tenth for each server, because the servers count only now and then.
+</p>
+<div class="scroll">
+  <table>
+    <thead>
+      <tr>
+        <th>What</th>
+        <th>Limit</th>
+        <th>Beyond it</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Schedules with work left</td>
+        <td>about 10,000</td>
+        <td><code>TOO_MANY_SCHEDULES</code></td>
+      </tr>
+      <tr>
+        <td>Schedules stored, with the finished ones</td>
+        <td>about 100,000</td>
+        <td><code>TOO_MANY_SCHEDULES</code></td>
+      </tr>
+      <tr>
+        <td>Input for each of them</td>
+        <td>64 KB</td>
+        <td><code>INVALID_REQUEST</code></td>
+      </tr>
+      <tr>
+        <td>Targets</td>
+        <td>100</td>
+        <td><code>TOO_MANY_TARGETS</code></td>
+      </tr>
+      <tr>
+        <td>Requests per second, on each server</td>
+        <td>50</td>
+        <td><code>TOO_MANY_REQUESTS</code></td>
+      </tr>
+      <tr>
+        <td>Requests in progress, on each server</td>
+        <td>100</td>
+        <td><code>TOO_MANY_REQUESTS</code></td>
+      </tr>
+      <tr>
+        <td>Events being sent, on each server</td>
+        <td>50</td>
+        <td>The others wait for their turn</td>
+      </tr>
+      <tr>
+        <td>Events being sent to one host, on each server</td>
+        <td>10</td>
+        <td>The others wait for their turn</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="tenants">Calls for tenants</h2>
+<p>
+  <em>Reads</em> and <em>writes</em> are operations on the table, for a call that succeeds.
+  <em>Its own reasons</em> come on top of <a href="#any-error">those that any call can get</a>.
+</p>
+<div class="scroll">
+  <table class="calls">
+    <thead>
+      <tr>
+        <th>Call</th>
+        <th>What it does</th>
+        <th>Reads</th>
+        <th>Writes</th>
+        <th>Counts as requests</th>
+        <th>Its own reasons for an error</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><a href="#post-schedules-name"><code>POST /schedules/{name}</code></a></td>
+        <td>Creates a schedule</td>
+        <td>1</td>
+        <td>1</td>
+        <td>1, or 1 for every 8 KB of <code>Input</code></td>
+        <td><code>TIME_HAS_PASSED</code>, <code>TARGET_NOT_ALLOWED</code>, <code>TARGET_NOT_REGISTERED</code>, <code>TOO_MANY_SCHEDULES</code>, <code>NAME_TAKEN</code>, <code>TOKEN_REUSED</code></td>
+      </tr>
+      <tr>
+        <td><a href="#put-schedules-name"><code>PUT /schedules/{name}</code></a></td>
+        <td>Replaces everything about a schedule</td>
+        <td>2</td>
+        <td>1</td>
+        <td>1, or 1 for every 8 KB of <code>Input</code></td>
+        <td><code>TIME_HAS_PASSED</code>, <code>TARGET_NOT_ALLOWED</code>, <code>TARGET_NOT_REGISTERED</code>, <code>NOT_FOUND</code>, <code>DELIVERY_IN_PROGRESS</code>, <code>SCHEDULE_FINISHED</code></td>
+      </tr>
+      <tr>
+        <td><a href="#get-schedules-name"><code>GET /schedules/{name}</code></a></td>
+        <td>Shows a schedule and how far it has got</td>
+        <td>1</td>
+        <td>0</td>
+        <td>1</td>
+        <td><code>NOT_FOUND</code></td>
+      </tr>
+      <tr>
+        <td><a href="#delete-schedules-name"><code>DELETE /schedules/{name}</code></a></td>
+        <td>Cancels a schedule</td>
+        <td>1</td>
+        <td>1</td>
+        <td>1</td>
+        <td><code>NOT_FOUND</code>, <code>DELIVERY_IN_PROGRESS</code>, <code>SCHEDULE_FINISHED</code></td>
+      </tr>
+      <tr>
+        <td><a href="#get-schedules"><code>GET /schedules</code></a></td>
+        <td>Lists schedules, oldest first</td>
+        <td>1 + 1 for each result</td>
+        <td>0</td>
+        <td>1 for every 10 results that it asks for</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><a href="#post-targets"><code>POST /targets</code></a></td>
+        <td>Sends a code to a URL that a tenant wants to use</td>
+        <td>2</td>
+        <td>1</td>
+        <td>10</td>
+        <td><code>TARGET_NOT_ALLOWED</code>, <code>TARGET_DID_NOT_ACCEPT</code>, <code>TOO_MANY_TARGETS</code></td>
+      </tr>
+      <tr>
+        <td><a href="#post-targets-confirm"><code>POST /targets/confirm</code></a></td>
+        <td>Returns the code</td>
+        <td>1</td>
+        <td>1</td>
+        <td>1</td>
+        <td><code>TARGET_NOT_ALLOWED</code>, <code>WRONG_CODE</code></td>
+      </tr>
+      <tr>
+        <td><a href="#get-targets"><code>GET /targets</code></a></td>
+        <td>Lists all targets</td>
+        <td>1</td>
+        <td>0</td>
+        <td>1</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><a href="#delete-targets"><code>DELETE /targets</code></a></td>
+        <td>Removes a target</td>
+        <td>1</td>
+        <td>1</td>
+        <td>1</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><a href="#get-signing-secrets"><code>GET /signing-secrets</code></a></td>
+        <td>Shows the secrets with which a target checks events</td>
+        <td>0</td>
+        <td>0</td>
+        <td>1</td>
+        <td><code>TARGET_NOT_ALLOWED</code></td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="post-schedules-name">
+  <h3><code>POST /schedules/{name}</code></h3>
+  <p>Creates a schedule.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Request</th>
+        <td class="wrap">The <a href="#schedule">fields of a schedule</a>. The name is in the path.</td>
+      </tr>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">The <a href="#answer">schedule</a>, after it has been stored.</td>
+      </tr>
+      <tr>
+        <th>What it does</th>
+        <td class="wrap">It picks the moment in the window at which the event fires. For a recurring schedule, it picks how long after its time every run fires.</td>
+      </tr>
+      <tr>
+        <th>If repeated</th>
+        <td class="wrap">With the same <code>ClientToken</code> and the same details, the answer is the schedule that exists, also if a new one would be refused by now. Without a <code>ClientToken</code>, the answer is <code>NAME_TAKEN</code>. After an update, it is <code>TOKEN_REUSED</code>.</td>
+      </tr>
+      <tr>
+        <th>Reads and writes</th>
+        <td class="wrap">The read is for the targets of the tenant, of which there can be 100. An <code>Input</code> above 4 KB is a second write. When a tenant creates many schedules, the server counts them now and then, with one read for every 1,000.</td>
+      </tr>
+      <tr>
+        <th>Side effects</th>
+        <td class="wrap">The service sends requests to the target later: for each run up to <code>MaximumRetryAttempts</code> + 1 of them, each with the whole <code>Input</code>. The schedule is stored until 7 days after it has finished.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="put-schedules-name">
+  <h3><code>PUT /schedules/{name}</code></h3>
+  <p>Replaces everything about a schedule.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Request</th>
+        <td class="wrap">The <a href="#schedule">fields of a schedule</a> without <code>ClientToken</code>. A field that is left out gets its default, and not the value that it had.</td>
+      </tr>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">The <a href="#answer">schedule</a> as it is now.</td>
+      </tr>
+      <tr>
+        <th>What it does</th>
+        <td class="wrap">If the times stay the same, the present run goes on with the new target and input. Otherwise, the schedule starts again with the new times. <a href="README.md#updating-a-schedule">Updating a schedule</a> says more.</td>
+      </tr>
+      <tr>
+        <th>If repeated</th>
+        <td class="wrap">Changes nothing further.</td>
+      </tr>
+      <tr>
+        <th>Reads and writes</th>
+        <td class="wrap">An <code>Input</code> above 4 KB is a second write, and the one that it replaces is deleted. If a server changes the schedule at the same moment, the call reads and writes again.</td>
+      </tr>
+      <tr>
+        <th>Side effects</th>
+        <td class="wrap">As for creating. A run that was due and had not started can be left out.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="get-schedules-name">
+  <h3><code>GET /schedules/{name}</code></h3>
+  <p>Shows a schedule and how far it has got.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">The <a href="#answer">schedule</a>, with its <code>Input</code>.</td>
+      </tr>
+      <tr>
+        <th>Consistency</th>
+        <td class="wrap">It shows every change that was answered before.</td>
+      </tr>
+      <tr>
+        <th>Reads and writes</th>
+        <td class="wrap">An <code>Input</code> above 4 KB is a second read.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="delete-schedules-name">
+  <h3><code>DELETE /schedules/{name}</code></h3>
+  <p>Cancels a schedule.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">The <a href="#answer">schedule</a>, with the state <code>CANCELLED</code>. It can be read for 7 more days, and its name is taken until then.</td>
+      </tr>
+      <tr>
+        <th>What it does</th>
+        <td class="wrap">No attempt starts after the answer. An event that runs once cannot be cancelled while it is being sent. A recurring schedule can, and the attempt in progress is then its last.</td>
+      </tr>
+      <tr>
+        <th>If repeated</th>
+        <td class="wrap">Changes nothing, and gets the same answer.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="get-schedules">
+  <h3><code>GET /schedules</code></h3>
+  <p>Lists schedules, oldest first. With <code>State=FAILED</code>, the latest failure comes first.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Request</th>
+        <td class="wrap">The query can have the <a href="#list">parameters of a list</a>.</td>
+      </tr>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap"><code>Schedules</code>, each without its <code>Input</code>, and <code>NextToken</code> if there may be more. A page can have fewer schedules than <code>MaxResults</code>, or none, and still have a <code>NextToken</code>.</td>
+      </tr>
+      <tr>
+        <th>Consistency</th>
+        <td class="wrap">A new or changed schedule can take about a second to appear. What is listed is up to date.</td>
+      </tr>
+      <tr>
+        <th>Reads and writes</th>
+        <td class="wrap">It makes up to 10 reads at the same time.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="post-targets">
+  <h3><code>POST /targets</code></h3>
+  <p>Sends a code to a URL that a tenant wants to use.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Request</th>
+        <td class="wrap"><code>Url</code>, as in a schedule.</td>
+      </tr>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">The <a href="#target">target</a>, after the URL has accepted the code with a 2xx answer.</td>
+      </tr>
+      <tr>
+        <th>If repeated</th>
+        <td class="wrap">Sends a new code, and the old one stops working. For a confirmed target, nothing is sent.</td>
+      </tr>
+      <tr>
+        <th>Limits</th>
+        <td class="wrap">A tenant can have 100 targets, those that are not confirmed included. A URL has 4 seconds to accept a code. How many codes a host and a tenant get is in <a href="README.md#registering-a-target">Registering a target</a>. Beyond that, the reason is <code>TOO_MANY_REQUESTS</code> and <code>Retry-After</code> is 60.</td>
+      </tr>
+      <tr>
+        <th>Side effects</th>
+        <td class="wrap">One request goes to the URL. The call deletes up to 10 targets of the tenant whose code has run out.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="post-targets-confirm">
+  <h3><code>POST /targets/confirm</code></h3>
+  <p>Returns the code.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Request</th>
+        <td class="wrap"><code>Url</code>, and the <code>Code</code> that arrived there. A code works for an hour.</td>
+      </tr>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">The <a href="#target">target</a>, with the state <code>CONFIRMED</code>. It stays confirmed until it is removed.</td>
+      </tr>
+      <tr>
+        <th>If repeated</th>
+        <td class="wrap">Changes nothing, and gets the same answer.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="get-targets">
+  <h3><code>GET /targets</code></h3>
+  <p>Lists all targets.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap"><code>Targets</code>, sorted by URL. Each is a <a href="#target">target</a>. There are at most about 100, so there are no pages.</td>
+      </tr>
+      <tr>
+        <th>Consistency</th>
+        <td class="wrap">It shows every change that was answered before.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="delete-targets">
+  <h3><code>DELETE /targets</code></h3>
+  <p>Removes a target.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Request</th>
+        <td class="wrap">The query has the <code>Url</code>, escaped for a query.</td>
+      </tr>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">Status 204 without a body, also if there was no such target.</td>
+      </tr>
+      <tr>
+        <th>What it does</th>
+        <td class="wrap">The tenant cannot create schedules for it any more. Those that exist go on.</td>
+      </tr>
+      <tr>
+        <th>If repeated</th>
+        <td class="wrap">Changes nothing, and gets the same answer.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="get-signing-secrets">
+  <h3><code>GET /signing-secrets</code></h3>
+  <p>Shows the secrets with which a target checks events.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Request</th>
+        <td class="wrap">The query has the <code>Url</code>, escaped for a query.</td>
+      </tr>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap"><code>Secrets</code>: one, or two while the operator replaces the key of the service. The secret is the same for all URLs of a tenant with the same scheme, host and port.</td>
+      </tr>
+      <tr>
+        <th>What it does</th>
+        <td class="wrap">It calculates the secrets and stores nothing. <a href="README.md#checking-that-an-event-is-genuine">How to use them</a>.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="operators">Calls for operators</h2>
+<p>These do not count for a tenant, and a body has at most 1 KB. A change of a key or a host is on all servers after about a minute.</p>
+<div class="scroll">
+  <table class="calls">
+    <thead>
+      <tr>
+        <th>Call</th>
+        <th>What it does</th>
+        <th>Reads</th>
+        <th>Writes</th>
+        <th>Counts as requests</th>
+        <th>Its own reasons for an error</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><a href="#put-admin-keys-sha"><code>PUT /admin/keys/{sha256}</code></a></td>
+        <td>Gives a tenant an API key</td>
+        <td>0</td>
+        <td>1</td>
+        <td>–</td>
+        <td><code>KEY_OF_OTHER_TENANT</code></td>
+      </tr>
+      <tr>
+        <td><a href="#get-admin-keys-sha"><code>GET /admin/keys/{sha256}</code></a></td>
+        <td>Shows whose key it is</td>
+        <td>1</td>
+        <td>0</td>
+        <td>–</td>
+        <td><code>NOT_FOUND</code></td>
+      </tr>
+      <tr>
+        <td><a href="#delete-admin-keys-sha"><code>DELETE /admin/keys/{sha256}</code></a></td>
+        <td>Removes an API key</td>
+        <td>1</td>
+        <td>1</td>
+        <td>–</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><a href="#get-admin-hosts"><code>GET /admin/hosts</code></a></td>
+        <td>Lists the rules for hosts</td>
+        <td>1</td>
+        <td>0</td>
+        <td>–</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><a href="#put-admin-hosts-host"><code>PUT /admin/hosts/{host}</code></a></td>
+        <td>Allows or blocks a host and all names below it</td>
+        <td>1</td>
+        <td>1</td>
+        <td>–</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><a href="#delete-admin-hosts-host"><code>DELETE /admin/hosts/{host}</code></a></td>
+        <td>Removes the rule for a host</td>
+        <td>1</td>
+        <td>1</td>
+        <td>–</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><a href="#get-admin-tenants-tenant-schedules"><code>GET /admin/tenants/{tenant}/schedules</code></a></td>
+        <td>Lists the schedules of a tenant</td>
+        <td>1 + 1 for each result</td>
+        <td>0</td>
+        <td>–</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><a href="#delete-admin-tenants-tenant-schedules"><code>DELETE /admin/tenants/{tenant}/schedules</code></a></td>
+        <td>Stops up to 100 schedules of a tenant</td>
+        <td>up to 201</td>
+        <td>up to 100</td>
+        <td>–</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><a href="#get-health"><code>GET /health</code></a></td>
+        <td>Says that the server is running</td>
+        <td>0</td>
+        <td>0</td>
+        <td>–</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td><a href="#get-metrics"><code>GET /metrics</code></a></td>
+        <td>Shows the metrics of this server</td>
+        <td>0</td>
+        <td>0</td>
+        <td>–</td>
+        <td></td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="put-admin-keys-sha">
+  <h3><code>PUT /admin/keys/{sha256}</code></h3>
+  <p>Gives a tenant an API key.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Request</th>
+        <td class="wrap">The hash of the key in the path, as 64 hexadecimal digits, and <code>Tenant</code> in the body.</td>
+      </tr>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap"><code>Sha256</code>, <code>Tenant</code> and <code>CreationTime</code>.</td>
+      </tr>
+      <tr>
+        <th>What it does</th>
+        <td class="wrap">The key works on this server at once, and on the others within about a minute. A tenant exists as soon as it has a key.</td>
+      </tr>
+      <tr>
+        <th>If repeated</th>
+        <td class="wrap">Changes nothing, and gets the same answer.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="get-admin-keys-sha">
+  <h3><code>GET /admin/keys/{sha256}</code></h3>
+  <p>Shows whose key it is.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap"><code>Sha256</code>, <code>Tenant</code> and <code>CreationTime</code>.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="delete-admin-keys-sha">
+  <h3><code>DELETE /admin/keys/{sha256}</code></h3>
+  <p>Removes an API key.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">Status 204 without a body, also if there was no such key.</td>
+      </tr>
+      <tr>
+        <th>What it does</th>
+        <td class="wrap">The key stops working on this server at once, and on the others within about a minute. The schedules of the tenant go on.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="get-admin-hosts">
+  <h3><code>GET /admin/hosts</code></h3>
+  <p>Lists the rules for hosts.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap"><code>Hosts</code>, each with <code>Host</code>, <code>Access</code> and <code>CreationTime</code>. There are no pages.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="put-admin-hosts-host">
+  <h3><code>PUT /admin/hosts/{host}</code></h3>
+  <p>Allows or blocks a host and all names below it.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Request</th>
+        <td class="wrap"><code>Access</code>: <code>ALLOWED</code> or <code>BLOCKED</code>.</td>
+      </tr>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap"><code>Host</code>, <code>Access</code> and <code>CreationTime</code>.</td>
+      </tr>
+      <tr>
+        <th>What it does</th>
+        <td class="wrap">It takes effect on this server at once, and on the others within about a minute.</td>
+      </tr>
+      <tr>
+        <th>If repeated</th>
+        <td class="wrap">Stores the rule again.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="delete-admin-hosts-host">
+  <h3><code>DELETE /admin/hosts/{host}</code></h3>
+  <p>Removes the rule for a host.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">Status 204 without a body, also if there was no such rule.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="get-admin-tenants-tenant-schedules">
+  <h3><code>GET /admin/tenants/{tenant}/schedules</code></h3>
+  <p>Lists the schedules of a tenant.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Request</th>
+        <td class="wrap">The query can have the <a href="#list">parameters of a list</a>.</td>
+      </tr>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">As for <code>GET /schedules</code>. A tenant that does not exist has an empty list.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="delete-admin-tenants-tenant-schedules">
+  <h3><code>DELETE /admin/tenants/{tenant}/schedules</code></h3>
+  <p>Stops up to 100 schedules of a tenant.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Request</th>
+        <td class="wrap">The query can have the <code>NextToken</code> of an earlier answer.</td>
+      </tr>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap"><code>Stopped</code>, which is how many this call has stopped, and <code>NextToken</code> if there may be more. Repeat the call with it until there is none.</td>
+      </tr>
+      <tr>
+        <th>What it does</th>
+        <td class="wrap">The schedules get the state <code>CANCELLED</code>. An attempt in progress can still reach its target.</td>
+      </tr>
+      <tr>
+        <th>If repeated</th>
+        <td class="wrap">Goes on with those that are left.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="get-health">
+  <h3><code>GET /health</code></h3>
+  <p>Says that the server is running.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">The text <code>ok</code>. It does not test the store. It needs no key, and no limit holds for it.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="get-metrics">
+  <h3><code>GET /metrics</code></h3>
+  <p>Shows the metrics of this server.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">A text in the format of Prometheus. It needs no key, so do not let strangers reach it.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="schedule">Fields of a schedule</h2>
+<p>For creating and updating. A field with a period is inside the object before the period.</p>
+<div class="scroll">
+  <table data-fields="request">
+    <thead>
+      <tr>
+        <th>Field</th>
+        <th>If left out</th>
+        <th>What is accepted</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>ScheduleExpression</code></td>
+        <td>an error</td>
+        <td><code>at(yyyy-mm-ddThh:mm:00)</code>, <code>rate(5 minutes)</code> or <code>cron(0 9 ? * MON-FRI *)</code>. At most 256 characters. The time in <code>at</code> is at most 366 days ahead, and at most two minutes ago. A <code>rate</code> is at least a minute and at most 366 days.</td>
+      </tr>
+      <tr>
+        <td><code>ScheduleExpressionTimezone</code></td>
+        <td><code>UTC</code></td>
+        <td>A name from the IANA database, such as <code>Europe/Berlin</code>, with the same capitals.</td>
+      </tr>
+      <tr>
+        <td><code>StartDate</code></td>
+        <td>none</td>
+        <td><code>yyyy-mm-ddThh:mm:00</code> in UTC, at most 366 days ahead. Only for <code>rate</code> and <code>cron</code>.</td>
+      </tr>
+      <tr>
+        <td><code>EndDate</code></td>
+        <td>none</td>
+        <td>The same form. The schedule needs at least one run before it. Leave it out if the schedule has no end.</td>
+      </tr>
+      <tr>
+        <td><code>FlexibleTimeWindow.Mode</code></td>
+        <td>an error</td>
+        <td><code>OFF</code> or <code>FLEXIBLE</code>.</td>
+      </tr>
+      <tr>
+        <td><code>FlexibleTimeWindow.MaximumWindowInMinutes</code></td>
+        <td>an error with <code>FLEXIBLE</code></td>
+        <td>A whole number from 1 to 1440.</td>
+      </tr>
+      <tr>
+        <td><code>Target.Url</code></td>
+        <td>an error</td>
+        <td>Starts with <code>https://</code> and has at most 2,048 characters. The host is a public name of at most 253 characters, or a public address. Spaces, control characters and backslashes are errors, and so are a user name and a password. A part after <code>#</code> is never sent.</td>
+      </tr>
+      <tr>
+        <td><code>Target.Input</code></td>
+        <td>empty</td>
+        <td>Any text of at most 64 KB in UTF-8. It is the body of the request to the target.</td>
+      </tr>
+      <tr>
+        <td><code>Target.RetryPolicy.MaximumRetryAttempts</code></td>
+        <td>10</td>
+        <td>A whole number from 0 to 20.</td>
+      </tr>
+      <tr>
+        <td><code>Target.RetryPolicy.MaximumEventAgeInSeconds</code></td>
+        <td>3600</td>
+        <td>A whole number from 60 to 86400.</td>
+      </tr>
+      <tr>
+        <td><code>ClientToken</code></td>
+        <td>none</td>
+        <td>1 to 64 letters, digits, hyphens or underscores. Only for creating.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="answer">Fields of an answer</h2>
+<p>All times are in UTC and have the form <code>2027-01-05T12:03:41.250Z</code>. New fields can be added, so ignore those that you do not know.</p>
+<h3>A schedule</h3>
+<div class="scroll">
+  <table data-fields="schedule">
+    <thead>
+      <tr>
+        <th>Field</th>
+        <th>What it says</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>Name</code></td>
+        <td>The name in the path.</td>
+      </tr>
+      <tr>
+        <td><code>State</code></td>
+        <td><code>SCHEDULED</code>, <code>DELIVERING</code>, <code>DELIVERED</code>, <code>FAILED</code> or <code>CANCELLED</code>.</td>
+      </tr>
+      <tr>
+        <td><code>ScheduleExpression</code></td>
+        <td>As in the request.</td>
+      </tr>
+      <tr>
+        <td><code>ScheduleExpressionTimezone</code></td>
+        <td>As in the request, or <code>UTC</code>.</td>
+      </tr>
+      <tr>
+        <td><code>StartDate</code></td>
+        <td>As in the request. Left out if there is none.</td>
+      </tr>
+      <tr>
+        <td><code>EndDate</code></td>
+        <td>As in the request. Left out if there is none.</td>
+      </tr>
+      <tr>
+        <td><code>FlexibleTimeWindow</code></td>
+        <td>As in the request.</td>
+      </tr>
+      <tr>
+        <td><code>Target</code></td>
+        <td>As in the request, with the values of <code>RetryPolicy</code> that count. Lists leave out <code>Input</code>.</td>
+      </tr>
+      <tr>
+        <td><code>EventId</code></td>
+        <td>Identifies the event of the present run. The target gets it with every attempt.</td>
+      </tr>
+      <tr>
+        <td><code>CreationTime</code></td>
+        <td>When the schedule was created.</td>
+      </tr>
+      <tr>
+        <td><code>FireTime</code></td>
+        <td>When the present run fires: a moment in its window.</td>
+      </tr>
+      <tr>
+        <td><code>Attempts</code></td>
+        <td>How often the event of the present run has been sent.</td>
+      </tr>
+      <tr>
+        <td><code>NextAttemptTime</code></td>
+        <td>When the event is sent next. Left out while it is being sent, and after the end.</td>
+      </tr>
+      <tr>
+        <td><code>FinishTime</code></td>
+        <td>When the schedule ended. Left out until then.</td>
+      </tr>
+      <tr>
+        <td><code>LastError</code></td>
+        <td>What went wrong at the last attempt, in at most a sentence. Left out if nothing did.</td>
+      </tr>
+      <tr>
+        <td><code>LastRun</code></td>
+        <td>How the run before this one ended: <code>ScheduleTime</code>, <code>State</code>, <code>Attempts</code>, <code>FinishTime</code> and perhaps <code>LastError</code>. Only for a recurring schedule that has had one.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<h3 id="target">A target</h3>
+<div class="scroll">
+  <table data-fields="target">
+    <thead>
+      <tr>
+        <th>Field</th>
+        <th>What it says</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>Url</code></td>
+        <td>The URL as it is compared with those of schedules.</td>
+      </tr>
+      <tr>
+        <td><code>State</code></td>
+        <td><code>PENDING</code> until the code has been returned, and then <code>CONFIRMED</code>.</td>
+      </tr>
+      <tr>
+        <td><code>CreationTime</code></td>
+        <td>When the code was sent.</td>
+      </tr>
+      <tr>
+        <td><code>ExpirationTime</code></td>
+        <td>Until when the code can be returned. Only with <code>PENDING</code>.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<h3 id="list">Parameters of a list</h3>
+<div class="scroll">
+  <table data-fields="list">
+    <thead>
+      <tr>
+        <th>Parameter</th>
+        <th>If left out</th>
+        <th>What is accepted</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>State</code></td>
+        <td>all</td>
+        <td><code>FAILED</code> lists only schedules that ended without their event having arrived.</td>
+      </tr>
+      <tr>
+        <td><code>Since</code></td>
+        <td>none</td>
+        <td>With <code>State=FAILED</code>, only those that failed at or after this time: <code>yyyy-mm-ddThh:mm:ss</code> in UTC.</td>
+      </tr>
+      <tr>
+        <td><code>MaxResults</code></td>
+        <td>20</td>
+        <td>A whole number from 1 to 100.</td>
+      </tr>
+      <tr>
+        <td><code>NextToken</code></td>
+        <td>none</td>
+        <td>From the answer with the page before.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="not-promised">What is not promised</h2>
+<ul>
+  <li><strong>How long a call takes, and how often calls fail.</strong> There are <a href="scale.html#targets">proposed targets</a>, and nobody has agreed to them. No call has been measured on DynamoDB yet.</li>
+  <li><strong>That the service survives the loss of its region.</strong> It runs in one.</li>
+  <li><strong>That an event arrives once.</strong> It can arrive twice, for example after a server has crashed. The target recognises it by the <code>EventId</code>.</li>
+  <li><strong>That a tenant is told when an event has failed.</strong> It has to ask, with <code>GET /schedules?State=FAILED</code>.</li>
+</ul>
+</main>
+</body>
+</html>

@@ -16,9 +16,7 @@ use crate::domain::{
     ApiKey, FirstRun, HostAccess, HostRule, KeyHash, Recurrence, RegisteredTarget, Registration,
     Request, RetryPolicy, Schedule, ServerId, Target, Timestamp, Timing, Transition, Window, Zone,
 };
-use crate::test_support::{name, zone};
-
-const PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../architecture.html");
+use crate::test_support::{name, page, texts, zone};
 
 /// As in the example configuration.
 const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -52,15 +50,6 @@ fn shown(value: &Value) -> String {
         _ => return text.clone(),
     };
     format!("{}…", text.get(..length).unwrap())
-}
-
-/// What stands between each `start` and `end`, as a reader sees it.
-fn texts(html: &str, start: &str, end: &str) -> Vec<String> {
-    let texts = html.split(start).skip(1);
-    texts
-        .map(|text| text.split_once(end).unwrap().0)
-        .map(|text| text.replace("&lt;", "<").replace("&amp;", "&"))
-        .collect()
 }
 
 /// Everything that `acme` has at 13:05 on 31 December 2026, and what the servers
@@ -374,7 +363,7 @@ async fn the_architecture_shows_items_as_they_are_stored() {
     }
     expected.extend(index_rows(&sample, &shards).await);
 
-    let page = std::fs::read_to_string(PAGE).unwrap();
+    let page = page("architecture.html");
     let part = page.split_once("id=\"sample\"").unwrap().1;
     let part = part.split_once("<h2").unwrap().0;
     let rows = texts(part, "<tr>", "</tr>").into_iter();

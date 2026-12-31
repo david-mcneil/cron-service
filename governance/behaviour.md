@@ -59,6 +59,7 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 | B-API-6 | Every error has a `Reason`, one for each case in which a client would do something else. A reason keeps its name, its meaning and its status codes. The README lists all of them, and new ones can be added. The wording of a message can change. | `an_error_keeps_its_reason`, and `check.py` for the list |
 | B-API-7 | A URL is used as its caller wrote it. One that would have to be repaired first is an error, and so is one with a host name that cannot be looked up. | `a_url_is_not_repaired`, `a_name_that_cannot_be_looked_up_is_refused` |
 | B-API-8 | Whatever a request contains, the answer has a clear status and is small if it is an error. The call makes few reads and writes, and the service does not fail. | `any_call_gets_a_clear_answer_and_costs_little` |
+| B-API-9 | [The API page](../api.html) says for each call what it takes and returns, what it guarantees, how it can fail, what it costs and what its limits are. | `the_page_has_every_call`, `the_page_says_what_each_call_costs_and_how_it_can_fail`, `the_page_has_every_field`, `the_page_has_the_limits` |
 
 ## Protection against callers
 
