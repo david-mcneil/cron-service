@@ -32,6 +32,8 @@
 
 mod backlog;
 mod daily_runs;
+#[cfg(test)]
+mod every_sequence;
 mod polls;
 mod shards;
 #[cfg(test)]

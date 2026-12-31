@@ -71,10 +71,17 @@ for cells in rows(documents["limits.md"]):
         if source not in example and not any(constant in text for text in code.values()):
             problems.append(f"limits.md: {cells[0]} says {source}, and the code does not")
 
+# Files that only tests use are no part of the service.
+for_tests = {
+    name
+    for text in code.values()
+    for name in re.findall(r"^#\[cfg\(test\)\]\n(?:pub(?:\([^)]*\))? )?mod (\w+);", text, re.M)
+}
+
 # Every number, range and duration that is a constant of the service is a limit in
 # that file, or is named there as something else.
 for path, text in code.items():
-    if SOURCE not in path.parents or path.stem in ("simulation", "test_support", "troubled_store", "dev"):
+    if SOURCE not in path.parents or path.stem in for_tests | {"dev"}:
         continue
     number = r"(?:[ui](?:8|16|32|64)|[ui]size|f64|Duration)"
     numbers = rf"const (\w+): (?:{number}|[\w:]*\bRange\w*<{number}>) ="
@@ -111,7 +118,7 @@ allowed = {
 }
 used = {module: set() for module in allowed}
 for path, text in code.items():
-    if SOURCE not in path.parents or path.stem in ("simulation", "test_support", "troubled_store"):
+    if SOURCE not in path.parents or path.stem in for_tests:
         continue
     file = path.relative_to(SOURCE)
     module = file.parts[0].removesuffix(".rs")
@@ -185,7 +192,7 @@ for path, text in code.items():
         continue
     file = path.relative_to(SOURCE)
     module, text = file.parts[0].removesuffix(".rs"), without_tests(text)
-    if file.name == "simulation.rs":
+    if path.stem in for_tests:
         continue
     if module == "domain" and re.search(r"\btokio\b|\brand::|::now\(\)|\bcrate::(?!domain)", text):
         problems.append(f"{file}: domain does I/O, reads a clock or uses another module (P-STR-1)")

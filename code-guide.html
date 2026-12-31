@@ -797,6 +797,10 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td><a href="crates/cron-service/src/dispatcher/simulation.rs"><code>simulation.rs</code></a></td>
         <td>A test: whole servers on a store and with targets that misbehave.</td>
       </tr>
+      <tr>
+        <td><a href="crates/cron-service/src/dispatcher/every_sequence.rs"><code>every_sequence.rs</code></a></td>
+        <td>A test: every order in which two servers, a caller and the store can act on one schedule.</td>
+      </tr>
     </tbody>
   </table>
 </div>
@@ -1133,6 +1137,15 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
           A failure prints its seed, and <code>SIMULATION_SEED</code> replays it.
           Extend this one when you change the dispatcher.
           <code>few_events_are_late_while_servers_are_replaced</code> measures lateness during a deployment.
+        </td>
+      </tr>
+      <tr>
+        <td>Every order of steps for one schedule</td>
+        <td><a href="crates/cron-service/src/dispatcher/every_sequence.rs"><code>dispatcher/every_sequence.rs</code></a></td>
+        <td>
+          Two servers, a caller and the store, with crashes, lost answers and late writes.
+          The schedule is changed by the real functions of <code>domain/schedule.rs</code>, and the steps of the worker are written down here a second time.
+          Change them in both places.
         </td>
       </tr>
       <tr>

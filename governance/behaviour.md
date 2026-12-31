@@ -8,12 +8,12 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 
 | ID | Promise | Tests |
 |---|---|---|
-| B-DEL-1 | An accepted schedule survives the crash of any server. No operator has to do anything. | `every_promise_holds_despite_faults`, `a_schedule_outlives_the_server_that_accepted_it` |
+| B-DEL-1 | An accepted schedule survives the crash of any server. No operator has to do anything. | `every_promise_holds_despite_faults`, `a_schedule_outlives_the_server_that_accepted_it`, `no_sequence_breaks_a_promise_about_a_one_time_event` |
 | B-DEL-2 | An event is delivered at least once, or fails for a reason that the schedule shows: its target refused it, its attempts ran out, or it got too old. | `every_promise_holds_despite_faults`, `a_refused_event_fails_without_a_retry`, `an_expired_event_says_whether_it_may_have_arrived` |
-| B-DEL-3 | An event is never sent before its time. | `every_promise_holds_despite_faults`, `nothing_starts_before_it_is_due` |
-| B-DEL-4 | An event is never attempted more often than the caller allowed. With no retries allowed, it is attempted at most once. | `every_promise_holds_despite_faults`, `a_claim_counts_as_an_attempt` |
+| B-DEL-3 | An event is never sent before its time. | `every_promise_holds_despite_faults`, `nothing_starts_before_it_is_due`, `no_sequence_breaks_a_promise_about_a_one_time_event` |
+| B-DEL-4 | An event is never attempted more often than the caller allowed. With no retries allowed, it is attempted at most once. | `every_promise_holds_despite_faults`, `a_claim_counts_as_an_attempt`, `no_sequence_breaks_a_promise_about_a_one_time_event`, `no_sequence_breaks_a_promise_about_a_recurring_schedule` |
 | B-DEL-5 | Every attempt of an event carries the same `Idempotency-Key`. Every run has its own. | `a_failed_delivery_is_retried_with_the_same_event_id`, `sends_the_input_with_identifying_headers` |
-| B-DEL-6 | A one-time event that has been cancelled is not attempted afterwards. | `every_promise_holds_despite_faults`, `a_cancelled_event_is_not_delivered` |
+| B-DEL-6 | A one-time event that has been cancelled is not attempted afterwards. | `every_promise_holds_despite_faults`, `a_cancelled_event_is_not_delivered`, `no_sequence_breaks_a_promise_about_a_one_time_event` |
 | B-DEL-7 | A 2xx answer accepts an event. Status 408, 409, 425, 429 and 5xx and connection errors lead to a retry. Any other answer is final. | `statuses_decide_whether_to_retry`, `slow_and_unreachable_targets_are_temporary_failures` |
 | B-DEL-8 | Events can arrive more than once and in any order. Callers are told so. | Documented, nothing to test |
 
@@ -30,10 +30,10 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 
 | ID | Promise | Tests |
 |---|---|---|
-| B-REC-1 | Runs of one schedule never overlap. | `recurring_schedules_run_every_time_despite_faults`, `a_new_timing_does_not_overlap_with_the_attempt_in_progress`, `a_second_new_timing_does_not_overlap_with_the_attempt_in_progress` |
-| B-REC-2 | A crash or a failed run never ends the series. | `recurring_schedules_run_every_time_despite_faults`, `a_run_is_followed_by_the_next` |
+| B-REC-1 | Runs of one schedule never overlap. | `recurring_schedules_run_every_time_despite_faults`, `a_new_timing_does_not_overlap_with_the_attempt_in_progress`, `a_second_new_timing_does_not_overlap_with_the_attempt_in_progress`, `no_sequence_breaks_a_promise_about_a_recurring_schedule`, `no_sequence_breaks_a_promise_when_the_times_change`, `no_sequence_breaks_a_promise_when_the_times_change_twice` |
+| B-REC-2 | A crash or a failed run never ends the series. | `recurring_schedules_run_every_time_despite_faults`, `a_run_is_followed_by_the_next`, `no_sequence_breaks_a_promise_about_a_recurring_schedule` |
 | B-REC-3 | After an outage, only the latest missed run is made up for. The others are counted and logged. | `only_the_latest_missed_run_is_made_up_for`, `runs_that_an_outage_leaves_out_are_counted` |
-| B-REC-4 | An update does not lose the outcome of an attempt in progress. | `an_update_does_not_lose_the_outcome_of_the_attempt_in_progress`, `a_new_timing_does_not_lose_the_outcome_of_the_attempt_in_progress` |
+| B-REC-4 | An update does not lose the outcome of an attempt in progress. | `an_update_does_not_lose_the_outcome_of_the_attempt_in_progress`, `a_new_timing_does_not_lose_the_outcome_of_the_attempt_in_progress`, `no_sequence_breaks_a_promise_when_the_times_change`, `no_sequence_breaks_a_promise_when_the_times_change_twice` |
 | B-REC-5 | An update that changes only the end keeps the present run. A run that any other update leaves out is counted and logged. | `only_an_update_of_other_times_than_the_end_leaves_out_a_run`, `a_new_end_leaves_the_run_as_it_is_unless_it_is_before_the_run`, `runs_that_an_update_leaves_out_are_counted` |
 
 ## Between tenants

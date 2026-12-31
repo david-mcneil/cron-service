@@ -2718,8 +2718,12 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       </tr>
       <tr>
         <td><a href="https://david-mcneil.github.io/reliable-services/#170-model-checking">Model checking</a></td>
-        <td class="st">○ Not met</td>
-        <td>There is no model of the claims and leases.</td>
+        <td class="st">◐ Partly</td>
+        <td>
+          For the claims, a test tries every order in which two servers, a caller and the store can act on one schedule, with crashes and lost answers.
+          It calls the real state machine.
+          The leases of shards have no such test.
+        </td>
       </tr>
       <tr>
         <td><a href="https://david-mcneil.github.io/reliable-services/#180-fault-injection">Fault injection</a></td>

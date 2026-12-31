@@ -324,6 +324,8 @@ On GitHub, [`checks.yml`](.github/workflows/checks.yml) runs all tests, `clippy`
 
 The simulation runs several servers that crash, against a store that fails, stalls and loses answers. It checks that no event is early, forgotten, attempted too often or attempted after its cancellation, and that the runs of a recurring schedule never overlap, also while it is being updated. Other tests in the same file check that one tenant's backlog does not hold up another tenant.
 
+The simulation picks what happens at random. A further test, in [`every_sequence.rs`](crates/cron-service/src/dispatcher/every_sequence.rs), leaves nothing to chance: for one schedule with a few attempts, it tries every order in which two servers, a caller and the store can act, including crashes, lost answers and late writes. If a promise does not hold, it prints the steps that led there.
+
 ## Running it in production
 
 ```sh
