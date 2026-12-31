@@ -16,6 +16,8 @@ An **agent** is a program such as Claude Code that reads the repository, changes
 | [decisions.md](decisions.md) | What was chosen, what was left out, and what is an accepted gap | Review |
 | [agents.md](agents.md) | What an agent may do alone, and when it has to ask | The person who runs the agent |
 
+[effort.html](effort.html) shows what the work up to one commit went into, in changed lines and in tokens. It is a record, and governs nothing.
+
 If two of them disagree, the order is: behaviour, limits, principles, then the rest. The disagreement is a defect in these files, and an engineer has to settle it.
 
 If the code disagrees with an artifact, the code is wrong until an engineer decides otherwise.

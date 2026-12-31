@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cron-service: where the effort went</title>
+<style>
+:root{color-scheme:light;--bg:#fbfbfa;--card:#fff;--ink:#1d2329;--mut:#59636e;--rule:#dfe2e6;--code:#f0f2f4;--link:#1d5fa8;
+--F:#e8641f;--N:#257de0;--T:#a3316f;--D:#00a382;--G:#4a5560}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#14171a;--card:#1b1f24;--ink:#e4e7ea;--mut:#9ba5af;--rule:#343a41;--code:#262b31;--link:#82b8f2;
+--F:#f07a35;--N:#338ced;--T:#b04a9a;--D:#00a888;--G:#b4bdc6}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:2.5rem 1.25rem 5rem}
+p,li{max-width:46rem}
+h1{font-size:2rem;line-height:1.2;margin:0 0 .5rem}
+h2{font-size:1.35rem;margin:3.2rem 0 .7rem;padding-top:1.2rem;border-top:1px solid var(--rule)}
+.lead{font-size:1.1rem;color:var(--mut)}
+a{color:var(--link);text-decoration:none}a:hover,a:focus-visible{text-decoration:underline}
+code{font:.87em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code);padding:.1em .32em;border-radius:4px}
+.scroll{overflow-x:auto}
+figure{margin:1.4rem 0;background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:16px 16px 12px}
+figure h3{font-size:1.05rem;margin:0 0 .1rem}figure .sub{color:var(--mut);font-size:.92rem;margin:0 0 .8rem}
+table{border-collapse:collapse;width:100%;font-size:.94rem;line-height:1.5}
+th,td{text-align:left;vertical-align:top;padding:.5rem .8rem .5rem 0;border-bottom:1px solid var(--rule)}
+th{font-size:.84rem;color:var(--mut);font-weight:600}td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
+details{margin:.8rem 0 0;font-size:.94rem}summary{cursor:pointer;color:var(--link);font-weight:600}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(14.5rem,1fr));gap:1rem;margin:1.6rem 0}
+.tile{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:1rem 1.1rem}
+.tile b{display:block;font-size:1.9rem;line-height:1.2;font-weight:650;margin:0 0 .3rem}.tile span{color:var(--mut);font-size:.92rem;display:block;line-height:1.45}
+svg{display:block;width:100%;height:auto;overflow:visible}svg text{font-family:inherit}
+.gridline{stroke:var(--rule);stroke-width:1}.axis{stroke:var(--mut);stroke-width:1;opacity:.6}
+.tick{fill:var(--mut);font-size:13px;font-variant-numeric:tabular-nums}.name{fill:var(--ink);font-size:13.5px}.value{fill:var(--ink);font-size:13px;font-weight:600}
+.bar{fill:var(--c)}.dot{fill:var(--c);stroke:var(--card);stroke-width:1.5}.mark{fill:none;stroke:var(--ink);stroke-width:1.5}
+.pale{opacity:.42}.mut{--c:var(--mut)}.range{fill:none;stroke:var(--ink);stroke-width:1.5}
+.hit{fill:transparent;outline:none}.hit:hover{fill:var(--ink);opacity:.07}.hit:focus-visible{stroke:var(--link);stroke-width:1.5}
+.F{--c:var(--F)}.N{--c:var(--N)}.T{--c:var(--T)}.D{--c:var(--D)}.G{--c:var(--G)}
+.keys{display:flex;flex-wrap:wrap;gap:.3rem 1.3rem;font-size:.92rem;margin:.2rem 0 .7rem}.keys>span{display:inline-flex;align-items:center;gap:.5rem}
+.swatch{width:12px;height:12px;border-radius:3px;background:var(--c);flex:none;display:inline-block}.ring{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--ink)}
+.tip{display:none;position:absolute;z-index:2;pointer-events:none;background:var(--card);border:1px solid var(--rule);border-radius:8px;padding:.5rem .7rem;font-size:.88rem;box-shadow:0 4px 16px rgb(0 0 0/.14);max-width:24rem}
+.tip-title{color:var(--mut);margin-bottom:.15rem}.tip-row{display:flex;align-items:baseline;gap:.45rem}.tip-row span:last-child{color:var(--mut)}.key{width:12px;height:3px;border-radius:2px;background:var(--c);align-self:center;flex:none}
+</style>
+</head>
+<body>
+<main>
+<h1>cron-service: where the effort went</h1>
+<p class="lead">
+  What the commits of this repository were for, how much each kind of work took, and how that changed on the way.
+</p>
+<p>
+  This page covers every commit up to <code>c03fd1d</code>.
+  It describes the work and governs nothing: the other files in this folder do that.
+</p>
+<div class="tiles" id="tiles"></div>
+
+<h2>By purpose</h2>
+<p>Every changed line is counted under one of five purposes.</p>
+<div class="scroll">
+  <table>
+    <thead><tr><th>Purpose</th><th>What counts</th></tr></thead>
+    <tbody>
+      <tr><td><i class="swatch F"></i> Features</td><td>What callers and operators can do: schedule once or repeatedly, update, list, stop, read a reason for each error.</td></tr>
+      <tr><td><i class="swatch N"></i> Non-functional characteristics</td><td>How well the service does it: on time under load, through failures, safe from abuse, and visible to its operators.</td></tr>
+      <tr><td><i class="swatch T"></i> Structure</td><td>Work after which the service does the same: borders between modules, less duplication, names, types.</td></tr>
+      <tr><td><i class="swatch D"></i> Explanation</td><td>The README, the HTML pages, and the comments that were added to every file and function.</td></tr>
+      <tr><td><i class="swatch G"></i> Governance</td><td>The files in this folder, and the checks that compare them with the code.</td></tr>
+    </tbody>
+  </table>
+</div>
+<figure>
+  <h3>Changed lines by purpose</h3>
+  <p class="sub">Lines added and removed, with their tests. The second group splits the non-functional work.</p>
+  <div id="purpose"></div>
+</figure>
+
+<h2>The stream of commits</h2>
+<p>
+  Features came in two bursts: the first version, and recurring schedules a day later.
+  Most of the rest made what was there hold up under load, failures and abuse, or made it easier to understand and change.
+</p>
+<figure>
+  <h3>Every commit in order</h3>
+  <p class="sub">Above: what each commit was for, as shares of its lines. Below: how many lines it changed, on a logarithmic scale. A ring marks a commit that corrects a defect.</p>
+  <div id="stream"></div>
+</figure>
+<figure>
+  <h3>The same by phase</h3>
+  <p class="sub">Shares of the changed lines in each phase.</p>
+  <div id="phases"></div>
+</figure>
+
+<h2>Tokens</h2>
+<p>
+  A token is a piece of text, often a part of a word, and the unit in which a model reads and writes.
+  The code, the documents and this page were written by an agent, in one long session with an engineer who asked, decided and approved.
+  What the agent <strong>wrote</strong> is the better measure of its work. This includes its reasoning, the programs that it ran to check something, and its answers.
+  What it <strong>read</strong> is mostly the same conversation again, because a model reads all of it for each answer.
+</p>
+<div class="scroll">
+  <table id="kinds"></table>
+</div>
+<figure>
+  <h3>Lines and tokens by purpose</h3>
+  <p class="sub">Shares of the changed lines, and of the tokens that were written up to the last commit. The thin line shows how far the estimate moves with other rules for the answers that name no file.</p>
+  <div id="compared"></div>
+</figure>
+<p id="reading"></p>
+<figure>
+  <h3>Written tokens in each phase</h3>
+  <p class="sub">Coloured by purpose.</p>
+  <div id="tokenPhases"></div>
+</figure>
+<p id="doing"></p>
+
+<h2>How this was counted</h2>
+<ul>
+  <li><strong>Lines are a rough measure of effort.</strong> A hard decision can end in one line. Lines that were added and later removed count twice.</li>
+  <li><strong>Explanation and governance are counted by file.</strong> Code, tests and scripts are counted by the purpose of their commit.</li>
+  <li><strong>The purpose of a commit is a judgement,</strong> made by the agent that wrote the code, from the message of the commit. Where a commit had several, its lines are divided by estimate. The first commit is the largest: it counts as 60% features and 40% handling of failures.</li>
+  <li><strong>"Corrects a defect"</strong> means that the message says what was wrong before. Defects that were found and fixed before a commit do not show.</li>
+  <li><strong>The division of tokens is an estimate.</strong> The transcripts have the time and the size of each answer, and the files that it named. An answer counts for the commits that came next. If it named files that these commits changed, it counts for the purpose of those files. This holds for 54% of the tokens. The other answers are divided like the changed lines of these commits.</li>
+  <li><strong>Left out:</strong> <code>Cargo.lock</code>, and one commit that only changed the line breaks of the HTML pages.</li>
+</ul>
+<details>
+  <summary>All commits</summary>
+  <div class="scroll"><table id="all"></table></div>
+</details>
+</main>
+<script type="application/json" id="commits">
+[
+["5f35f83","12-29 18:18","cron-service: one-time events delivered over HTTP within a time window","F",0,{"F":4663,"R":3109,"D":314}],
+["dd3838f","12-29 18:51","cron-service: fair delivery between tenants, and fixes from a code review","P",1,{"P":739,"R":739,"S":369,"D":44}],
+["4b3a074","12-29 18:59","Add the MIT license","D",0,{"D":29}],
+["a3ff142","12-29 20:13","Read past waiting events instead of postponing them","R",1,{"R":1064,"P":709,"D":16}],
+["86e474b","12-29 20:40","Share shards evenly between servers, and store each request once","P",1,{"P":961,"R":641,"D":40}],
+["0bbbc3b","12-29 20:57","Move shards without gaps, and retry events on other servers","R",1,{"R":745,"D":16}],
+["ee29758","12-29 21:04","Give up early on connections that hang, and correct the documents","R",1,{"R":37,"D":7}],
+["a7609f2","12-29 21:06","List the third-party libraries in the code guide","D",0,{"D":7}],
+["bf0616f","12-29 21:11","Show how an added server takes over shards, and how fast to deploy","D",0,{"D":6}],
+["320aaf4","12-29 21:27","List a tenant's failed schedules","F",0,{"F":869,"D":34}],
+["fd9ca81","12-29 21:30","Explain delivery slots in the architecture page","D",0,{"D":10}],
+["cf12169","12-29 21:32","Add a reference of the DynamoDB table to the architecture page","D",0,{"D":14}],
+["3a02344","12-29 21:34","Reformat the HTML pages so that they diff well","D",0,{}],
+["ad0a54e","12-29 21:58","Let the types prevent more mistakes","T",0,{"T":1377,"D":13}],
+["f797914","12-29 22:01","Use one name for each thing","T",0,{"T":596,"D":30}],
+["fa57444","12-29 22:11","Start events when they are due, not at the next poll","P",0,{"P":114,"D":11}],
+["7830d75","12-30 02:47","Limit the deliveries in flight to each target","P",1,{"P":900,"D":89}],
+["29c1625","12-30 03:18","Keep slow lookups and slow shards from delaying other events","P",1,{"P":643,"R":428,"D":46}],
+["e4f5d44","12-30 03:32","Bound the connections that targets can keep open","S",1,{"S":169,"R":169,"D":5}],
+["75a251f","12-30 03:42","Keep the connection usable after a refused request","R",1,{"R":130}],
+["4311b72","12-30 03:54","Show why events start late in metrics and logs","O",0,{"O":230,"D":34}],
+["2d36d8e","12-30 14:00","Add recurring schedules, and keep API keys in the table","F",0,{"F":2953,"D":237}],
+["1bbb8fd","12-30 14:09","Support time zones, and only accept whole minutes","F",0,{"F":540,"D":43}],
+["a7cba45","12-30 14:48","Update, list and stop schedules, and fix time zones and lost outcomes","F",1,{"F":1931,"R":483,"D":211}],
+["5cadbdf","12-30 15:00","Count long lists as several requests, and fix run IDs after updates","S",1,{"S":109,"F":109,"D":13}],
+["5e9dc64","12-30 16:30","Keep serving when logs are not read, and limit each tenant's requests","O",1,{"O":243,"S":243,"D":48}],
+["bb2b1af","12-30 16:50","Limit deliveries per host, and always exit after an error","P",1,{"P":387,"R":166,"D":42}],
+["e6b0c20","12-30 17:33","Keep errors of the store inside the repository module","T",0,{"T":163}],
+["a784bf3","12-30 17:35","Share the loop that changes a schedule and tries again on a conflict","T",0,{"T":79}],
+["2afa55d","12-30 17:40","Read settings directly into the type of the part that uses them","T",0,{"T":764}],
+["1d9e91c","12-30 17:44","Split the storage of schedules by what each part does","T",0,{"T":1162}],
+["2907d9b","12-30 17:47","Split the backlog and the recording of an attempt into smaller parts","T",0,{"T":602}],
+["72e71a5","12-30 17:47","Build a new schedule with a constructor, and correct two comments","T",0,{"T":84}],
+["17d70e0","12-30 17:51","Rename the repository module to storage","T",0,{"T":713,"D":32}],
+["9899080","12-30 17:51","Build up the architecture page and the code guide in stages","D",0,{"D":3771}],
+["ccb3c8a","12-30 17:51","Add governing artifacts, and check them against the code","G",0,{"G":543,"D":4}],
+["da257f7","12-30 18:05","Test that callers cannot reach the internal network or other tenants","S",0,{"S":252,"D":5,"G":5}],
+["d34d263","12-30 18:10","Give each thing one name in the code, the settings and the metrics","T",0,{"T":555,"D":28,"G":34}],
+["555a2d4","12-30 18:16","Build keys without characters that some stores or clients treat specially","O",0,{"O":231,"D":23}],
+["edfe72e","12-30 18:22","Let operators allow and block the hosts that events can go to","S",0,{"S":450,"F":450,"D":93,"G":6}],
+["7131a4c","12-30 18:30","Sign every request to a target, as Standard Webhooks describes","S",0,{"S":559,"D":56,"G":9}],
+["ee5f533","12-30 18:35","Write the expected signing secret in a test without its prefix","S",0,{"S":4}],
+["fec52be","12-30 18:37","Have tenants confirm that a target is theirs before events go there","S",0,{"S":898,"D":123,"G":10}],
+["6020965","12-30 18:55","Close gaps in the rules for hosts","S",1,{"S":87,"G":2}],
+["4c98542","12-30 18:59","Limit the codes that go to a host, and correct answers about targets","S",1,{"S":609,"D":16,"G":11}],
+["36a35d0","12-30 19:46","Limit the codes of a tenant over all hosts, and charge slow requests in full","S",1,{"S":286,"D":5,"G":3}],
+["f30ea3a","12-30 20:17","Keep a confirmed target confirmed, and correct what the documents say","S",1,{"S":180,"D":7,"G":9}],
+["16c85f8","12-30 20:27","Say at the top of every file what it is for","D",0,{"D":534}],
+["2a798ee","12-30 20:31","Keep the present run when only the end of a schedule changes","F",1,{"F":245,"D":9}],
+["635e792","12-30 20:31","Delete expired targets when a tenant registers another","R",1,{"R":116}],
+["6d7d0dc","12-30 20:31","Require a comment at the top of every file","G",0,{"G":6}],
+["2d06405","12-30 20:33","Promise what an update does to the present run","G",0,{"G":1}],
+["2bf1401","12-30 20:48","Count runs left out by an update whose answer was lost","R",1,{"R":270,"D":4}],
+["abcb4c4","12-30 21:34","Keep the attempt in progress when an update changes the times","F",1,{"F":180,"R":180,"D":5,"G":4}],
+["d8a34c3","12-30 22:05","Add a tool that measures how late events start under load","P",0,{"P":673,"D":9}],
+["9ec9196","12-30 22:10","Find the next event to start without looking at every waiting tenant","P",0,{"P":174}],
+["2246c3d","12-30 22:17","Limit how many events a server keeps in memory","R",1,{"R":200,"D":7,"G":3}],
+["f36bff6","12-30 22:28","Keep the times of the next polls sorted","P",0,{"P":296}],
+["32b8de0","12-30 22:47","Divide the due index into 256 shards","P",0,{"P":64,"D":50,"G":4}],
+["f4ff5ae","12-31 00:35","Name every fixed limit in the governing files, and add CLAUDE.md","G",0,{"G":84}],
+["c829793","12-31 00:35","Correct the documents, and check them against the code","D",0,{"D":142,"G":44}],
+["51d5413","12-31 00:35","Test how late events are while servers are replaced","R",0,{"R":105,"D":1}],
+["57aa4a3","12-31 00:35","Show the scale of the service, with measurements","D",0,{"D":766,"G":4}],
+["38472bb","12-31 01:33","Count lateness for each server in the load tool","P",0,{"P":75}],
+["0ec84fe","12-31 01:33","Let a server that stops hand its shards over","R",0,{"R":364,"D":65,"G":4}],
+["924b98a","12-31 01:35","Promise that a planned stop makes no event late","G",0,{"G":1}],
+["aabe37f","12-31 01:56","Check the target of a schedule in the service","T",0,{"T":254,"D":7}],
+["a0d67e6","12-31 01:56","Name the calls of the API only in the API","T",0,{"T":56}],
+["6fd4ffe","12-31 02:03","Let only `storage` know the types of the `kv` crate","T",0,{"T":11}],
+["61ed4e0","12-31 02:03","Govern what each module may know and use","G",0,{"G":86}],
+["f459e5c","12-31 02:38","Check the limits of a request below the API","T",0,{"T":368,"D":10,"G":10}],
+["b11dad6","12-31 02:38","List the range for the age of an event as a limit","G",0,{"G":8}],
+["51dcc5d","12-31 14:56","Keep keys out of the errors about the configuration","S",1,{"S":66,"G":2}],
+["9ba7402","12-31 14:56","Look up a host that is down at most twice a second","P",1,{"P":44,"R":44,"D":4,"G":2}],
+["19a2253","12-31 14:56","Look for old remembered hosts at most once a second","P",1,{"P":64,"G":2}],
+["98c146f","12-31 14:56","Check the URL of a target below the API","T",0,{"T":264,"D":10,"G":12}],
+["d64d66e","12-31 14:56","Keep the URLs of targets out of the log","S",1,{"S":97,"D":2,"G":2}],
+["a6cf5cc","12-31 14:56","Correct two comments and list the `Content-Type` header","D",0,{"D":10}],
+["b236ad7","12-31 14:56","Give every error a reason that a program can use","F",0,{"F":365,"D":36,"G":8}],
+["4993444","12-31 14:56","Draw which module uses which","D",0,{"D":145}],
+["1f03069","12-31 15:14","Say what the functions are for","D",0,{"D":173}],
+["01c28b5","12-31 15:14","Make comments on functions a rule","G",0,{"G":1}],
+["d9c3dda","12-31 15:14","Check that the drawing of the modules is right","G",0,{"G":38,"D":5}],
+["9ffcf0c","12-31 15:14","Delete the input that an update replaces","R",1,{"R":154,"D":8}],
+["41b3b04","12-31 15:18","Finish the writes of a call that was given up","R",1,{"R":177}],
+["01c8714","12-31 15:37","Limit how many schedules with work left a tenant can have","S",0,{"S":336,"D":60,"G":15}],
+["dee070f","12-31 15:37","Name tenants with more runs than agreed in the log","O",0,{"O":122,"D":5,"G":8}],
+["a23be24","12-31 16:14","Try every order of steps for one schedule","R",0,{"R":804,"D":23,"G":31}],
+["1a1206f","12-31 16:14","Say what has to protect the API from slow connections","D",0,{"D":13,"G":3}],
+["2429b9e","12-31 16:22","Silence lints with `#[expect]` and a reason","T",0,{"T":28,"G":1}],
+["03c74dc","12-31 16:25","Check the links in the comments of the code","G",0,{"G":8}],
+["e8cb93b","12-31 16:54","Refuse writes that could lose the data of tenants","R",0,{"R":396,"D":9,"G":24}],
+["485a516","12-31 16:54","Refuse to start with a table that could be lost","R",0,{"R":269,"D":27,"G":2}],
+["da94394","12-31 16:54","Run the DynamoDB tests only against this machine","R",0,{"R":31,"G":8}],
+["346afa5","12-31 16:54","Describe access rights that cannot delete schedules","D",0,{"D":35,"G":9}],
+["c03fd1d","12-31 16:54","Correct why no total of schedules is stored","D",0,{"D":14}]
+]
+</script>
+<script type="application/json" id="usage">{"kinds":{"input":3136,"cache_write":11300618,"cache_read":311163076,"output":3039787},"answers":1377,"rest":182603,"doing":{"change":2312352,"review":519881,"question":207554},"shares":{"F":17.5,"N":41.0,"T":10.1,"D":25.0,"G":6.5},"range":{"F":[14.0,18.2],"N":[33.1,44.5],"T":[9.0,10.4],"D":[21.0,35.4],"G":[5.9,8.7]},"phases":[{"F":144684,"N":413703,"T":35672,"D":172324,"G":0},{"F":0,"N":130960,"T":0,"D":38294,"G":0},{"F":263159,"N":123161,"T":0,"D":103520,"G":0},{"F":60027,"N":324138,"T":158877,"D":149954,"G":46046},{"F":0,"N":55331,"T":38124,"D":92529,"G":47090},{"F":30941,"N":123034,"T":54745,"D":158897,"G":91972}]}</script>
+<script>
+// Each commit: hash, time, title, main purpose, whether it corrects a defect, and
+// its changed lines by purpose. P, R, S and O are the parts of the non-functional
+// work. The charts and tables follow from this list.
+const commits = JSON.parse(document.getElementById("commits").textContent)
+  .map(([hash, time, title, main, fixes, lines]) => ({ hash, time, title, main, fixes, lines }));
+const groups = [["F", "Features", ["F"]], ["N", "Non-functional", ["P", "R", "S", "O"]], ["T", "Structure", ["T"]], ["D", "Explanation", ["D"]], ["G", "Governance", ["G"]]];
+const parts = [["P", "On time, scale and fairness"], ["R", "Failures and lost data"], ["S", "Security and abuse"], ["O", "Operation and portability"]];
+const phases = [
+  [16, "Evening of 29 December", "First version, then faults found in reviews"],
+  [5, "Night to 30 December", "Slow targets, slow lookups, metrics"],
+  [6, "30 December", "Recurring schedules, time zones, updating and listing"],
+  [32, "Evening of 30 December", "Module borders, new pages, governance, security of targets"],
+  [13, "Night to 31 December", "Scale page, a stop without gaps, checked borders"],
+  [24, "31 December", "Reasons for errors, limits, protection of tenant data"],
+];
+const number = (value) => Math.round(value).toLocaleString("en");
+const percent = (value, all) => `${Math.round((100 * value) / all)}%`;
+const linesOf = (commit, keys) => keys.reduce((sum, key) => sum + (commit.lines[key] ?? 0), 0);
+const total = (list, keys) => list.reduce((sum, commit) => sum + linesOf(commit, keys), 0);
+const every = groups.flatMap(([, , keys]) => keys);
+const all = total(commits, every);
+
+function add(parent, tag, attributes = {}, text) {
+  const isSvg = parent.namespaceURI.endsWith("svg") || tag === "svg";
+  const node = isSvg
+    ? document.createElementNS("http://www.w3.org/2000/svg", tag)
+    : document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  if (text !== undefined) node.textContent = text;
+  parent.append(node);
+  return node;
+}
+
+const tip = add(document.body, "div", { class: "tip", role: "status" });
+
+// `rows` are pairs of a value and what it is, with the class of its colour.
+function showTip(event, title, rows) {
+  tip.replaceChildren();
+  add(tip, "div", { class: "tip-title" }, title);
+  for (const [value, label, color] of rows) {
+    const row = add(tip, "div", { class: "tip-row" });
+    add(row, "span", { class: `key ${color ?? ""}` });
+    add(row, "strong", {}, value);
+    add(row, "span", {}, label);
+  }
+  const at = event.clientX === undefined || event.type === "focus"
+    ? event.target.getBoundingClientRect()
+    : { right: event.clientX, top: event.clientY };
+  tip.style.display = "block";
+  const left = Math.min(at.right + 14, innerWidth - tip.offsetWidth - 8);
+  tip.style.left = `${Math.max(8, left) + scrollX}px`;
+  tip.style.top = `${Math.max(8, at.top - tip.offsetHeight - 10) + scrollY}px`;
+}
+const hideTip = () => { tip.style.display = "none"; };
+
+
+function frame(id, height, label, legend) {
+  const place = document.getElementById(id);
+  if (legend) {
+    const keys = add(place, "div", { class: "keys" });
+    for (const [name, color, shape] of legend) {
+      const key = add(keys, "span");
+      add(key, "span", { class: `${shape ?? "swatch"} ${color}` });
+      key.append(name);
+    }
+  }
+  const scroll = add(place, "div", { class: "scroll" });
+  return add(scroll, "svg", { viewBox: `0 0 1000 ${height}`, style: "min-width:680px", role: "img", "aria-label": label });
+}
+function onHover(node, title, rows) {
+  node.setAttribute("tabindex", "0");
+  node.setAttribute("aria-label", `${title}: ${rows.map(([value, name]) => `${value} ${name}`).join(", ")}`);
+  for (const name of ["mousemove", "focus"]) node.addEventListener(name, (event) => showTip(event, title, rows));
+  for (const name of ["mouseleave", "blur"]) node.addEventListener(name, hideTip);
+}
+const legend = groups.map(([key, name]) => [name, key]);
+
+const of = (key) => total(commits, groups.find(([k]) => k === key)[2]);
+const fixing = commits.filter((commit) => commit.fixes);
+for (const [value, text] of [
+  [number(commits.length), `commits, with ${number(all)} changed lines`],
+  [percent(of("F"), all), "of the lines are for features"],
+  [percent(of("N"), all), "are for non-functional characteristics"],
+  [number(fixing.length), `commits correct a defect, some along with other work. They hold ${percent(total(fixing, every), all)} of the lines`],
+]) {
+  const tile = add(document.getElementById("tiles"), "div", { class: "tile" });
+  add(tile, "b", {}, value); add(tile, "span", {}, text);
+}
+
+{ // By purpose
+  const list = [
+    ...groups.map(([key, name, keys]) => [name, key, total(commits, keys), commits.filter((c) => keys.includes(c.main)).length]), null,
+    ...parts.map(([key, name]) => [name, "N", total(commits, [key]), commits.filter((c) => c.main === key).length]),
+  ];
+  const svg = frame("purpose", list.length * 32 + 6, "Changed lines by purpose");
+  const left = 230, width = 1000 - left - 120, most = Math.max(...list.filter(Boolean).map((row) => row[2]));
+  list.forEach((row, n) => {
+    if (!row) return;
+    const [name, key, lines, count] = row, y = n * 32 + (n > groups.length ? -8 : 4), length = (width * lines) / most;
+    add(svg, "text", { x: left - 12, y: y + 14, "text-anchor": "end", class: "name" }, name);
+    add(svg, "path", { class: `bar ${key}`, d: `M${left} ${y}h${Math.max(0, length - 4)}q4 0 4 4v11q0 4 -4 4h-${Math.max(0, length - 4)}z` });
+    add(svg, "text", { x: left + length + 8, y: y + 14, class: "value" }, `${number(lines)} · ${percent(lines, all)}`);
+    onHover(add(svg, "rect", { class: "hit", x: 0, y: y - 4, width: 1000, height: 27 }), name, [[number(lines), "changed lines", key], [count, "commits mainly for this"]]);
+  });
+}
+
+{ // The stream
+  const svg = frame("stream", 430, "Purpose and size of every commit in order", [...legend, ["Corrects a defect", "", "ring"]]);
+  const left = 62, step = (1000 - left - 6) / commits.length, high = 170, low = 366, tall = 150;
+  const y = (lines) => low - (tall * Math.log10(Math.max(1, lines))) / 4;
+  for (const share of [0, 0.5, 1]) {
+    add(svg, "line", { class: "gridline", x1: left, x2: 994, y1: 14 + high * (1 - share), y2: 14 + high * (1 - share) });
+    add(svg, "text", { x: left - 8, y: 18 + high * (1 - share), "text-anchor": "end", class: "tick" }, `${share * 100}%`);
+  }
+  for (const lines of [1, 10, 100, 1000, 10000]) {
+    add(svg, "line", { class: "gridline", x1: left, x2: 994, y1: y(lines), y2: y(lines) });
+    add(svg, "text", { x: left - 8, y: y(lines) + 4, "text-anchor": "end", class: "tick" }, number(lines));
+  }
+  commits.forEach((commit, n) => {
+    const x = left + n * step, size = linesOf(commit, every);
+    let from = 14 + high;
+    for (const [key, , keys] of groups) {
+      const height = size ? (high * linesOf(commit, keys)) / size : 0;
+      if (height) add(svg, "rect", { class: `bar ${key}`, x: x + 0.75, width: step - 1.5, y: from - height, height: Math.max(0.5, height - (height > 3 ? 1 : 0)) });
+      from -= height;
+    }
+    const main = groups.find(([, , keys]) => keys.includes(commit.main))[0];
+    add(svg, "circle", { class: `dot ${main}`, cx: x + step / 2, cy: y(size), r: 4 });
+    if (commit.fixes) add(svg, "circle", { class: "mark", cx: x + step / 2, cy: y(size), r: 6.5 });
+    const shares = groups.filter(([, , keys]) => linesOf(commit, keys)).map(([key, name, keys]) => [number(linesOf(commit, keys)), name.toLowerCase(), key]);
+    onHover(add(svg, "rect", { class: "hit", x, width: step, y: 8, height: low - 4 }), `${commit.time} · ${commit.title}`, shares.length ? shares : [["0", "lines, only line breaks"]]);
+  });
+  let first = 0;
+  phases.forEach(([count, name], n) => {
+    const x = left + first * step;
+    add(svg, "line", { class: "axis", x1: x, x2: x, y1: 10, y2: 382 + (n % 3) * 18 });
+    add(svg, "text", { x: x + 5, y: 384 + (n % 3) * 18, class: "tick" }, name);
+    first += count;
+  });
+}
+
+{ // By phase
+  const svg = frame("phases", phases.length * 58, "Shares of the changed lines in each phase", legend);
+  let first = 0;
+  phases.forEach(([count, name, what], n) => {
+    const list = commits.slice(first, first + count), size = total(list, every), y = n * 58 + 4;
+    first += count;
+    add(svg, "text", { x: 0, y: y + 13, class: "name" }, `${name}: ${count} commits, ${number(size)} lines`);
+    add(svg, "text", { x: 1000, y: y + 13, "text-anchor": "end", class: "tick" }, what);
+    let x = 0;
+    for (const [key, group, keys] of groups) {
+      const lines = total(list, keys), width = (1000 * lines) / size;
+      if (!lines) continue;
+      const bar = add(svg, "rect", { class: `bar ${key}`, x, y: y + 20, width: Math.max(1, width - 2), height: 18 });
+      onHover(bar, `${name}: ${group}`, [[number(lines), "changed lines", key], [percent(lines, size), "of the phase"]]);
+      x += width;
+    }
+  });
+}
+
+{ // Tokens
+  const usage = JSON.parse(document.getElementById("usage").textContent), { kinds, shares, range } = usage;
+  const million = (value) => `${(value / 1e6).toFixed(value < 1e7 ? 2 : 0)} million`;
+  const share = (value, sum) => `${Math.round((100 * value) / sum)}%`;
+  const table = document.getElementById("kinds"), body = add(table, "tbody");
+  for (const [name, value, what] of [
+    ["Written", kinds.output, `in ${number(usage.answers)} answers`],
+    ["Read for the first time", kinds.input + kinds.cache_write, "requests, files, the output of programs, and the conversation after a pause"],
+    ["Read again", kinds.cache_read, "the conversation so far, kept in a cache between answers"],
+  ]) {
+    const row = add(body, "tr");
+    add(row, "td", {}, name); add(row, "td", { class: "n" }, `${million(value)} tokens`); add(row, "td", {}, what);
+  }
+
+  const svg = frame("compared", groups.length * 58, "Shares of lines and of tokens by purpose", [["Changed lines", "mut pale"], ["Written tokens", "mut"]]);
+  const left = 150, width = 1000 - left - 70, most = 50;
+  groups.forEach(([key, name, keys], n) => {
+    const y = n * 58 + 4, lines = (100 * total(commits, keys)) / all, [low, high] = range[key], x = (value) => left + (width * value) / most;
+    add(svg, "text", { x: left - 12, y: y + 25, "text-anchor": "end", class: "name" }, name);
+    add(svg, "rect", { class: `bar pale ${key}`, x: left, y, width: x(lines) - left, height: 18, rx: 2 });
+    add(svg, "text", { x: x(lines) + 8, y: y + 14, class: "tick" }, `${Math.round(lines)}%`);
+    add(svg, "rect", { class: `bar ${key}`, x: left, y: y + 20, width: x(shares[key]) - left, height: 18, rx: 2 });
+    add(svg, "path", { class: "range", d: `M${x(low)} ${y + 29}H${x(high)}M${x(low)} ${y + 24}v10M${x(high)} ${y + 24}v10` });
+    add(svg, "text", { x: x(Math.max(high, shares[key])) + 8, y: y + 34, class: "value" }, `${Math.round(shares[key])}%`);
+    onHover(add(svg, "rect", { class: "hit", x: 0, y: y - 4, width: 1000, height: 48 }), name, [[`${Math.round(lines)}%`, "of the changed lines", key], [`${Math.round(shares[key])}%`, `of the written tokens, ${Math.round(low)}% to ${Math.round(high)}% with other rules`, key]]);
+  });
+  const both = (key) => `${Math.round(range[key][0])}% to ${Math.round(range[key][1])}%`;
+  document.getElementById("reading").textContent =
+    `Explanation and governance took more tokens than their lines suggest, and features took fewer. Whatever rule is used, features are ${both("F")} of the tokens, non-functional work is ${both("N")}, and explanation is ${both("D")}. Which of the last two is larger depends on the rule.`;
+
+  const drawn = frame("tokenPhases", phases.length * 48, "Written tokens in each phase, by purpose", legend);
+  const sums = usage.phases.map((phase) => Object.values(phase).reduce((a, b) => a + b, 0)), largest = Math.max(...sums);
+  usage.phases.forEach((phase, n) => {
+    const y = n * 48 + 4;
+    let x = 0;
+    add(drawn, "text", { x: 0, y: y + 12, class: "name" }, `${phases[n][1]}: ${phases[n][0]} commits`);
+    for (const [key, group] of groups) {
+      const long = (880 * phase[key]) / largest;
+      if (long < 0.5) continue;
+      onHover(add(drawn, "rect", { class: `bar ${key}`, x, y: y + 18, width: Math.max(1, long - 2), height: 18 }), `${phases[n][1]}: ${group}`, [[`${number(phase[key] / 1000)},000`, "written tokens", key], [share(phase[key], sums[n]), "of the phase"]]);
+      x += long;
+    }
+    add(drawn, "text", { x: x + 8, y: y + 32, class: "value" }, `${number(sums[n] / 1000)},000`);
+  });
+  const { change, review, question } = usage.doing, written = kinds.output;
+  document.getElementById("doing").textContent =
+    `Of all written tokens, ${share(review, written)} followed a request to look for problems, ${share(question, written)} a question, and ${share(change, written)} a request to change something. Many of those changes were the fixes that a review had proposed. After the last commit on this page came another ${number(usage.rest / 1000)},000 tokens, which are in none of the charts.`;
+}
+
+{ // The table of all commits
+  const table = document.getElementById("all");
+  const head = add(add(table, "thead"), "tr");
+  ["Commit", "Time", "Title", "Mainly for", "Lines", "Corrects a defect"].forEach((cell) => add(head, "th", {}, cell));
+  const body = add(table, "tbody"), names = Object.fromEntries([...groups.map(([key, name]) => [key, name]), ...parts]);
+  for (const commit of commits) {
+    const row = add(body, "tr");
+    add(add(row, "td", { class: "n" }), "code", {}, commit.hash);
+    add(row, "td", { class: "n" }, commit.time);
+    add(row, "td", {}, commit.title);
+    add(row, "td", {}, names[commit.main]);
+    add(row, "td", { class: "n" }, number(linesOf(commit, every)));
+    add(row, "td", {}, commit.fixes ? "yes" : "");
+  }
+}
+</script>
+</body>
+</html>
