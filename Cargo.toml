@@ -27,6 +27,9 @@ unwrap_used = "warn"
 expect_used = "warn"
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
+# A result that is ignored says why.
+let_underscore_must_use = "warn"
+unused_result_ok = "warn"
 # Nothing outside tests can panic. `clippy.toml` leaves out the tests.
 indexing_slicing = "warn"
 panic = "warn"

@@ -353,12 +353,13 @@ async fn pages_through_an_index_whose_items_change(store: &dyn KvStore) {
     loop {
         let page = store.query_index(&query).await.unwrap();
         assert!(page.entries.len() <= 2);
+        let last = page.entries.last().map(|entry| entry.key.clone());
         found.extend(page.entries.into_iter().map(|entry| entry.key));
         let Some(cursor) = page.cursor else { break };
-        let last = found.last().unwrap();
-        if let Some(version) = versions.get(last) {
-            // The empty page after the end can leave the same item last.
-            let _ = store.delete(last, version).await;
+        // The page after the end can be empty.
+        if let Some(last) = last {
+            let version = versions.get(&last).unwrap();
+            store.delete(&last, version).await.unwrap();
         }
         query.cursor = Some(cursor);
     }

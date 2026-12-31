@@ -80,6 +80,7 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 | P-CODE-10 | Every `.rs` file starts with a comment that says what the file is for and why it exists. It is written for an engineer who is new to the team, and uses the words of [terms.md](terms.md). | The reader has to work out the purpose of a file from its code. | `check.py` that there is one, review of what it says |
 | P-CODE-11 | A function that other modules call has a comment that says what it is for in the service and, where that helps, who needs it. The comment uses the words of [terms.md](terms.md). Constructors, getters, conversions, helpers for tests and private functions need one only if the name leaves something open. | The reader has to go through the callers of a function to learn why it exists. | Review |
 | P-CODE-12 | A lint is silenced with `#[expect]` and a reason, and never with `#[allow]`. | A lint stays silenced after its cause is gone, and nobody knows why it was. | `clippy`, which also reports an `#[expect]` that is not needed any more |
+| P-CODE-13 | A result that is ignored, with `let _ =` or `.ok();`, says why in an `#[expect]`. | An error that somebody forgot looks the same as one that does not matter. | `clippy` |
 
 ## Operating
 

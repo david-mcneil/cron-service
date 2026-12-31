@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 struct Process(Child);
 
 impl Drop for Process {
+    #[expect(clippy::let_underscore_must_use, reason = "the process may have ended")]
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
@@ -201,6 +202,10 @@ async fn no_request_makes_a_long_line() {
             "/admin/keys/a".to_owned(),
         ),
     ] {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only what the server logs matters"
+        )]
         let _ = client()
             .request(method, format!("{url}{path}"))
             .send()

@@ -144,6 +144,10 @@ impl SendRequest for HttpClient {
         // The slots do. Otherwise targets that never send all of it could use
         // up the files that the process may have open.
         tokio::spawn(async move {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the event has arrived, whatever happens to the rest"
+            )]
             let _ = tokio::time::timeout(MAX_IGNORED_BODY_TIME, discard_body(response)).await;
             drop(slots);
         });

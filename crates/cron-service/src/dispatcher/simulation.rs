@@ -391,7 +391,9 @@ impl World {
             } else {
                 stop.cancel();
             }
-            let _ = server.await;
+            if let Err(end) = server.await {
+                assert!(end.is_cancelled(), "a server stopped by itself: {end}");
+            }
             self.sleep_up_to(Duration::from_secs(20)).await;
         }
     }
@@ -453,7 +455,10 @@ async fn simulate(seed: u64) -> Outcome {
                 .unwrap();
             tokio::time::sleep(schedule.first_fire_at.since(world.clock.now())).await;
             world.sleep_up_to(Duration::from_secs(8)).await;
-            // A refusal is fine: the delivery may have started or finished.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the delivery may have started or finished"
+            )]
             let _ = until_answered(|| service.cancel(&tenant, &name)).await;
         }))
         .await;
@@ -1983,7 +1988,10 @@ async fn an_update_at_the_moment_of_the_claim_does_not_delay_the_event() {
         sleep_until(&world, seconds(60)).await;
         world.sleep_up_to(Duration::from_millis(60)).await;
         request.target.input = "new".to_owned();
-        // It is refused if it comes too late.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "it is refused if it comes too late"
+        )]
         let _ = service.update(&tenant, &name, request).await;
         sleep_until(&world, seconds(64)).await;
         let attempts = world.target.attempts.lock().unwrap().len();

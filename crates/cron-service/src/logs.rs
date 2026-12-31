@@ -54,6 +54,10 @@ impl Drop for Logs {
             drop(writer);
             drop(ended);
         });
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the process ends in any case"
+        )]
         let _ = has_ended.recv_timeout(MAX_LAST_WRITE);
     }
 }
@@ -61,7 +65,7 @@ impl Drop for Logs {
 /// Starts logging, also of panics. The variable `RUST_LOG` sets the level.
 pub fn start(format: Format) -> Logs {
     let (queue, writer) = queue(io::stderr(), MOST_QUEUED_LINES);
-    let _ = DROPPED.set(queue.error_counter());
+    DROPPED.get_or_init(|| queue.error_counter());
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let logs = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -120,6 +124,7 @@ mod tests {
     }
 
     impl io::Write for Stalled {
+        #[expect(clippy::let_underscore_must_use, reason = "the test may have ended")]
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             let _ = self.may_go_on.recv();
             let _ = self.written.send(bytes.to_vec());
