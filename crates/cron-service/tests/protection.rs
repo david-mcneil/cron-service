@@ -361,7 +361,10 @@ async fn events_go_only_to_targets_that_the_tenant_has_confirmed() {
     // The code arrives at the target and is not in the answer.
     let (status, target) = post(ACME.0, "/targets", json!({ "Url": hooks })).await;
     assert_eq!((status, &target["State"]), (ok, &json!("PENDING")));
-    let code = received.recv().await.unwrap()["Code"].clone();
+    let message = received.recv().await.unwrap();
+    let text = message["Message"].as_str().unwrap();
+    assert!(text.contains("return the code with POST /targets/confirm."));
+    let code = message["Code"].clone();
     assert!(!target.to_string().contains(code.as_str().unwrap()));
     assert_eq!(create(ACME.0, "a", &hooks).await.0, refused);
 
@@ -369,7 +372,10 @@ async fn events_go_only_to_targets_that_the_tenant_has_confirmed() {
         let body = json!({ "Url": hooks, "Code": code });
         post(key, "/targets/confirm", body).await
     };
-    assert_eq!(confirm(ACME.0, &json!("0")).await.0, refused);
+    let (status, answer) = confirm(ACME.0, &json!("0")).await;
+    assert_eq!(status, refused);
+    let message = "the code is wrong or has run out; POST /targets sends a new one";
+    assert_eq!(answer["Message"], message);
     // The code is for one tenant only.
     assert_eq!(confirm(GLOBEX.0, &code).await.0, refused);
     let (status, target) = confirm(ACME.0, &code).await;

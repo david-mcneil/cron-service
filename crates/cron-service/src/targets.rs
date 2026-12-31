@@ -74,7 +74,7 @@ pub enum TargetError {
          be returned"
     )]
     NotAccepted(DeliveryError),
-    #[error("the code is wrong or has run out; POST /targets sends a new one")]
+    #[error("the code is wrong or has run out")]
     WrongCode,
     #[error("a tenant can have at most {MAX_TARGETS} targets")]
     TooMany,
@@ -133,11 +133,13 @@ impl Targets {
         Ok(targets.iter().any(is_covered))
     }
 
-    /// Sends a code to a URL, unless it is confirmed already.
+    /// Sends a code to a URL, unless it is confirmed already. The message says to
+    /// return the code with `confirm_call`.
     pub async fn register(
         &self,
         tenant: &Name,
         mut url: Url,
+        confirm_call: &str,
     ) -> Result<RegisteredTarget, TargetError> {
         // It is never sent, so it would only make the same URL look different.
         url.set_fragment(None);
@@ -174,7 +176,7 @@ impl Targets {
             return Ok(confirmed);
         }
         let message = Target {
-            input: message(&url, &code),
+            input: message(&url, &code, confirm_call),
             url,
         };
         let id: String = self.random.id();
@@ -266,10 +268,12 @@ impl Targets {
 
 /// Says what this is about, because somebody who knows nothing of it may read
 /// it.
-fn message(url: &Url, code: &str) -> String {
-    let message = "Somebody wants to send scheduled events to this URL. To allow it, return the \
-                   code with POST /targets/confirm. If you do not know what this is about, ignore \
-                   it, and nothing more will be sent.";
+fn message(url: &Url, code: &str, confirm_call: &str) -> String {
+    let message = format!(
+        "Somebody wants to send scheduled events to this URL. To allow it, return the code with \
+         {confirm_call}. If you do not know what this is about, ignore it, and nothing more will \
+         be sent."
+    );
     serde_json::json!({
         "Type": "TargetConfirmation",
         "Url": url.as_str(),
@@ -287,6 +291,8 @@ mod tests {
     use super::*;
     use crate::storage::{Trouble, TroubledStore, table_schema};
     use crate::test_support::{name, seconds, test_targets};
+
+    const CONFIRM_CALL: &str = "a call";
 
     fn new_targets() -> Targets {
         new_targets_with(true)
@@ -322,10 +328,12 @@ mod tests {
             let put = targets.storage.put_unless_confirmed(&tenant, &target);
             put.await.unwrap();
         }
-        let another = targets.register(&tenant, url.join("100").unwrap()).await;
+        let another = targets
+            .register(&tenant, url.join("100").unwrap(), CONFIRM_CALL)
+            .await;
         assert!(matches!(another, Err(TargetError::TooMany)));
         // A new code for one that exists.
-        let again = targets.register(&tenant, url).await;
+        let again = targets.register(&tenant, url, CONFIRM_CALL).await;
         assert!(matches!(again, Err(TargetError::NotAccepted(_))));
     }
 
@@ -346,7 +354,7 @@ mod tests {
             put.await.unwrap();
         }
         // One of them gets a new code, and stays.
-        let again = targets.register(&tenant, url.clone()).await;
+        let again = targets.register(&tenant, url.clone(), CONFIRM_CALL).await;
         assert!(matches!(again, Err(TargetError::NotAccepted(_))));
         let left = targets.storage.list_with_expired(&tenant, seconds(1001));
         let (valid, expired) = left.await.unwrap();
@@ -377,7 +385,7 @@ mod tests {
         let arrival = tokio::time::timeout(Duration::from_secs(10), listener.accept());
         tokio::select! {
             arrived = arrival => assert!(arrived.is_ok(), "no code was sent"),
-            ended = targets.register(&tenant, url) => panic!("{ended:?}"),
+            ended = targets.register(&tenant, url, CONFIRM_CALL) => panic!("{ended:?}"),
         }
     }
 
@@ -392,7 +400,7 @@ mod tests {
             let mut sent_for_tenant = 0;
             for number in 0..7 {
                 let url = closed(&number.to_string());
-                match targets.register(&name(tenant), url).await {
+                match targets.register(&name(tenant), url, CONFIRM_CALL).await {
                     Err(TargetError::NotAccepted(_)) => sent_for_tenant += 1,
                     Err(TargetError::HostBusy) => {}
                     other => panic!("{other:?}"),
@@ -436,7 +444,7 @@ mod tests {
     async fn an_error_says_who_has_too_many_codes_in_progress() {
         let (targets, tenant) = (new_targets(), name("a"));
         let url = closed("");
-        let register = async || targets.register(&tenant, url.clone()).await;
+        let register = async || targets.register(&tenant, url.clone(), CONFIRM_CALL).await;
 
         let all = targets.slots.clone();
         let taken = all.try_acquire_many_owned(CODES_AT_ONCE as u32).unwrap();

@@ -71,8 +71,11 @@ impl From<ServiceError> for ApiError {
 impl From<TargetError> for ApiError {
     fn from(error: TargetError) -> Self {
         match error {
-            TargetError::NotAccepted(_) | TargetError::WrongCode | TargetError::TooMany => {
+            TargetError::NotAccepted(_) | TargetError::TooMany => {
                 Self::Validation(error.to_string())
+            }
+            TargetError::WrongCode => {
+                Self::Validation(format!("{error}; POST /targets sends a new one"))
             }
             TargetError::TenantBusy => Self::TooManyAtOnce,
             TargetError::ServerBusy => Self::Overloaded,

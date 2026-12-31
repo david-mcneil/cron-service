@@ -24,6 +24,10 @@ use crate::domain::{Name, RegisteredTarget, Registration};
 /// more of the rate limit than other calls.
 const REQUESTS_PER_CODE: usize = 10;
 
+/// The call that returns a code, as [`confirm`] takes it. The message with the
+/// code names it.
+const CONFIRM_CALL: &str = "POST /targets/confirm";
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct TargetUrl {
@@ -81,7 +85,8 @@ pub async fn register(
     api.rate_limits.charge(&tenant, more, Instant::now());
     let body: TargetUrl = parse(body)?;
     let url = parse_url(&body.url, &api.target_policy)?;
-    Ok(Json(api.targets.register(&tenant, url).await?.into()))
+    let target = api.targets.register(&tenant, url, CONFIRM_CALL).await?;
+    Ok(Json(target.into()))
 }
 
 pub async fn confirm(
