@@ -79,6 +79,9 @@ pub struct Settings {
     pub requests_per_second: f64,
     /// How many requests a tenant that has been idle can make at once.
     pub burst: u32,
+    /// How many schedules with work left a tenant can have. This one holds for
+    /// all servers together, although not exactly.
+    pub max_unfinished_schedules: usize,
 }
 
 impl Default for Settings {
@@ -90,6 +93,7 @@ impl Default for Settings {
             max_connections: 2_000,
             requests_per_second: 50.0,
             burst: 100,
+            max_unfinished_schedules: 10_000,
         }
     }
 }
@@ -110,6 +114,10 @@ impl Settings {
             ("api.max_connections", self.max_connections > 0),
             ("api.requests_per_second", rate > 0.0 && rate.is_finite()),
             ("api.burst", self.burst > 0),
+            (
+                "api.max_unfinished_schedules",
+                self.max_unfinished_schedules > 0,
+            ),
         ])?;
         require_at_most("api.max_concurrent_requests", all, MOST_REQUESTS)?;
         require_at_most("api.max_connections", self.max_connections, MOST_REQUESTS)?;

@@ -132,7 +132,7 @@ impl ScheduleStorage {
         current: &StoredSchedule,
         progress: Progress,
     ) -> Result<StoredSchedule, StorageError> {
-        let changes = encode_progress(&progress, self.retention)?;
+        let changes = encode_progress(current.schedule.created_at, &progress, self.retention)?;
         self.write(current, progress, changes).await
     }
 
@@ -145,7 +145,7 @@ impl ScheduleStorage {
         progress: Progress,
         shard: u32,
     ) -> Result<StoredSchedule, StorageError> {
-        let mut changes = encode_progress(&progress, self.retention)?;
+        let mut changes = encode_progress(current.schedule.created_at, &progress, self.retention)?;
         changes.insert(
             attribute::DUE_SHARD.to_owned(),
             Some(i64::from(shard).into()),
@@ -169,7 +169,7 @@ impl ScheduleStorage {
             _ => self.inputs.store_if_large(updated, Some(now)).await?,
         };
         let input_key = input.as_ref().map(|input| input.key.sort.as_str());
-        let mut changes = encode_progress(&updated.progress, self.retention)?;
+        let mut changes = encode_progress(updated.created_at, &updated.progress, self.retention)?;
         changes.insert(attribute::INPUT_KEY.to_owned(), None);
         let attributes = encode(updated, input_key, self.retention)?;
         changes.extend(
@@ -460,6 +460,7 @@ mod tests {
                 attribute::STATE,
                 attribute::PROGRESS,
                 attribute::DUE_AT,
+                attribute::UNFINISHED_SINCE,
                 attribute::FAILED_ORDER,
                 attribute::EXPIRES_AT,
             ];

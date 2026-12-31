@@ -161,6 +161,7 @@ impl Server {
         ));
         let service = ScheduleService::new(
             schedules.clone(),
+            config.api.max_unfinished_schedules,
             targets.clone(),
             clock.clone(),
             random.clone(),

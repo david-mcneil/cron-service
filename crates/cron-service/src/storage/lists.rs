@@ -1,4 +1,4 @@
-//! Lists the schedules of a tenant, one page at a time.
+//! Lists the schedules of a tenant, one page at a time, and counts them.
 //!
 //! The schedules of a tenant are spread over the table, so the lists come from
 //! indexes. An index can be behind the table, so every schedule is read and
@@ -9,11 +9,15 @@ use kv::{Cursor, IndexEntry, IndexQuery, KvError, MAX_INTEGER};
 
 use super::encoding::{decode_item, failed_order, has_expired, to_list_position};
 use super::keys::schedule_key;
-use super::{CREATED_INDEX, FAILED_INDEX, ScheduleStorage, StorageError};
+use super::{CREATED_INDEX, FAILED_INDEX, ScheduleStorage, StorageError, UNFINISHED_INDEX};
 use crate::domain::{ListPosition, Listed, Name, Schedule, SchedulePage, State, Timestamp};
 
 /// How many schedules a list call reads at the same time.
 const READS_AT_ONCE: usize = 10;
+
+/// How many index entries one step of a count reads, which is the most that a
+/// store allows.
+const COUNTED_AT_ONCE: usize = 1000;
 
 /// The lists of a tenant's schedules.
 impl ScheduleStorage {
@@ -88,6 +92,35 @@ impl ScheduleStorage {
         })
     }
 
+    /// Counts the schedules of a tenant that have work left, but not beyond
+    /// `enough`. The service needs this to limit how many a tenant has. The
+    /// index can be behind the table, so the latest ones may be missing.
+    pub async fn count_unfinished(
+        &self,
+        tenant: &Name,
+        enough: usize,
+    ) -> Result<usize, StorageError> {
+        let (mut count, mut cursor) = (0, None);
+        while count < enough {
+            let page = self
+                .store
+                .query_index(&IndexQuery {
+                    index: UNFINISHED_INDEX.to_owned(),
+                    partition: tenant.as_str().into(),
+                    up_to: MAX_INTEGER.into(),
+                    limit: COUNTED_AT_ONCE.min(enough - count),
+                    cursor,
+                })
+                .await?;
+            count += page.entries.len();
+            cursor = page.cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(count)
+    }
+
     /// Reads a schedule that an index listed, without its input. Returns `None`
     /// if the entry is out of date.
     async fn load_listed(
@@ -127,6 +160,8 @@ fn order_of(listed: &Listed, time: Timestamp) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use kv::KvStore;
+
     use super::super::test_support::*;
     use super::*;
     use crate::domain::{Progress, Transition};
@@ -359,5 +394,42 @@ mod tests {
         // The one that has finished is kept for the retention time.
         assert_eq!(list_all(&storage, "acme", 120, 10).await.len(), 3);
         assert!(list_all(&storage, "globex", 30, 10).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_unfinished_schedules_of_the_tenant_are_counted() {
+        let (store, storage) = new_storage();
+        // More than one page of the index.
+        for index in 0..1005 {
+            let schedule = test_schedule(&format!("s{index}"));
+            storage.create(&schedule, seconds(0)).await.unwrap();
+        }
+        let other = Schedule {
+            tenant: "other".try_into().unwrap(),
+            ..test_schedule("a")
+        };
+        storage.create(&other, seconds(0)).await.unwrap();
+        let tenant = test_schedule("a").tenant;
+        let count = async |enough| storage.count_unfinished(&tenant, enough).await.unwrap();
+        assert_eq!(count(2000).await, 1005);
+        assert_eq!(count(1003).await, 1003);
+
+        for schedule in ["s1", "s2"] {
+            let stored = get(&storage, schedule, 0).await.unwrap();
+            let ended = cancelled(schedule, 1);
+            storage.update(&stored, ended).await.unwrap();
+        }
+        assert_eq!(count(2000).await, 1003);
+
+        // A run changes nothing that the index holds, so it costs no write to it.
+        let in_index = async || {
+            let item = store.get(&key(&test_schedule("s3"))).await.unwrap();
+            item.unwrap().attributes[attribute::UNFINISHED_SINCE].clone()
+        };
+        let before = in_index().await;
+        let stored = get(&storage, "s3", 0).await.unwrap();
+        let later = Progress::waiting_until(seconds(5000));
+        storage.update(&stored, later).await.unwrap();
+        assert_eq!(in_index().await, before);
     }
 }

@@ -175,6 +175,7 @@ An answer with an error has this body:
 | `TARGET_DID_NOT_ACCEPT` | 400 | The code was sent, and the target did not answer with 2xx in time | Return the code if it arrived, or correct the target and ask for another |
 | `WRONG_CODE` | 400 | The code is wrong or has run out | Ask for another one |
 | `TOO_MANY_TARGETS` | 400 | The tenant has as many targets as it can have | Remove one |
+| `TOO_MANY_SCHEDULES` | 400 | The tenant has as many schedules with work left as it can have | Cancel some, or wait until some have finished. It can take about 10 seconds until that counts |
 | `INVALID_API_KEY` | 401 | There is no API key in the request, or it is not valid | Use a valid key |
 | `NOT_FOUND` | 404 | There is no schedule or API key like this | Stop asking for it |
 | `NAME_TAKEN` | 409 | A schedule with this name exists | Choose another name, or [update](#updating-a-schedule) the schedule |
@@ -290,7 +291,7 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 | `crates/kv-dynamodb` | The same interface on DynamoDB |
 | `crates/cron-service/src/domain` | The rules: windows, recurrence, retries and the state machine, without any I/O |
 | `.../storage` | How schedules, API keys, registered targets, rules for hosts and shard leases are stored |
-| `.../service.rs` | Create, update, get, list and cancel |
+| `.../service.rs` | Create, update, get, list and cancel; how many schedules a tenant can have |
 | `.../api_keys.rs` | The keys of tenants, kept in memory |
 | `.../api` | HTTP, JSON, access and limits |
 | `.../dispatcher` | Finds due schedules, claims them and retries |
@@ -409,11 +410,11 @@ The item of a schedule has two JSON attributes: `schedule`, which holds what was
 - **A new attribute** is ignored and kept by servers that do not know it. This suits data that an older server can safely ignore.
 - **A new field in `schedule` or `progress`** makes an older server refuse the schedule, because it would otherwise deliver something other than what was asked for, or erase the field. Such a change takes two deployments: first a version that can read the new form, and once all servers run it, a version that writes it.
 
-Earlier commits in this repository stored schedules or API keys in another form, or had no `failed` or `created` index, so do not use a table that they created. A server does not start if an index is missing. `SHARD_COUNT` in `storage/mod.rs` describes how to add shards.
+Earlier commits in this repository stored schedules or API keys in another form, or had no `failed`, `created` or `unfinished` index, so do not use a table that they created. A server does not start if an index is missing. `SHARD_COUNT` in `storage/mod.rs` describes how to add shards.
 
 ## Not included yet
 
-Listing the keys of a tenant, a limit on the runs of a tenant per day, a notification when an event fails, targets other than HTTP, a new signing secret for a single tenant, and a limit on how many schedules a tenant can have pending.
+Listing the keys of a tenant, a limit on the runs of a tenant per day, a notification when an event fails, targets other than HTTP, and a new signing secret for a single tenant.
 
 ## License
 

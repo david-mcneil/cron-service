@@ -58,6 +58,7 @@ pub enum Reason {
     TargetDidNotAccept,
     WrongCode,
     TooManyTargets,
+    TooManySchedules,
     InvalidApiKey,
     NotFound,
     NameTaken,
@@ -88,6 +89,9 @@ impl From<ServiceError> for ApiError {
             }
             ServiceError::Window(_) => Self::Validation(error.to_string()),
             ServiceError::Target(problem) => problem.clone().into(),
+            ServiceError::TooManySchedules => {
+                Self::Refused(Reason::TooManySchedules, error.to_string())
+            }
             ServiceError::NotFound => Self::NotFound(error.to_string()),
             ServiceError::NameTaken => Self::Conflict(Reason::NameTaken, error.to_string()),
             ServiceError::TokenReused => Self::Conflict(Reason::TokenReused, error.to_string()),
@@ -309,7 +313,7 @@ mod tests {
         let (in_progress, finished) = (Refusal::DeliveryInProgress, Refusal::Finished);
         let not_accepted = TargetError::NotAccepted(DeliveryError::Temporary("503".to_owned()));
         let other_tenant = ApiError::Conflict(Reason::KeyOfOtherTenant, String::new());
-        let cases: [(u16, &str, &str, Vec<ApiError>); 21] = [
+        let cases: [(u16, &str, &str, Vec<ApiError>); 22] = [
             (
                 400,
                 "Validation",
@@ -381,6 +385,12 @@ mod tests {
                 "Validation",
                 "TOO_MANY_TARGETS",
                 vec![TargetError::TooMany.into()],
+            ),
+            (
+                400,
+                "Validation",
+                "TOO_MANY_SCHEDULES",
+                vec![ServiceError::TooManySchedules.into()],
             ),
             (
                 401,

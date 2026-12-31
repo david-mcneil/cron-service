@@ -8,12 +8,15 @@
 //! the caller changes it. HTTP and the layout of the table are left to other
 //! modules.
 
+mod allowances;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join_all;
 use thiserror::Error;
 
+use self::allowances::Allowances;
 use crate::clock::Clock;
 use crate::domain::{
     ClientToken, FirstRun, ListPosition, Listed, Name, Progress, Refusal, Request, RequestError,
@@ -36,6 +39,7 @@ const STOPS_AT_ONCE: usize = 10;
 
 pub struct ScheduleService {
     schedules: Arc<ScheduleStorage>,
+    allowances: Allowances,
     targets: Arc<Targets>,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
@@ -52,6 +56,8 @@ pub enum ServiceError {
     Target(TargetProblem),
     #[error("a schedule with this name already exists")]
     NameTaken,
+    #[error("the tenant has as many unfinished schedules as it can have")]
+    TooManySchedules,
     #[error("the client token was already used with different details")]
     TokenReused,
     #[error("there is no schedule with this name")]
@@ -92,14 +98,18 @@ enum Change {
 }
 
 impl ScheduleService {
+    /// A tenant can have up to about `max_unfinished` schedules that still have
+    /// something to deliver.
     pub fn new(
         schedules: Arc<ScheduleStorage>,
+        max_unfinished: usize,
         targets: Arc<Targets>,
         clock: Arc<dyn Clock>,
         random: Arc<Random>,
         metrics: Metrics,
     ) -> Self {
         Self {
+            allowances: Allowances::new(schedules.clone(), max_unfinished),
             schedules,
             targets,
             clock,
@@ -122,11 +132,9 @@ impl ScheduleService {
         if let Some(problem) = self.targets.problem_with(&tenant, url).await? {
             // The target may have been removed, or its host blocked, since the
             // call that this one repeats.
-            let stored = self.schedules.get(&tenant, &name, self.clock.now()).await?;
             let token = client_token.as_ref();
-            return stored
-                .and_then(|stored| match_repeat(stored.schedule, &request, token).ok())
-                .ok_or(ServiceError::Target(problem));
+            let repeated = self.find_repeated(&tenant, &name, &request, token).await?;
+            return repeated.ok_or(ServiceError::Target(problem));
         }
         let now = self.clock.now();
         let first = match self.first_run(&request, now) {
@@ -140,6 +148,11 @@ impl ScheduleService {
                 };
             }
         };
+        if !self.allowances.take(&tenant).await? {
+            let token = client_token.as_ref();
+            let repeated = self.find_repeated(&tenant, &name, &request, token).await?;
+            return repeated.ok_or(ServiceError::TooManySchedules);
+        }
         let id = self.random.id();
         let schedule = Schedule::new(tenant, name, request, client_token, id, &first, now);
         match self.schedules.create(&schedule, now).await? {
@@ -148,6 +161,20 @@ impl ScheduleService {
                 match_repeat(*existing, &schedule.request, schedule.client_token.as_ref())
             }
         }
+    }
+
+    /// The schedule that a create call would get if it repeats an earlier one.
+    /// A repeated call is answered like the first, also if the service would
+    /// refuse a new one now.
+    async fn find_repeated(
+        &self,
+        tenant: &Name,
+        name: &Name,
+        request: &Request,
+        token: Option<&ClientToken>,
+    ) -> Result<Option<Schedule>, StorageError> {
+        let stored = self.schedules.get(tenant, name, self.clock.now()).await?;
+        Ok(stored.and_then(|stored| match_repeat(stored.schedule, request, token).ok()))
     }
 
     /// Picks the moment in the window at which the first event fires.
@@ -405,6 +432,9 @@ mod tests {
         }
     }
 
+    /// Few enough to reach, and enough for a server not to count every time.
+    const MAX_UNFINISHED: usize = 200;
+
     struct Fixture {
         clock: Arc<ManualClock>,
         store: Arc<TroubledStore>,
@@ -434,6 +464,7 @@ mod tests {
             let targets = Arc::new(test_targets_with(policy, store.clone(), is_required));
             let service = ScheduleService::new(
                 schedules.clone(),
+                MAX_UNFINISHED,
                 targets,
                 clock.clone(),
                 random,
@@ -943,5 +974,51 @@ mod tests {
         assert_eq!(again.unwrap().count, 0);
         let other = fixture.service.get(&name("globex"), &name("a")).await;
         assert!(other.unwrap().progress.due_at().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tenant_cannot_have_more_unfinished_schedules_than_its_limit() {
+        let fixture = Fixture::new();
+        let create = async |tenant: &str, index: usize| {
+            let schedule = name(&format!("s{index}"));
+            let token = format!("t{index}").try_into().ok();
+            let request = test_request(seconds(1000));
+            let created = fixture
+                .service
+                .create(name(tenant), schedule, request, token);
+            created.await.map(|schedule| schedule.id)
+        };
+        let mut ids = Vec::new();
+        for index in 0..MAX_UNFINISHED {
+            ids.push(create("acme", index).await.unwrap());
+        }
+        let refused = Err(ServiceError::TooManySchedules);
+        assert_eq!(create("acme", MAX_UNFINISHED).await, refused);
+        // A repeated call creates nothing, so it gets its answer.
+        assert_eq!(create("acme", 3).await, Ok(ids[3].clone()));
+        assert!(create("other", 100).await.is_ok());
+
+        let cancelled = fixture.service.cancel(&name("acme"), &name("s3")).await;
+        assert!(cancelled.is_ok());
+        // The server does not count again for every call that it refuses.
+        assert_eq!(create("acme", MAX_UNFINISHED).await, refused);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(create("acme", MAX_UNFINISHED).await.is_ok());
+    }
+
+    /// Most tenants have a few schedules, and their calls should not get slower.
+    #[tokio::test]
+    async fn the_first_schedules_of_a_tenant_are_not_counted() {
+        let fixture = Fixture::new();
+        fixture.store.set(Trouble::IndexQueriesFail);
+        for index in 0..=MAX_UNFINISHED / 10 {
+            let schedule = name(&format!("s{index}"));
+            let request = test_request(seconds(1000));
+            let created = fixture
+                .service
+                .create(name("acme"), schedule, request, None);
+            let needs_a_count = index == MAX_UNFINISHED / 10;
+            assert_eq!(created.await.is_err(), needs_a_count, "{index}");
+        }
     }
 }

@@ -17,6 +17,7 @@ What was chosen and what was left out. An agent does not reopen these on its own
 | D-ENG-9 | Waiting events are not written to. | P-REL-11, and a backlog in memory. |
 | D-ENG-10 | The public interface of the Rust library may change at any time. | Only the HTTP API and the stored form have to stay compatible. |
 | D-ENG-11 | The licence is MIT. | |
+| D-ENG-12 | The number of schedules with work left is limited for each tenant. | L-API-7. A tenant cannot fill the table with schedules for later. |
 | D-AGT-8 | Rules for hosts are in the table and take effect within about a minute. They are not in the configuration, and not read for each attempt. | Blocking a host needs no restart, and no attempt waits for the table. |
 | D-AGT-12 | Hosts that the operator allows need no registration. | Services that show nobody what they receive can be used. Every tenant can use every URL there. |
 
@@ -36,6 +37,7 @@ These were made while building, and explained in the documents. An engineer shou
 | D-AGT-9 | Every host can be used unless a rule blocks it | Only allowed hosts, which `only_allowed_hosts` turns on | Tenants need no operator to add a target |
 | D-AGT-10 | Signatures use a secret for each tenant and origin, calculated from one key | Stored secrets, or a public key | No reads during a delivery. The key in the configuration is a secret of the whole service. |
 | D-AGT-11 | A tenant returns a code that was sent to its target | The target answers the code itself | Every target works without a change. Somebody has to look at what it received. |
+| D-AGT-13 | A tenant can have about 10,000 schedules with work left, and servers count them only now and then | A number for each tenant in the table, changed with every schedule that is created or finishes | Most tenants cost nothing extra. The limit is not exact. |
 
 ## Accepted gaps
 
@@ -46,6 +48,6 @@ These were made while building, and explained in the documents. An engineer shou
 | D-GAP-4 | Nobody is told when an event fails. | Tenants have to ask for failed schedules. |
 | D-GAP-5 | All tenants share all servers, shards and one table. | A fault can reach everybody. There are no cells and no shuffle sharding. |
 | D-GAP-6 | The service runs in one region. | It stops if the region is lost. |
-| D-GAP-7 | There is no limit on how many schedules a tenant can have pending. | Only the request rate holds back a tenant that fills the table. |
+| D-GAP-8 | There is no limit on how many finished schedules a tenant can have. | L-NONE-4. Only the request rate and the speed of its targets hold back a tenant that fills the table with them. |
 
-"Accepted" means that the gap is known and documented. No engineer has formally accepted these yet. A number that is missing belonged to a gap that was closed: there was no list of blocked hosts, and now there is one, B-SEC-5.
+"Accepted" means that the gap is known and documented. No engineer has formally accepted these yet. A number that is missing belonged to a gap that was closed: there was no list of blocked hosts, and now there is one, B-SEC-5. The number of schedules with work left had no limit, and now it has one, L-API-7.

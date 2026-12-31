@@ -18,7 +18,7 @@ These are the numbers that the limits were chosen for. They are requirements, an
 
 ## Set by the operator
 
-All of these hold for each server. The total of a fleet is the limit times the number of servers.
+All of these hold for each server, except L-API-7. The total of a fleet is the limit times the number of servers.
 
 | ID | Limit | Source | Why this value |
 |---|---|---|---|
@@ -28,6 +28,7 @@ All of these hold for each server. The total of a fleet is the limit times the n
 | L-API-4 | Requests at once after a pause | `burst = 100` | |
 | L-API-5 | Open connections from callers | `max_connections = 2000` | Has to fit into the limit on open files |
 | L-API-6 | Time for one request | `request_timeout_ms = 5000` | |
+| L-API-7 | Schedules with work left that one tenant can have, on all servers together | `max_unfinished_schedules = 10000` | One day of L-LOAD-3 can be planned ahead. Each server counts only after it has let a tenant create a tenth of this, so a tenant can go over it by about a tenth for each server. |
 | L-STO-1 | Time for one call to the store | `call_timeout_ms = 2000` | |
 | L-DEL-1 | Time for one attempt, with its connection | `timeout_ms = 10000` | A target that needs longer answers 202 and works afterwards |
 | L-DEL-2 | Deliveries in progress | `delivery_slots = 4000` | Each can need a thread and two open files |
@@ -88,8 +89,9 @@ All of these hold for each server. The total of a fleet is the limit times the n
 | L-FIX-40 | Runs left out by an outage that are counted | `MOST_LEFT_OUT: usize = 7 * 24 * 60` | A week with a run every minute |
 | L-FIX-41 | How much longer an input is kept than its schedule should need it | `INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60)` | Half of it covers an outage of the service |
 | L-FIX-42 | What a caller can choose as the age at which an event is given up, in seconds | `MAX_AGE_SECONDS: RangeInclusive<u32> = 60..=24 * 60 * 60` | |
+| L-FIX-43 | How long a tenant that has reached L-API-7 is refused before a server counts its schedules again | `RECOUNT_INTERVAL: Duration = Duration::from_secs(10)` | Otherwise every refused call would cost a count |
 
-These constants are no limits, or only the code notices them. They can change without an engineer: `ACCEPT_PAUSE`, `CHANGE_ATTEMPTS`, `CLEANUP_INTERVAL`, `DAY`, `DEFAULT_RESULTS`, `DELETED_PER_CALL`, `HANDOVER_CHECK_INTERVAL`, `KEY_PARTS`, `LARGE_INPUT`, `LEFTOVERS_PER_REFRESH`, `LEFTOVER_AFTER`, `MAX_JOIN_AGE`, `MAX_LAST_WRITE`, `MAX_LOGGED_PATH`, `MAX_WAIT`, `MINUTE`, `MIN_CLEANUP`, `MIN_CLEANUP_PAUSE`, `MOST_REQUESTS`, `OTHER_BLOCKING_THREADS`, `SHARDS_IN_USE`.
+These constants are no limits, or only the code notices them. They can change without an engineer: `ACCEPT_PAUSE`, `CHANGE_ATTEMPTS`, `CLEANUP_INTERVAL`, `COUNTED_AT_ONCE`, `DAY`, `DEFAULT_RESULTS`, `DELETED_PER_CALL`, `HANDOVER_CHECK_INTERVAL`, `KEY_PARTS`, `LARGE_INPUT`, `LEFTOVERS_PER_REFRESH`, `LEFTOVER_AFTER`, `MAX_JOIN_AGE`, `MAX_LAST_WRITE`, `MAX_LOGGED_PATH`, `MAX_WAIT`, `MINUTE`, `MIN_CLEANUP`, `MIN_CLEANUP_PAUSE`, `MOST_REQUESTS`, `OTHER_BLOCKING_THREADS`, `SHARDS_IN_USE`.
 
 Limits that depend on each other are checked together when a server starts. `a_claim_has_to_outlast_a_delivery`, `a_lease_has_to_outlast_its_renewal`, `a_takeover_has_to_fit_in_the_margin_of_a_window`, `one_tenant_cannot_have_every_slot` and `a_full_backlog_has_to_fill_every_slot` test those checks.
 
@@ -109,6 +111,6 @@ L-LOAD-2, spread evenly, is below L-CEIL-1. Schedules are for whole minutes, so 
 
 | ID | What | Consequence |
 |---|---|---|
-| L-NONE-1 | Pending schedules of a tenant | A tenant can fill the table, at the rate of L-API-3 |
 | L-NONE-2 | Runs of a tenant per day | See L-LOAD-3 |
 | L-NONE-3 | Rules for hosts | Every server reads all of them once a minute. Only operators can add them. |
+| L-NONE-4 | Finished schedules of a tenant | A tenant that creates events for the present moment can add finished ones at the rate of L-API-3. Each is kept for the time of L-DEL-11. |

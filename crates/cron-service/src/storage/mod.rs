@@ -36,6 +36,10 @@
 //! The `created` index lists all schedules of a tenant. Deliveries do not change
 //! what it holds, so they cost no writes to it. Only schedules have both of the
 //! attributes that it needs.
+//!
+//! The sparse `unfinished` index holds the schedules of a tenant that have work
+//! left, so that they can be counted. A schedule enters it when it is created
+//! and leaves it when it finishes, and nothing in between costs a write to it.
 
 mod api_keys;
 mod due;
@@ -91,6 +95,7 @@ const _: () = assert!(SHARDS_IN_USE <= SHARD_COUNT);
 const DUE_INDEX: &str = "due";
 const FAILED_INDEX: &str = "failed";
 const CREATED_INDEX: &str = "created";
+const UNFINISHED_INDEX: &str = "unfinished";
 
 mod attribute {
     /// Whose schedule it is.
@@ -104,6 +109,8 @@ mod attribute {
     pub const TARGET_HOST: &str = "targetHost";
     pub const DUE_SHARD: &str = "dueShard";
     pub const DUE_AT: &str = "dueAt";
+    /// When the schedule was created, for as long as it has work left.
+    pub const UNFINISHED_SINCE: &str = "unfinishedSince";
     /// When the schedule failed, as a negative number. An index lists its lowest
     /// values first, so this puts the latest failure first.
     pub const FAILED_ORDER: &str = "failedOrder";
@@ -141,6 +148,7 @@ pub fn table_schema(table_name: &str) -> TableSchema {
         (attribute::TARGET_HOST, String),
         (attribute::DUE_SHARD, Integer),
         (attribute::DUE_AT, Integer),
+        (attribute::UNFINISHED_SINCE, Integer),
         (attribute::FAILED_ORDER, Integer),
         (attribute::EXPIRES_AT, Integer),
         (attribute::SCHEDULE, String),
@@ -177,6 +185,12 @@ pub fn table_schema(table_name: &str) -> TableSchema {
                 sort_attribute: attribute::CREATED_AT.to_owned(),
                 included_attributes: Vec::new(),
             },
+            IndexSchema {
+                name: UNFINISHED_INDEX.to_owned(),
+                partition_attribute: attribute::TENANT.to_owned(),
+                sort_attribute: attribute::UNFINISHED_SINCE.to_owned(),
+                included_attributes: Vec::new(),
+            },
         ],
         expiry_attribute: Some(attribute::EXPIRES_AT.to_owned()),
     }
@@ -198,6 +212,7 @@ pub async fn check_access(store: &dyn KvStore) -> Result<(), StorageError> {
         (DUE_INDEX, 0.into()),
         (FAILED_INDEX, key.partition.as_str().into()),
         (CREATED_INDEX, key.partition.as_str().into()),
+        (UNFINISHED_INDEX, key.partition.as_str().into()),
     ];
     for (index, partition) in indexes {
         store
@@ -247,7 +262,7 @@ mod tests {
         let key = Key::new("access-check", "none");
         assert_eq!(store.get(&key).await, Ok(None));
 
-        for missing in [DUE_INDEX, FAILED_INDEX, CREATED_INDEX] {
+        for missing in [DUE_INDEX, FAILED_INDEX, CREATED_INDEX, UNFINISHED_INDEX] {
             let mut schema = table_schema("test");
             schema.indexes.retain(|index| index.name != missing);
             let result = check_access(&MemoryStore::new(schema)).await;

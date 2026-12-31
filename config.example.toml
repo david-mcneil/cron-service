@@ -34,6 +34,9 @@ max_concurrent_requests_per_tenant = 100 # Beyond this, status 429. Must be less
 max_connections = 2000 # Keep this below the process's limit on open files.
 requests_per_second = 50.0 # For each tenant.
 burst = 100
+# Schedules with work left that a tenant can have. This one is for all servers
+# together. A tenant can go over it by about a tenth for each server.
+max_unfinished_schedules = 10000
 
 [delivery]
 timeout_ms = 10000 # How long a target may take to answer, including the connection.

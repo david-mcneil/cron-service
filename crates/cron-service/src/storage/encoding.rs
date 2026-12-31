@@ -83,7 +83,7 @@ pub fn encode(
     if let Some(input_key) = input_key {
         attributes.insert(attribute::INPUT_KEY.to_owned(), input_key.into());
     }
-    let changing = encode_progress(&progress, retention)?;
+    let changing = encode_progress(created_at, &progress, retention)?;
     attributes.extend(
         changing
             .into_iter()
@@ -94,8 +94,16 @@ pub fn encode(
 
 /// The attributes that follow from the progress of a schedule. This names
 /// all of them every time, so none keeps a value from an earlier state.
-pub fn encode_progress(progress: &Progress, retention: Duration) -> Result<Changes, KvError> {
+pub fn encode_progress(
+    created_at: Timestamp,
+    progress: &Progress,
+    retention: Duration,
+) -> Result<Changes, KvError> {
     let due_at = progress.due_at().map(|at| at.as_millis().into());
+    let unfinished_since = progress
+        .finished_at()
+        .is_none()
+        .then(|| created_at.as_millis().into());
     let expires_at = progress
         .finished_at()
         .map(|at| at.plus(retention).as_seconds().into());
@@ -107,6 +115,7 @@ pub fn encode_progress(progress: &Progress, retention: Duration) -> Result<Chang
         (attribute::STATE, Some(state_name(&progress.state).into())),
         (attribute::PROGRESS, Some(to_json(progress)?.into())),
         (attribute::DUE_AT, due_at),
+        (attribute::UNFINISHED_SINCE, unfinished_since),
         (attribute::FAILED_ORDER, failed_order),
         (attribute::EXPIRES_AT, expires_at),
     ];

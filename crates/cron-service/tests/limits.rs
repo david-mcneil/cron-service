@@ -67,6 +67,26 @@ async fn a_tenant_over_its_rate_is_turned_away() {
     );
 }
 
+#[tokio::test]
+async fn a_tenant_learns_that_it_has_too_many_schedules() {
+    let (_server, url) = start("max_unfinished_schedules = 1").await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    let body = serde_json::json!({
+        "ScheduleExpression": "rate(1 day)",
+        "FlexibleTimeWindow": { "Mode": "OFF" },
+        "Target": { "Url": "https://example.com/", "Input": "x" }
+    });
+    let create = async |url: &str| {
+        let request = client.post(url).bearer_auth("secret").json(&body);
+        request.send().await.unwrap()
+    };
+    assert_eq!(create(&url).await.status(), StatusCode::OK);
+    let refused = create(&format!("{url}b")).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let error: serde_json::Value = refused.json().await.unwrap();
+    assert_eq!(error["Reason"], "TOO_MANY_SCHEDULES");
+}
+
 /// A list call costs up to one read for each result.
 #[tokio::test]
 async fn a_long_list_counts_as_several_requests() {

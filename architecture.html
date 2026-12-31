@@ -1399,12 +1399,12 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 </div>
 <h3 id="data">What data is stored where</h3>
 <p>
-  The table holds schedules, shard leases, a list of the running servers, API keys, registered targets and rules for hosts, and three indexes over the schedules.
+  The table holds schedules, shard leases, a list of the running servers, API keys, registered targets and rules for hosts, and four indexes over the schedules.
   It is the only data whose loss would matter.
 </p>
 <figure>
   <div class="scroll">
-    <svg viewBox="0 0 1080 790" style="min-width:860px" role="img" aria-label="The table holds schedule items, shard lease items, running server items and API key items. The due index holds the keys of unfinished schedules, in 256 shards sorted by due time. The failed index holds the keys of failed schedules, by tenant, latest failure first. The created index holds the keys of all schedules, by tenant, oldest first.">
+    <svg viewBox="0 0 1080 924" style="min-width:860px" role="img" aria-label="The table holds schedule items, shard lease items, running server items and API key items. The due index holds the keys of unfinished schedules, in 256 shards sorted by due time. The failed index holds the keys of failed schedules, by tenant, latest failure first. The created index holds the keys of all schedules, by tenant, oldest first. The unfinished index holds the keys of the schedules of each tenant that have work left.">
       <defs>
         <marker id="arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
@@ -1427,7 +1427,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <text class="d" x="250" y="197" text-anchor="start">state, attempts, current run, as JSON</text>
       <text class="m" x="60" y="218" text-anchor="start">dueShard</text>
       <text class="d" x="250" y="218" text-anchor="start">0 to 255, changes on a retry</text>
-      <text class="m" x="60" y="239" text-anchor="start">dueAt</text>
+      <text class="m" x="60" y="239" text-anchor="start">dueAt, unfinishedSince</text>
       <text class="d" x="250" y="239" text-anchor="start">only while there is work left</text>
       <text class="m" x="60" y="260" text-anchor="start">expiresAt</text>
       <text class="d" x="250" y="260" text-anchor="start">only once it has finished</text>
@@ -1538,6 +1538,12 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <text class="d" x="658" y="725">all schedules of each tenant, oldest first, holding</text>
       <text class="d" x="658" y="743">only keys; deliveries do not change it</text>
       <path class="w dash" d="M560 545V714H638" marker-end="url(#arrow4)"/>
+      <path class="data" d="M640 803A210.0 11 0 0 1 1060 803V893A210.0 11 0 0 1 640 893Z"/>
+      <path class="data" style="fill:none" d="M640 803A210.0 11 0 0 0 1060 803"/>
+      <text class="t" x="658" y="838">Unfinished index</text>
+      <text class="d" x="658" y="859">schedules of each tenant with work left, holding</text>
+      <text class="d" x="658" y="877">only keys, so that they can be counted</text>
+      <path class="w dash" d="M560 714V848H638" marker-end="url(#arrow4)"/>
     </svg>
   </div>
   <figcaption>
@@ -1595,6 +1601,14 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>Which schedules a tenant has</td>
         <td>Created index of the same table</td>
         <td>As long as the schedules themselves.</td>
+      </tr>
+      <tr>
+        <td>Which schedules of a tenant have work left</td>
+        <td>Unfinished index of the same table</td>
+        <td>
+          Until the schedules finish.
+          Servers use it only to count, for the limit on how many a tenant can have.
+        </td>
       </tr>
       <tr>
         <td>Which servers are running, and which shards each polls</td>
@@ -2030,7 +2044,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>String</td>
         <td>
           The tenant.
-          Key of the failed index and of the created index.
+          Key of the failed, the created and the unfinished index.
         </td>
       </tr>
       <tr>
@@ -2055,6 +2069,14 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>
           When a server has to look at the schedule next.
           Only while there is work left.
+        </td>
+      </tr>
+      <tr>
+        <td><code>unfinishedSince</code></td>
+        <td>Number</td>
+        <td>
+          The same as <code>createdAt</code>, but only while there is work left.
+          It stays the same from run to run, so the unfinished index costs one write when a schedule is created and one when it finishes.
         </td>
       </tr>
       <tr>
@@ -2196,7 +2218,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   </table>
 </div>
 <p>
-  There are three global secondary indexes.
+  There are four global secondary indexes.
   They hold the keys of an item, and only items that have both of the index’s own key attributes:
 </p>
 <div class="scroll">
@@ -2228,13 +2250,19 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td><code>createdAt</code>, number</td>
         <td><code>GET /schedules</code>, and an operator who stops a tenant.</td>
       </tr>
+      <tr>
+        <td><code>unfinished</code></td>
+        <td><code>tenant</code>, string</td>
+        <td><code>unfinishedSince</code>, number</td>
+        <td>A create call, to count the schedules of a tenant that have work left.</td>
+      </tr>
     </tbody>
   </table>
 </div>
 <p>If you create the table yourself, it also needs these settings:</p>
 <ul>
   <li>
-    <strong>Projection</strong> of the indexes: <code>due</code> includes the attribute <code>targetHost</code>, and <code>failed</code> and <code>created</code> hold only the keys.
+    <strong>Projection</strong> of the indexes: <code>due</code> includes the attribute <code>targetHost</code>, and <code>failed</code>, <code>created</code> and <code>unfinished</code> hold only the keys.
     A server does not start if <code>due</code> lacks <code>targetHost</code>.
     DynamoDB cannot change the projection of an index, so an older index has to be deleted and created again.
   </li>
@@ -2428,7 +2456,10 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
           A rate limit of 50 per second for each tenant on each server, and a limit of 100 requests in progress.
           A list call reads up to 100 schedules, and counts as one request for every 10 that it asks for.
         </td>
-        <td>The number of pending schedules is not limited.</td>
+        <td>
+          A tenant can also have only 10,000 schedules with work left.
+          Finished ones are not limited, and each is kept for 7 days.
+        </td>
       </tr>
       <tr>
         <td>More events than the due index can take, about 10,000 per second in total with the default quotas of AWS</td>
@@ -2616,7 +2647,8 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td class="st">◐ Partly</td>
         <td>
           Request rate and deliveries at once are limited, on each server separately.
-          Pending schedules and runs per day are not.
+          Schedules with work left are limited for all servers together.
+          Runs per day are not.
         </td>
       </tr>
       <tr>

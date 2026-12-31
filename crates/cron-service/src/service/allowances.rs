@@ -1,0 +1,88 @@
+//! Limits how many unfinished schedules a tenant has. A schedule is unfinished
+//! while the service still has an event of it to deliver, now or later.
+//!
+//! Without this, a tenant could fill the table, by mistake or on purpose. The
+//! number is not stored anywhere, because then every schedule would cost another
+//! write when it is created and when it finishes. Counting for every create call
+//! would be expensive as well. A server therefore lets a tenant create a tenth of
+//! the limit before it counts. Most tenants never get that far and cost nothing.
+//! In return, a tenant can go over its limit by about a tenth for each server.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use crate::domain::Name;
+use crate::storage::{ScheduleStorage, StorageError};
+
+/// How long a tenant that has reached its limit is refused before the server
+/// counts again. Otherwise every refused call would cost a count.
+const RECOUNT_INTERVAL: Duration = Duration::from_secs(10);
+
+pub struct Allowances {
+    schedules: Arc<ScheduleStorage>,
+    /// How many unfinished schedules each tenant can have.
+    limit: usize,
+    /// Has the tenants that have created a schedule on this server since it was
+    /// started. Only operators can add tenants, so it stays small.
+    by_tenant: Mutex<HashMap<Name, Arc<tokio::sync::Mutex<Allowance>>>>,
+}
+
+struct Allowance {
+    /// How many schedules the tenant can create before they are counted.
+    left: usize,
+    /// When to count again, if the tenant was at its limit.
+    next_count: Instant,
+}
+
+impl Allowances {
+    pub fn new(schedules: Arc<ScheduleStorage>, limit: usize) -> Self {
+        Self {
+            schedules,
+            limit,
+            by_tenant: Mutex::default(),
+        }
+    }
+
+    /// Whether a tenant may create another schedule. The service asks this
+    /// before it stores one.
+    pub async fn take(&self, tenant: &Name) -> Result<bool, StorageError> {
+        let allowance = self.of(tenant);
+        // Is held while counting, so that many calls at once cause one count.
+        let mut allowance = allowance.lock().await;
+        if allowance.left == 0 {
+            if Instant::now() < allowance.next_count {
+                return Ok(false);
+            }
+            let count = self.schedules.count_unfinished(tenant, self.limit).await?;
+            if count >= self.limit {
+                allowance.next_count = Instant::now() + RECOUNT_INTERVAL;
+                return Ok(false);
+            }
+            allowance.left = self.uncounted();
+        }
+        allowance.left -= 1;
+        Ok(true)
+    }
+
+    fn of(&self, tenant: &Name) -> Arc<tokio::sync::Mutex<Allowance>> {
+        let mut by_tenant = self
+            .by_tenant
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let allowance = by_tenant.entry(tenant.clone()).or_insert_with(|| {
+            Arc::new(tokio::sync::Mutex::new(Allowance {
+                left: self.uncounted(),
+                next_count: Instant::now(),
+            }))
+        });
+        allowance.clone()
+    }
+
+    /// How many schedules a tenant can create between two counts.
+    fn uncounted(&self) -> usize {
+        (self.limit / 10).max(1)
+    }
+}
