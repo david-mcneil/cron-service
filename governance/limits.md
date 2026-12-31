@@ -8,7 +8,7 @@ An agent may not change a limit alone. See [agents.md](agents.md).
 
 ## The load it is built for
 
-These are the numbers that the limits were chosen for. They are requirements, and nothing in the code enforces them.
+These are the numbers that the limits were chosen for. They are requirements, and nothing in the code enforces them. [Scale](../scale.html) compares them with the ceilings below and with measurements.
 
 | ID | Requirement |
 |---|---|

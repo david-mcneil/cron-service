@@ -60,6 +60,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 <p class="lead">
   How the service delivers events on time, and goes on when parts of it fail.
   For the source files, see the <a href="code-guide.html">code guide</a>.
+  For how much load it can take, see <a href="scale.html">scale</a>.
   For the API, see the <a href="README.md">README</a>.
 </p>
 <p>
@@ -1021,7 +1022,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 <p id="peak">
   Rules count in minutes, so many schedules tend to fire at second 0 of a minute.
   The delivery slots then decide how long the last of them waits.
-  Measured with three servers of 1,000 slots each, a quarter of the default, targets that answer within 0.2 seconds and the in-memory store with delays added to every call:
+  In a simulation with three servers of 1,000 slots each, a quarter of the default, targets that answer within 0.2 seconds and a store with delays:
 </p>
 <div class="scroll">
   <table style="max-width:46rem">
@@ -1045,7 +1046,8 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 </div>
 <p>
   A flexible window spreads such a peak.
-  With DynamoDB, the limit of the due index also applies, and this has not been measured.
+  With DynamoDB, the limit of the due index also applies.
+  <a href="scale.html">Scale</a> shows what load tests measured, and how the ceilings compare with the load that the service is built for.
 </p>
 
 <h2 id="protection"><span class="no">Stage 8</span> Callers who send too much, or mean harm</h2>

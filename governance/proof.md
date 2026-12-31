@@ -41,6 +41,6 @@ GitHub runs all of these for every push to `main` and every pull request, and `c
 | ID | Gap |
 |---|---|
 | T-GAP-1 | Nothing has run on real DynamoDB. The tests use DynamoDB Local, which has no throughput limits and no index lag. |
-| T-GAP-2 | There has been no load test over a network. The numbers for speed come from simulations and from the in-memory store with added delays. |
+| T-GAP-2 | There has been no load test over a network, with TLS or on several machines. The numbers for speed come from simulations, and from [load tests](../scale.html) on one machine with real HTTP and an in-memory store with added delays. |
 | T-GAP-3 | No faults have been injected into a deployed system. |
 | T-GAP-4 | There is no formal model of claims and leases. |

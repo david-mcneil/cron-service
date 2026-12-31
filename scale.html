@@ -1,0 +1,753 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cron-service: scale</title>
+<style>
+:root{color-scheme:light;--bg:#fbfbfa;--card:#fff;--ink:#1d2329;--mut:#59636e;--rule:#dfe2e6;--code:#f0f2f4;--link:#1d5fa8;--srv:#1d5fa8;
+--now:#257de0;--limit64:#f47230;--free:#00b894;--before:#8a949e;--note:#94640a;--note-bg:#fcefcf}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#14171a;--card:#1b1f24;--ink:#e4e7ea;--mut:#9ba5af;--rule:#343a41;--code:#262b31;--link:#82b8f2;--srv:#82b8f2;
+--now:#338ced;--limit64:#e76624;--free:#00a888;--before:#7f8993;--note:#e9bd62;--note-bg:#3a2e14}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:1rem}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:2.5rem 1.25rem 5rem}
+p,li{max-width:46rem}
+h1{font-size:2rem;line-height:1.2;margin:0 0 .5rem}
+h2{font-size:1.35rem;margin:3.2rem 0 .7rem;padding-top:1.2rem;border-top:1px solid var(--rule)}
+h3{font-size:1.05rem;margin:1.8rem 0 .4rem}
+.lead{font-size:1.1rem;color:var(--mut)}
+a{color:var(--link);text-decoration:none}a:hover,a:focus-visible{text-decoration:underline}
+code{font:.87em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code);padding:.1em .32em;border-radius:4px}
+pre{background:var(--code);padding:.8rem 1rem;border-radius:8px;overflow-x:auto;font:.87rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+nav{display:flex;flex-wrap:wrap;gap:.35rem 1.2rem;margin:1.4rem 0 0;font-size:.94rem}
+.scroll{overflow-x:auto}
+figure{margin:1.4rem 0;background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:16px 16px 12px}
+figure h3{margin:0 0 .1rem}figure .sub{color:var(--mut);font-size:.92rem;margin:0 0 .8rem}
+figcaption{color:var(--mut);font-size:.92rem;margin-top:.7rem;max-width:46rem}
+table{border-collapse:collapse;width:100%;font-size:.94rem;line-height:1.5}
+th,td{text-align:left;vertical-align:top;padding:.55rem .8rem .55rem 0;border-bottom:1px solid var(--rule)}
+th{font-size:.84rem;color:var(--mut);font-weight:600}
+details{margin:.8rem 0 0;font-size:.94rem}summary{cursor:pointer;color:var(--link);font-weight:600}details table{font-variant-numeric:tabular-nums}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(14.5rem,1fr));gap:1rem;margin:1.6rem 0}
+.tile{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:1rem 1.1rem}
+.tile b{display:block;font-size:1.9rem;line-height:1.2;font-weight:650;margin:.1rem 0 .3rem}.tile span{color:var(--mut);font-size:.92rem;display:block;line-height:1.45}
+.kind{display:inline-block;font-size:.8rem;font-weight:650;color:var(--mut);border:1px solid var(--rule);border-radius:99px;padding:.05rem .6rem;margin-bottom:.4rem}
+.proposal{color:var(--note);background:var(--note-bg);border-color:transparent}
+svg{display:block;width:100%;height:auto;overflow:visible}svg text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+.gridline{stroke:var(--rule);stroke-width:1}.axis{stroke:var(--mut);stroke-width:1;opacity:.6;fill:none}.cross{stroke:var(--mut);stroke-width:1}
+.reference{stroke:var(--mut);stroke-width:1.5;stroke-dasharray:6 4;fill:none}
+.tick{fill:var(--mut);font-size:13px;font-variant-numeric:tabular-nums}.name{fill:var(--ink);font-size:13.5px}.value{fill:var(--ink);font-size:13px;font-weight:600}
+.line{fill:none;stroke:var(--c);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.area{fill:var(--c);opacity:.1}
+.bar{fill:var(--c)}.bar.on{opacity:.82}.dot{fill:var(--c);stroke:var(--card);stroke-width:2}.hit{fill:transparent;outline:none}.hit:focus-visible{stroke:var(--link);stroke-width:1.5}
+.now{--c:var(--now)}.limit64{--c:var(--limit64)}.free{--c:var(--free)}.before{--c:var(--before)}
+.keys{display:flex;flex-wrap:wrap;gap:.3rem 1.3rem;font-size:.92rem;margin:.2rem 0 .7rem}.keys>span{display:inline-flex;align-items:center;gap:.5rem}
+.swatch{width:12px;height:12px;border-radius:3px;background:var(--c)}.stroke{width:18px;height:3px;border-radius:2px;background:var(--c)}
+.tip{display:none;position:absolute;z-index:2;pointer-events:none;background:var(--card);border:1px solid var(--rule);border-radius:8px;padding:.5rem .7rem;font-size:.88rem;box-shadow:0 4px 16px rgb(0 0 0/.14);max-width:22rem}
+.tip-title{color:var(--mut);margin-bottom:.15rem}.tip-row{display:flex;align-items:baseline;gap:.45rem}.tip-row span:last-child{color:var(--mut)}.key{width:12px;height:3px;border-radius:2px;background:var(--c);align-self:center;flex:none}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.8rem 1.2rem;margin:1rem 0}
+label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:100%;margin-top:.2rem;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:.35rem .55rem}
+</style>
+</head>
+<body>
+<main>
+<h1>cron-service: scale</h1>
+<p class="lead">
+  How much load the service is built for, where its ceilings are, and what it did in load tests.
+  For how it works, see the <a href="architecture.html">architecture</a>.
+</p>
+<p>
+  Each number on this page says where it comes from.
+  <strong>Measured</strong> means a load test: real time and real HTTP, on one machine.
+  <strong>Simulated</strong> means the simulation in the tests, which runs the real dispatcher in simulated time.
+  <strong>Calculated</strong> means arithmetic from documented limits.
+  Nothing has been measured on DynamoDB yet, and the end of the page lists what else is missing.
+</p>
+<div class="tiles">
+  <div class="tile"><i class="kind">Measured</i><b>100%</b><span>of 4,000 events per second started within 50 ms of their time, all on one server</span></div>
+  <div class="tile"><i class="kind">Measured</i><b>5.9 s</b><span>until the last of 80,000 events that were due at the same moment had started, on one server</span></div>
+  <div class="tile"><i class="kind">Measured</i><b>16 → 6 s</b><span>for the same 80,000 when the index is limited as on DynamoDB: before with 64 shards, now with 256</span></div>
+  <div class="tile"><i class="kind">Calculated</i><b>10,000 → 64,000</b><span>events per second for the whole service: first with the quota of a new AWS account, then with a higher one</span></div>
+</div>
+<nav>
+  <a href="#load">The load</a>
+  <a href="#ceilings">Ceilings</a>
+  <a href="#setup">Test setup</a>
+  <a href="#steady">A steady load</a>
+  <a href="#peak">A full minute</a>
+  <a href="#slots">Slow targets</a>
+  <a href="#restarts">Restarts and crashes</a>
+  <a href="#worksheet">Capacity worksheet</a>
+  <a href="#targets">Proposed targets</a>
+  <a href="#missing">Not measured</a>
+  <a href="#repeat">Repeat it</a>
+</nav>
+
+<h2 id="load">The load it is built for</h2>
+<p>
+  These requirements are L-LOAD-1 to L-LOAD-3 in <a href="governance/limits.md">the limits</a>.
+</p>
+<div class="scroll">
+  <table style="min-width:640px">
+    <thead>
+      <tr>
+        <th style="width:36%">Requirement</th>
+        <th>What follows from it</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>About 100,000 tenants with 500,000 schedules</td>
+        <td>
+          Each tenant has about five.
+          A server never reads all of them: it asks the due index for the next two seconds.
+        </td>
+      </tr>
+      <tr>
+        <td>About 4,000 runs per second at peak times</td>
+        <td>
+          Schedules are for whole minutes.
+          Without flexible windows, a minute of this load is <strong>240,000 events at one moment</strong>, and then nothing for the rest of the minute.
+          That is the hard case, and a window of one minute already turns it into the easy one.
+        </td>
+      </tr>
+      <tr>
+        <td>At most 10,000 runs for one tenant per day</td>
+        <td>
+          On average, one every nine seconds.
+          The service does not enforce it.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="ceilings">Where the ceilings are</h2>
+<p>
+  Three things decide how many events can start in a second.
+</p>
+<ul>
+  <li>
+    <strong>Delivery slots.</strong>
+    A server makes up to 4,000 deliveries at the same time.
+    If targets answer in 0.2 seconds, a slot serves five events per second, so a server can start 20,000.
+  </li>
+  <li>
+    <strong>The due index.</strong>
+    An event takes four writes to it, two when a server claims it and two when the next run is stored.
+    DynamoDB takes <a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html">1,000 writes per second</a> for each partition, and one shard cannot use more than one.
+    AWS also gives an index <a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html">40,000 writes per second</a> at first, and raises that on request.
+  </li>
+  <li>
+    <strong>The processors of the servers.</strong>
+    One server on a machine with 16 hardware threads, which it shared with the load tool, reached 13,600 events per second.
+  </li>
+</ul>
+<figure>
+  <h3>Events per second</h3>
+  <p class="sub">Calculated, except the grey bar, which was measured. The lowest one that applies is the limit.</p>
+  <div id="chart-ceilings"></div>
+  <figcaption>
+    The due index has 256 shards since this work, and had 64 before.
+    With 64, it would have been the limit for a full minute even after AWS had raised the quota.
+  </figcaption>
+</figure>
+<p>
+  Name lookups are a ceiling of another kind.
+  A server on AWS can look up about 500 different hosts per second, because its network interface may send <a href="https://docs.aws.amazon.com/AmazonVPC/latest/UserGuide/AmazonDNS-concepts.html">1,024 packets per second</a> to the name server.
+  Addresses are used again for 30 seconds.
+  If 100,000 tenants all had hosts of their own and were due at the same moment, three servers would need more than a minute.
+  A caching name server on each machine removes this limit.
+</p>
+
+<h2 id="setup">What was measured, and with what</h2>
+<p>
+  The load tool starts the servers in a process of their own, creates one schedule for each tenant, and measures when the events arrive.
+</p>
+<ul>
+  <li>
+    <strong>The targets</strong> are one small HTTP server inside the load tool.
+    It notes when an event arrives, waits 200 ms in place of real work, and answers with status 200.
+    Nearly every tenant has a URL with an address of its own, such as <code>http://127.0.0.17</code>, so the service sees tens of thousands of different hosts and opens a new connection to each.
+    No event leaves the machine.
+  </li>
+  <li>
+    <strong>The store</strong> is in memory, and takes 5 ms for every call.
+  </li>
+  <li>
+    <strong>The machine</strong> has 16 hardware threads, which the servers, the targets and the tool share.
+  </li>
+</ul>
+<p>
+  This leaves out HTTPS, name lookups, the delays of a real network, and targets that fail.
+  <a href="#missing">What has not been measured</a> says more about that.
+</p>
+
+<h2 id="steady">A steady load</h2>
+<p>
+  4,000 events per second, spread evenly, went to one server.
+  This is the whole peak load from the requirements, on a single server where at least three are recommended.
+  Every event belonged to another tenant, and nearly all had a target host of their own.
+</p>
+<figure>
+  <h3>How many events had started within a given time</h3>
+  <p class="sub">Measured. One server, 4,000 events per second for 30 seconds.</p>
+  <div id="chart-steady"></div>
+  <figcaption>
+    The old version went through every waiting tenant and every shard whenever something happened.
+    After about 5 seconds, that had made the machine so hot (93 °C) that it lowered its clock speed to a third, and a quarter of the events were more than 50 ms late.
+    The new version keeps both sorted by time and looks only at what is due. The machine reached 70 °C, and no event was late.
+    The difference depends on the machine: in a run of 10 seconds, in which the clock speed did not drop as far, the old version was on time too.
+  </figcaption>
+</figure>
+<h2 id="peak">A full minute</h2>
+<p>
+  80,000 events were due at the same moment, on one server.
+  That is one server's share of the 240,000 in the requirements, if three share them.
+  The first started 46 ms after the minute.
+  How fast the others follow depends on what holds them back.
+</p>
+<figure>
+  <h3>Events that had started, after the full minute</h3>
+  <p class="sub">Measured. 80,000 events due at 0 seconds, one server.</p>
+  <div id="chart-peak"></div>
+  <figcaption>
+    “Limited index” means that the store refused more than 333 writes per second for each shard.
+    That is a third of what DynamoDB allows, because the other two servers would use the rest.
+    With 64 shards, the last event started after 16 seconds. With 256, it was 6.
+  </figcaption>
+</figure>
+<p>
+  When the index refuses a write, the server tries again a little later, and nothing is lost.
+  An event whose outcome cannot be stored is sent again. That did not happen to any of the 80,000, with 64 shards or with 256.
+</p>
+<p>
+  A server keeps at most 100,000 waiting events in memory, and finds the others again later.
+  That slows it down only a little: with 140,000 events at one moment, half had started after 6.0 seconds and the last after 11.2.
+  That is 12,500 per second, compared with 13,600 for 80,000.
+</p>
+<p>
+  On AWS with the first quota, the index sets the pace for all servers together: 240,000 events at 10,000 per second take about 24 seconds.
+  This is calculated.
+</p>
+
+<h2 id="slots">Slow targets</h2>
+<p>
+  A slot is taken until the target has answered, so slow targets lower the ceiling.
+  The arithmetic is simple: events, times the time for one answer, divided by 4,000 slots.
+</p>
+<figure>
+  <h3>Seconds until the last event had started</h3>
+  <p class="sub">All events due at the same moment, one server.</p>
+  <div id="chart-slots"></div>
+  <figcaption>
+    The slower the targets, the closer the measurement comes to the calculation, because then the slots are the limit.
+    With fast targets, the processors are.
+  </figcaption>
+</figure>
+
+<h2 id="restarts">Restarts and crashes</h2>
+<p>
+  No event is lost when a server stops or crashes, but some are late.
+  A server that stops gives its shards back, and the others take them over at their next look at the leases, which is up to five seconds later.
+  A server that crashes gives nothing back, so the others wait until its leases run out after 15 seconds.
+</p>
+<figure>
+  <h3>Events that started more than a second late, of 12,000</h3>
+  <p class="sub">Simulated. Three servers, all three replaced, 60 events per second. Each dot is one run with its own seed.</p>
+  <div id="chart-late"></div>
+</figure>
+<figure>
+  <h3>The latest event, in seconds</h3>
+  <p class="sub">Simulated. The same runs.</p>
+  <div id="chart-worst"></div>
+  <figcaption>
+    The test <code>few_events_are_late_while_servers_are_replaced</code> makes these runs, and fails if they get worse.
+  </figcaption>
+</figure>
+<figure>
+  <h3>Events that arrived in each tenth of a second, while one of three servers stops</h3>
+  <p class="sub">Measured. 1,333 events per second, three servers. The first one is told to stop after 5 seconds.</p>
+  <div id="chart-stop"></div>
+  <figcaption>
+    The server gives its shards back at once, but the others look for free shards only every five seconds.
+    Until then, its third of the events waits, and then all of them start.
+    This took 4 seconds here, and 2.5 and 1 second in two other runs, which were made at the same time on the same machine.
+    None of the events was sent twice. In a run that lasted the whole minute, all 40,000 events arrived, each of them once.
+  </figcaption>
+</figure>
+
+<h2 id="worksheet">Capacity worksheet</h2>
+<p>
+  This calculates what a deployment needs from the ceilings above.
+  It is arithmetic, to be confirmed by a trial.
+  The prices are those that AWS uses in <a href="https://aws.amazon.com/dynamodb/pricing/on-demand/">its examples</a>. Check them for your region.
+</p>
+<figure>
+  <form id="worksheet-form">
+    <label>Events per second, spread evenly<input name="rate" type="number" min="0" value="4000"></label>
+    <label>Events due at one moment<input name="burst" type="number" min="0" value="240000"></label>
+    <label>Seconds in which all of those should start<input name="within" type="number" min="1" value="30"></label>
+    <label>Different hosts among them<input name="hosts" type="number" min="0" value="10000"></label>
+    <label>Milliseconds until a target answers<input name="answer" type="number" min="1" value="200"></label>
+    <label>Delivery slots of each server<input name="slots" type="number" min="1" max="10000" value="4000"></label>
+    <label>Index writes per second that AWS allows<input name="quota" type="number" min="1" value="40000"></label>
+    <label>Runs per day, in millions<input name="runs" type="number" min="0" value="100"></label>
+    <label>Price of a million writes, in dollars<input name="writePrice" type="number" min="0" step="any" value="0.625"></label>
+    <label>Price of a million reads, in dollars<input name="readPrice" type="number" min="0" step="any" value="0.125"></label>
+  </form>
+  <div class="scroll"><table style="min-width:560px"><thead><tr><th style="width:38%">Result</th><th style="width:20%"></th><th>How</th></tr></thead><tbody id="worksheet-results"></tbody></table></div>
+</figure>
+
+<h2 id="targets">Proposed targets</h2>
+<p>
+  <span class="kind proposal">Proposed, not agreed</span><br>
+  The service has no agreed targets for how late events may be or how often it may be unavailable.
+  These are a suggestion for engineers to decide on.
+</p>
+<div class="scroll">
+  <table style="min-width:640px">
+    <thead>
+      <tr>
+        <th style="width:44%">Proposed target</th>
+        <th>What is known so far</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>With an even load, 99% of events start within 1 second</td>
+        <td>Measured: 100% within 50 ms, on one server with an in-memory store.</td>
+      </tr>
+      <tr>
+        <td>At a full minute with 240,000 events, 99% start within 30 seconds</td>
+        <td>
+          Calculated: about 24 seconds with the first quota of AWS, so there is little to spare.
+          A higher quota or a flexible window leaves more.
+        </td>
+      </tr>
+      <tr>
+        <td>The API and the deliveries are available 99.9% of the time</td>
+        <td>
+          Not measured.
+          It cannot be better than the table: AWS promises <a href="https://aws.amazon.com/dynamodb/sla/">99.99% for a table in one region</a>.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="missing">What has not been measured</h2>
+<ul>
+  <li>
+    <strong>DynamoDB itself.</strong>
+    The limit for each shard was imitated, and the quota of the whole index was not.
+  </li>
+  <li>
+    <strong>TLS and name lookups.</strong>
+    Real targets need a handshake and a lookup for each new host.
+  </li>
+  <li>
+    <strong>Several machines.</strong>
+    A server on a machine of its own could do more, and calls over a network take longer.
+  </li>
+  <li>
+    <strong>Long runs.</strong>
+    Each run took less than a minute.
+    Nothing is known about days of load.
+  </li>
+  <li>
+    <strong>240,000 events at one moment, on three machines.</strong>
+    One server was given all of them once, and had started 165,000 after 30 seconds.
+    The machine gets hot after some seconds at full load and lowers its clock speed to a third, so this says little about three servers with a machine each.
+  </li>
+  <li>
+    <strong>The effect of heat on the other runs.</strong>
+    The clock speed was recorded in all runs except those in which a server stops.
+    Heat lowered it in one of them, the steady load with the old version.
+  </li>
+</ul>
+<p>
+  A trial with real DynamoDB, several servers and many HTTPS hosts would answer most of these.
+</p>
+
+<h2 id="repeat">Repeat it</h2>
+<p>
+  The load tool is part of the repository, in <a href="crates/cron-service/examples/load/main.rs"><code>examples/load</code></a>.
+  These are the runs on this page.
+  Their complete results are in the source of the page, as JSON.
+</p>
+<div class="scroll" id="run-table"></div>
+<pre>ulimit -n 1000000
+cargo run --release --example load -- run --tenants 80000 --seconds 12
+cargo test few_events_are_late_while_servers_are_replaced -- --nocapture</pre>
+</main>
+<script type="application/json" id="runs">
+{
+"steady-long-before": {"options":"--tenants 120000 --window-minutes 1 --seconds 32","shards":256,"version":"before commit 9ec9196","answer_ms":200,"arrivals":[[0,316],[100,402],[200,379],[300,405],[400,446],[500,392],[600,402],[700,402],[800,395],[900,373],[1000,361],[1100,435],[1200,391],[1300,386],[1400,364],[1500,408],[1600,362],[1700,402],[1800,404],[1900,418],[2000,375],[2100,357],[2200,377],[2300,390],[2400,413],[2500,407],[2600,384],[2700,432],[2800,370],[2900,431],[3000,399],[3100,397],[3200,436],[3300,407],[3400,365],[3500,436],[3600,434],[3700,457],[3800,408],[3900,439],[4000,406],[4100,384],[4200,425],[4300,396],[4400,379],[4500,412],[4600,405],[4700,392],[4800,384],[4900,364],[5000,396],[5100,400],[5200,373],[5300,400],[5400,419],[5500,403],[5600,428],[5700,407],[5800,379],[5900,399],[6000,417],[6100,405],[6200,425],[6300,412],[6400,399],[6500,418],[6600,410],[6700,437],[6800,388],[6900,424],[7000,419],[7100,383],[7200,331],[7300,381],[7400,407],[7500,370],[7600,369],[7700,372],[7800,409],[7900,367],[8000,369],[8100,339],[8200,388],[8300,412],[8400,368],[8500,384],[8600,361],[8700,364],[8800,416],[8900,403],[9000,426],[9100,418],[9200,413],[9300,350],[9400,359],[9500,381],[9600,368],[9700,422],[9800,384],[9900,397],[10000,411],[10100,418],[10200,408],[10300,418],[10400,322],[10500,444],[10600,402],[10700,268],[10800,431],[10900,459],[11000,396],[11100,387],[11200,440],[11300,355],[11400,371],[11500,376],[11600,371],[11700,391],[11800,417],[11900,408],[12000,367],[12100,395],[12200,451],[12300,448],[12400,370],[12500,394],[12600,356],[12700,406],[12800,428],[12900,424],[13000,327],[13100,475],[13200,431],[13300,445],[13400,447],[13500,337],[13600,346],[13700,425],[13800,369],[13900,339],[14000,377],[14100,389],[14200,329],[14300,353],[14400,294],[14500,286],[14600,594],[14700,353],[14800,262],[14900,371],[15000,306],[15100,316],[15200,276],[15300,305],[15400,387],[15500,315],[15600,377],[15700,475],[15800,408],[15900,451],[16000,430],[16100,480],[16200,553],[16300,388],[16400,531],[16500,446],[16600,438],[16700,395],[16800,463],[16900,343],[17000,222],[17100,299],[17200,359],[17300,364],[17400,390],[17500,459],[17600,469],[17700,451],[17800,483],[17900,504],[18000,476],[18100,409],[18200,447],[18300,347],[18400,341],[18500,361],[18600,381],[18700,429],[18800,412],[18900,429],[19000,345],[19100,527],[19200,528],[19300,428],[19400,382],[19500,466],[19600,440],[19700,295],[19800,260],[19900,338],[20000,352],[20100,327],[20200,332],[20300,329],[20400,342],[20500,337],[20600,289],[20700,373],[20800,361],[20900,379],[21000,410],[21100,442],[21200,514],[21300,494],[21400,494],[21500,468],[21600,432],[21700,507],[21800,437],[21900,484],[22000,337],[22100,251],[22200,283],[22300,376],[22400,349],[22500,358],[22600,406],[22700,450],[22800,432],[22900,553],[23000,425],[23100,454],[23200,497],[23300,463],[23400,457],[23500,383],[23600,400],[23700,454],[23800,377],[23900,425],[24000,421],[24100,470],[24200,483],[24300,409],[24400,417],[24500,415],[24600,450],[24700,420],[24800,396],[24900,370],[25000,376],[25100,385],[25200,418],[25300,359],[25400,367],[25500,386],[25600,402],[25700,414],[25800,371],[25900,415],[26000,380],[26100,413],[26200,405],[26300,497],[26400,415],[26500,436],[26600,465],[26700,393],[26800,324],[26900,502],[27000,403],[27100,392],[27200,426],[27300,366],[27400,378],[27500,439],[27600,422],[27700,410],[27800,388],[27900,384],[28000,399],[28100,411],[28200,334],[28300,337],[28400,407],[28500,371],[28600,385],[28700,388],[28800,406],[28900,465],[29000,425],[29100,337],[29200,471],[29300,425],[29400,425],[29500,431],[29600,472],[29700,432],[29800,402],[29900,362],[30000,122]],"cpu_seconds":154.2,"lateness_buckets":[["0.01",0],["0.05",88362],["0.1",95631],["0.5",114659],["1",118543],["2",119920],["5",120000],["10",120000],["30",120000],["60",120000],["300",120000],["1800",120000],["+Inf",120000]],"ms_after_the_minute":{"first":16,"last":30022,"p50":15320,"p90":27050,"p99":29730},"peak_memory_mb":1132,"received":120000,"repeated":0,"seconds":32,"servers":1,"shard_writes":null,"stop_one_after":null,"store_ms":5,"tenants":120000,"window_minutes":1},
+"steady-long-b": {"options":"--tenants 120000 --window-minutes 1 --seconds 32","shards":256,"answer_ms":200,"arrivals":[[0,335],[100,379],[200,431],[300,415],[400,441],[500,389],[600,392],[700,391],[800,399],[900,415],[1000,414],[1100,394],[1200,414],[1300,395],[1400,427],[1500,397],[1600,376],[1700,420],[1800,424],[1900,385],[2000,424],[2100,442],[2200,433],[2300,380],[2400,434],[2500,370],[2600,374],[2700,425],[2800,430],[2900,429],[3000,417],[3100,403],[3200,398],[3300,400],[3400,412],[3500,395],[3600,388],[3700,367],[3800,368],[3900,361],[4000,423],[4100,393],[4200,399],[4300,394],[4400,397],[4500,414],[4600,374],[4700,383],[4800,412],[4900,402],[5000,412],[5100,399],[5200,417],[5300,403],[5400,412],[5500,453],[5600,382],[5700,395],[5800,374],[5900,402],[6000,406],[6100,419],[6200,376],[6300,421],[6400,379],[6500,417],[6600,394],[6700,364],[6800,383],[6900,400],[7000,440],[7100,384],[7200,417],[7300,388],[7400,400],[7500,438],[7600,371],[7700,418],[7800,394],[7900,391],[8000,382],[8100,381],[8200,437],[8300,414],[8400,370],[8500,391],[8600,378],[8700,450],[8800,398],[8900,383],[9000,386],[9100,403],[9200,377],[9300,430],[9400,414],[9500,411],[9600,414],[9700,407],[9800,398],[9900,410],[10000,444],[10100,423],[10200,390],[10300,450],[10400,414],[10500,411],[10600,384],[10700,446],[10800,400],[10900,380],[11000,419],[11100,415],[11200,383],[11300,390],[11400,409],[11500,394],[11600,394],[11700,392],[11800,377],[11900,425],[12000,392],[12100,424],[12200,379],[12300,397],[12400,371],[12500,416],[12600,406],[12700,436],[12800,423],[12900,355],[13000,416],[13100,400],[13200,381],[13300,376],[13400,396],[13500,400],[13600,402],[13700,426],[13800,406],[13900,403],[14000,348],[14100,369],[14200,410],[14300,404],[14400,393],[14500,397],[14600,435],[14700,409],[14800,424],[14900,370],[15000,393],[15100,392],[15200,383],[15300,418],[15400,379],[15500,391],[15600,390],[15700,407],[15800,395],[15900,396],[16000,378],[16100,409],[16200,412],[16300,394],[16400,409],[16500,391],[16600,440],[16700,378],[16800,413],[16900,407],[17000,420],[17100,399],[17200,374],[17300,414],[17400,401],[17500,429],[17600,379],[17700,397],[17800,367],[17900,387],[18000,404],[18100,400],[18200,377],[18300,387],[18400,401],[18500,369],[18600,400],[18700,376],[18800,430],[18900,397],[19000,387],[19100,384],[19200,404],[19300,366],[19400,359],[19500,412],[19600,342],[19700,378],[19800,375],[19900,395],[20000,428],[20100,384],[20200,378],[20300,361],[20400,389],[20500,396],[20600,372],[20700,395],[20800,417],[20900,368],[21000,405],[21100,423],[21200,381],[21300,406],[21400,425],[21500,407],[21600,420],[21700,407],[21800,425],[21900,364],[22000,380],[22100,371],[22200,392],[22300,401],[22400,423],[22500,440],[22600,406],[22700,389],[22800,406],[22900,379],[23000,398],[23100,391],[23200,411],[23300,403],[23400,407],[23500,405],[23600,423],[23700,406],[23800,407],[23900,423],[24000,388],[24100,370],[24200,423],[24300,417],[24400,400],[24500,389],[24600,414],[24700,405],[24800,388],[24900,413],[25000,362],[25100,458],[25200,389],[25300,398],[25400,399],[25500,447],[25600,413],[25700,400],[25800,389],[25900,409],[26000,422],[26100,392],[26200,418],[26300,414],[26400,398],[26500,417],[26600,418],[26700,414],[26800,398],[26900,370],[27000,391],[27100,416],[27200,388],[27300,376],[27400,394],[27500,345],[27600,447],[27700,394],[27800,395],[27900,374],[28000,361],[28100,404],[28200,410],[28300,371],[28400,417],[28500,391],[28600,331],[28700,444],[28800,366],[28900,436],[29000,381],[29100,386],[29200,392],[29300,405],[29400,403],[29500,393],[29600,394],[29700,446],[29800,372],[29900,437],[30000,50]],"cpu_seconds":87.2,"lateness_buckets":[["0.01",0],["0.05",120000],["0.1",120000],["0.5",120000],["1",120000],["2",120000],["5",120000],["10",120000],["30",120000],["60",120000],["300",120000],["1800",120000],["+Inf",120000]],"ms_after_the_minute":{"first":14,"last":30013,"p50":14931,"p90":26976,"p99":29719},"peak_memory_mb":801,"received":120000,"repeated":0,"seconds":32,"servers":1,"shard_writes":null,"stop_one_after":null,"store_ms":5,"tenants":120000,"window_minutes":1},
+"peak-80000": {"options":"--tenants 80000 --seconds 10","shards":256,"answer_ms":200,"arrivals":[[0,291],[100,780],[200,1584],[300,2044],[400,926],[500,729],[600,1866],[700,1978],[800,769],[900,579],[1000,2124],[1100,1798],[1200,350],[1300,832],[1400,1389],[1500,2335],[1600,955],[1700,552],[1800,1248],[1900,2047],[2000,1538],[2100,631],[2200,722],[2300,1591],[2400,1965],[2500,1003],[2600,815],[2700,1396],[2800,2124],[2900,948],[3000,994],[3100,1351],[3200,2248],[3300,1162],[3400,905],[3500,1228],[3600,1968],[3700,1428],[3800,973],[3900,1221],[4000,2136],[4100,1406],[4200,1110],[4300,1310],[4400,2005],[4500,1536],[4600,981],[4700,1530],[4800,1985],[4900,1075],[5000,1327],[5100,1936],[5200,1597],[5300,1233],[5400,1485],[5500,1977],[5600,1537],[5700,1222],[5800,1225]],"cpu_seconds":32.9,"lateness_buckets":[["0.01",0],["0.05",36],["0.1",466],["0.5",5646],["1",11680],["2",25288],["5",66598],["10",80000],["30",80000],["60",80000],["300",80000],["1800",80000],["+Inf",80000]],"ms_after_the_minute":{"first":46,"last":5887,"p50":3186,"p90":5350,"p99":5840},"peak_memory_mb":1054,"received":80000,"repeated":0,"seconds":10,"servers":1,"shard_writes":null,"stop_one_after":null,"store_ms":5,"tenants":80000,"window_minutes":0},
+"peak-80000-limit-64": {"options":"--tenants 80000 --seconds 20 --shard-writes 333","shards":64,"answer_ms":200,"arrivals":[[0,242],[100,775],[200,2942],[300,967],[400,523],[500,319],[600,1826],[700,2003],[800,637],[900,685],[1000,1287],[1100,442],[1200,420],[1300,408],[1400,390],[1500,464],[1600,542],[1700,599],[1800,583],[1900,617],[2000,655],[2100,561],[2200,507],[2300,509],[2400,473],[2500,503],[2600,485],[2700,569],[2800,539],[2900,584],[3000,592],[3100,583],[3200,552],[3300,523],[3400,498],[3500,496],[3600,510],[3700,517],[3800,517],[3900,567],[4000,518],[4100,588],[4200,550],[4300,523],[4400,509],[4500,523],[4600,546],[4700,527],[4800,519],[4900,565],[5000,559],[5100,512],[5200,567],[5300,522],[5400,551],[5500,538],[5600,530],[5700,532],[5800,510],[5900,535],[6000,546],[6100,549],[6200,528],[6300,564],[6400,525],[6500,537],[6600,518],[6700,526],[6800,540],[6900,522],[7000,556],[7100,540],[7200,529],[7300,523],[7400,527],[7500,552],[7600,528],[7700,556],[7800,533],[7900,510],[8000,541],[8100,541],[8200,535],[8300,542],[8400,581],[8500,505],[8600,550],[8700,534],[8800,533],[8900,550],[9000,526],[9100,524],[9200,550],[9300,513],[9400,552],[9500,544],[9600,512],[9700,527],[9800,533],[9900,559],[10000,534],[10100,535],[10200,525],[10300,568],[10400,524],[10500,544],[10600,512],[10700,543],[10800,556],[10900,425],[11000,534],[11100,416],[11200,589],[11300,512],[11400,561],[11500,527],[11600,533],[11700,526],[11800,508],[11900,535],[12000,549],[12100,551],[12200,559],[12300,515],[12400,479],[12500,532],[12600,511],[12700,560],[12800,554],[12900,550],[13000,526],[13100,519],[13200,439],[13300,329],[13400,68],[13500,126],[13600,140],[13700,140],[13800,142],[13900,182],[14000,141],[14100,236],[14200,141],[14300,171],[14400,195],[14500,72],[14600,91],[14700,142],[14800,226],[14900,71],[15000,84],[15100,126],[15200,117],[15300,26],[15400,37],[15500,27],[15600,22],[15800,1]],"cpu_seconds":45.0,"lateness_buckets":[["0.01",0],["0.05",66],["0.1",730],["0.5",5494],["1",11202],["2",16685],["5",32786],["10",59596],["30",80000],["60",80000],["300",80000],["1800",80000],["+Inf",80000]],"ms_after_the_minute":{"first":45,"last":15830,"p50":6343,"p90":12348,"p99":14781},"peak_memory_mb":912,"received":80000,"repeated":0,"seconds":20,"servers":1,"shard_writes":333.0,"stop_one_after":null,"store_ms":5,"tenants":80000,"window_minutes":0},
+"peak-80000-limit-256": {"options":"--tenants 80000 --seconds 14 --shard-writes 333","shards":256,"answer_ms":200,"arrivals":[[0,1149],[100,2851],[200,113],[300,716],[400,1434],[500,2026],[600,1046],[700,1173],[800,1357],[900,1569],[1000,1371],[1100,645],[1200,1075],[1300,1717],[1400,1941],[1500,1104],[1600,1020],[1700,1492],[1800,2094],[1900,1357],[2000,889],[2100,1329],[2200,1762],[2300,1305],[2400,1240],[2500,1103],[2600,1305],[2700,1895],[2800,1617],[2900,1172],[3000,1419],[3100,1528],[3200,1518],[3300,1556],[3400,1438],[3500,1495],[3600,1602],[3700,1653],[3800,1301],[3900,1568],[4000,1591],[4100,1517],[4200,1503],[4300,1658],[4400,1664],[4500,1566],[4600,1532],[4700,1274],[4800,1590],[4900,1636],[5000,1612],[5100,1307],[5200,1263],[5300,1603],[5400,1657],[5500,1082]],"cpu_seconds":31.6,"lateness_buckets":[["0.01",0],["0.05",196],["0.1",1745],["0.5",6624],["1",13525],["2",27308],["5",71632],["10",80000],["30",80000],["60",80000],["300",80000],["1800",80000],["+Inf",80000]],"ms_after_the_minute":{"first":42,"last":5558,"p50":2923,"p90":5030,"p99":5515},"peak_memory_mb":1042,"received":80000,"repeated":0,"seconds":14,"servers":1,"shard_writes":333.0,"stop_one_after":null,"store_ms":5,"tenants":80000,"window_minutes":0},
+"peak-140000": {"options":"--tenants 140000 --seconds 18","shards":256,"answer_ms":200,"arrivals":[[0,371],[100,1644],[200,1985],[300,455],[400,625],[500,1043],[600,2019],[700,1261],[800,524],[900,619],[1000,1327],[1100,1943],[1200,1368],[1300,1002],[1400,1070],[1500,1191],[1600,1456],[1700,1077],[1800,681],[1900,993],[2000,1397],[2100,1373],[2200,1053],[2300,1050],[2400,1384],[2500,1458],[2600,1148],[2700,1044],[2800,923],[2900,1484],[3000,1429],[3100,1199],[3200,1194],[3300,1036],[3400,1008],[3500,1411],[3600,1386],[3700,1254],[3800,956],[3900,961],[4000,1303],[4100,1194],[4200,1439],[4300,1390],[4400,869],[4500,1320],[4600,1186],[4700,1102],[4800,1083],[4900,923],[5000,1243],[5100,1025],[5200,950],[5300,1070],[5400,1346],[5500,1376],[5600,1402],[5700,1056],[5800,997],[5900,1628],[6000,1369],[6100,884],[6200,975],[6300,1368],[6400,1367],[6500,1098],[6600,1090],[6700,1362],[6800,1803],[6900,1438],[7000,800],[7100,1064],[7200,1678],[7300,1699],[7400,1014],[7500,972],[7600,1297],[7700,1394],[7800,1704],[7900,1276],[8000,1079],[8100,1535],[8200,1284],[8300,1527],[8400,1401],[8500,964],[8600,1473],[8700,1607],[8800,1500],[8900,1313],[9000,1357],[9100,1028],[9200,1186],[9300,848],[9400,1548],[9500,1390],[9600,1483],[9700,1541],[9800,1114],[9900,1445],[10000,1632],[10100,1313],[10200,1293],[10300,1170],[10400,1385],[10500,1163],[10600,1503],[10700,1468],[10800,1209],[10900,1187],[11000,1708],[11100,1450],[11200,540]],"cpu_seconds":61.0,"lateness_buckets":[["0.01",0],["0.05",0],["0.1",489],["0.5",5202],["1",10898],["2",23060],["5",58973],["10",123114],["30",140000],["60",140000],["300",140000],["1800",140000],["+Inf",140000]],"ms_after_the_minute":{"first":74,"last":11237,"p50":5957,"p90":10203,"p99":11130},"peak_memory_mb":1726,"received":140000,"repeated":0,"seconds":18,"servers":1,"shard_writes":null,"stop_one_after":null,"store_ms":5,"tenants":140000,"window_minutes":0},
+"answer-500": {"options":"--tenants 40000 --seconds 10 --answer-ms 500","shards":256,"answer_ms":500,"arrivals":[[0,553],[100,651],[200,2791],[300,5],[500,124],[600,993],[700,317],[800,881],[900,1685],[1000,46],[1100,751],[1200,581],[1300,435],[1400,809],[1500,1382],[1600,374],[1700,907],[1800,342],[1900,532],[2000,693],[2100,1381],[2200,962],[2300,383],[2400,500],[2500,420],[2600,592],[2700,1528],[2800,865],[2900,509],[3000,430],[3100,311],[3200,907],[3300,1779],[3400,307],[3500,589],[3600,341],[3700,443],[3800,676],[3900,1895],[4000,532],[4100,401],[4200,402],[4300,369],[4400,670],[4500,2075],[4600,421],[4700,315],[4800,452],[4900,597],[5000,340],[5100,1649],[5200,874],[5300,466],[5400,461],[5500,306]],"cpu_seconds":22.7,"lateness_buckets":[["0.01",0],["0.05",194],["0.1",963],["0.5",4000],["1",8000],["2",14193],["5",35911],["10",40000],["30",40000],["60",40000],["300",40000],["1800",40000],["+Inf",40000]],"ms_after_the_minute":{"first":33,"last":5543,"p50":2746,"p90":5022,"p99":5493},"peak_memory_mb":639,"received":40000,"repeated":0,"seconds":10,"servers":1,"shard_writes":null,"stop_one_after":null,"store_ms":5,"tenants":40000,"window_minutes":0},
+"answer-1000": {"options":"--tenants 40000 --seconds 14 --answer-ms 1000","shards":256,"answer_ms":1000,"arrivals":[[0,1004],[100,2996],[1000,630],[1100,679],[1200,1060],[1300,1631],[2000,53],[2100,1202],[2200,494],[2300,469],[2400,1782],[3000,3],[3100,496],[3200,1113],[3300,498],[3400,525],[3500,1365],[4100,317],[4200,1078],[4300,595],[4400,413],[4500,823],[4600,774],[5100,174],[5200,477],[5300,1227],[5400,469],[5500,418],[5600,1197],[5700,38],[6100,94],[6200,477],[6300,433],[6400,1250],[6500,455],[6600,301],[6700,990],[7100,19],[7200,462],[7300,437],[7400,1000],[7500,668],[7600,367],[7700,880],[7800,167],[8100,1],[8200,368],[8300,457],[8400,403],[8500,1231],[8600,417],[8700,343],[8800,780],[9200,250],[9300,490],[9400,382],[9500,640],[9600,1037],[9700,366],[9800,371],[9900,464]],"cpu_seconds":20.3,"lateness_buckets":[["0.01",0],["0.05",379],["0.1",1622],["0.5",4000],["1",4000],["2",8000],["5",20000],["10",40000],["30",40000],["60",40000],["300",40000],["1800",40000],["+Inf",40000]],"ms_after_the_minute":{"first":31,"last":9916,"p50":4623,"p90":8859,"p99":9905},"peak_memory_mb":710,"received":40000,"repeated":0,"seconds":14,"servers":1,"shard_writes":null,"stop_one_after":null,"store_ms":5,"tenants":40000,"window_minutes":0},
+"stop-one": {"options":"--tenants 40000 --servers 3 --stop-one-after 5 --window-minutes 1 --seconds 20","shards":256,"answer_ms":200,"arrivals":[[0,115],[100,158],[200,103],[300,133],[400,127],[500,126],[600,150],[700,139],[800,123],[900,133],[1000,169],[1100,133],[1200,146],[1300,133],[1400,118],[1500,153],[1600,141],[1700,144],[1800,142],[1900,148],[2000,156],[2100,139],[2200,124],[2300,120],[2400,147],[2500,138],[2600,115],[2700,155],[2800,109],[2900,121],[3000,127],[3100,112],[3200,150],[3300,146],[3400,141],[3500,122],[3600,119],[3700,132],[3800,140],[3900,130],[4000,152],[4100,143],[4200,144],[4300,130],[4400,143],[4500,133],[4600,127],[4700,128],[4800,139],[4900,132],[5000,99],[5100,90],[5200,91],[5300,70],[5400,85],[5500,102],[5600,89],[5700,77],[5800,95],[5900,82],[6000,90],[6100,82],[6200,96],[6300,92],[6400,56],[6500,87],[6600,98],[6700,109],[6800,110],[6900,79],[7000,94],[7100,101],[7200,88],[7300,87],[7400,90],[7500,79],[7600,81],[7700,86],[7800,91],[7900,86],[8000,94],[8100,91],[8200,78],[8300,109],[8400,93],[8500,78],[8600,99],[8700,88],[8800,95],[8900,87],[9000,89],[9100,1340],[9200,755],[9300,126],[9400,130],[9500,136],[9600,139],[9700,129],[9800,126],[9900,133],[10000,140],[10100,157],[10200,141],[10300,121],[10400,122],[10500,121],[10600,125],[10700,137],[10800,128],[10900,140],[11000,125],[11100,132],[11200,132],[11300,132],[11400,151],[11500,132],[11600,142],[11700,156],[11800,142],[11900,130],[12000,149],[12100,134],[12200,153],[12300,139],[12400,108],[12500,142],[12600,148],[12700,145],[12800,139],[12900,137],[13000,141],[13100,128],[13200,131],[13300,122],[13400,128],[13500,127],[13600,132],[13700,127],[13800,135],[13900,136],[14000,144],[14100,132],[14200,136],[14300,125],[14400,132],[14500,127],[14600,138],[14700,145],[14800,132],[14900,138],[15000,130],[15100,128],[15200,121],[15300,146],[15400,135],[15500,134],[15600,142],[15700,121],[15800,112],[15900,127],[16000,137],[16100,156],[16200,138],[16300,139],[16400,134],[16500,124],[16600,116],[16700,121],[16800,124],[16900,148],[17000,140],[17100,124],[17200,140],[17300,124],[17400,133],[17500,156],[17600,120],[17700,128],[17800,121],[17900,146],[18000,143],[18100,118],[18200,119],[18300,126],[18400,139],[18500,134],[18600,120],[18700,127],[18800,120],[18900,126],[19000,122],[19100,138],[19200,119],[19300,154],[19400,141],[19500,130],[19600,126],[19700,128],[19800,126],[19900,135],[20000,4]],"cpu_seconds":22.3,"lateness_buckets":[["0.01",0],["0.05",22684],["0.1",22724],["0.5",22896],["1",23105],["2",23546],["5",24553],["10",24553],["30",24553],["60",24553],["300",24553],["1800",24553],["+Inf",24553]],"ms_after_the_minute":{"first":15,"last":20000,"p50":9959,"p90":17945,"p99":19798},"peak_memory_mb":337,"received":26741,"repeated":0,"seconds":20,"servers":3,"shard_writes":null,"stop_one_after":5,"store_ms":5,"tenants":40000,"window_minutes":1},
+"simulated_restarts": [{"name":"No server is replaced","results":[[0,0,0.095],[0,0,0.091],[0,0,0.094]]},{"name":"One after another, 20 s apart","results":[[62,19,1.877],[112,58,3.559],[87,37,3.777]]},{"name":"All at once","results":[[101,43,4.845],[63,8,5.109],[60,0,0.203]]},{"name":"Crashes, one after another","results":[[738,696,12.464],[969,887,15.504],[876,831,14.62]]}]
+}
+</script>
+<script>
+// Draws the charts, their tooltips and their tables from the results above.
+const runs = JSON.parse(document.getElementById("runs").textContent);
+const number = (value, digits = 0) =>
+  value.toLocaleString("en", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+function add(parent, tag, attributes = {}, text) {
+  const isSvg = parent.namespaceURI.endsWith("svg") || tag === "svg";
+  const node = isSvg
+    ? document.createElementNS("http://www.w3.org/2000/svg", tag)
+    : document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  if (text !== undefined) node.textContent = text;
+  parent.append(node);
+  return node;
+}
+
+const tip = add(document.body, "div", { class: "tip", role: "status" });
+
+// `rows` are pairs of a value and what it is, with the class of its colour.
+function showTip(event, title, rows) {
+  tip.replaceChildren();
+  add(tip, "div", { class: "tip-title" }, title);
+  for (const [value, label, color] of rows) {
+    const row = add(tip, "div", { class: "tip-row" });
+    add(row, "span", { class: `key ${color ?? ""}` });
+    add(row, "strong", {}, value);
+    add(row, "span", {}, label);
+  }
+  const at = event.clientX === undefined || event.type === "focus"
+    ? event.target.getBoundingClientRect()
+    : { right: event.clientX, top: event.clientY };
+  tip.style.display = "block";
+  const left = Math.min(at.right + 14, innerWidth - tip.offsetWidth - 8);
+  tip.style.left = `${Math.max(8, left) + scrollX}px`;
+  tip.style.top = `${Math.max(8, at.top - tip.offsetHeight - 10) + scrollY}px`;
+}
+const hideTip = () => { tip.style.display = "none"; };
+
+function frame(id, height, label, legend) {
+  const place = document.getElementById(id);
+  if (legend) {
+    const keys = add(place, "div", { class: "keys" });
+    for (const [name, color, shape] of legend) {
+      const key = add(keys, "span");
+      add(key, "span", { class: `${shape ?? "swatch"} ${color}` });
+      key.append(name);
+    }
+  }
+  const scroll = add(place, "div", { class: "scroll" });
+  return add(scroll, "svg", { viewBox: `0 0 1000 ${height}`, style: "min-width:680px", role: "img", "aria-label": label });
+}
+
+function table(id, head, rows) {
+  const details = add(document.getElementById(id), "details");
+  add(details, "summary", {}, "The numbers");
+  const table = add(add(details, "div", { class: "scroll" }), "table");
+  const top = add(add(table, "thead"), "tr");
+  head.forEach((cell) => add(top, "th", {}, cell));
+  const body = add(table, "tbody");
+  for (const row of rows) {
+    const line = add(body, "tr");
+    row.forEach((cell) => add(line, "td", {}, cell));
+  }
+}
+
+// Horizontal bars. Each row has a label and one bar for each series.
+function bars(id, { label, rows, series, max, ticks, format, axis, reference, left = 330 }) {
+  const thick = 16, step = series.length * (thick + 2) + 18, top = reference ? 34 : 10;
+  const bottom = top + rows.length * step, width = 1000 - left - 90;
+  const x = (value) => left + (value / max) * width;
+  const svg = frame(id, bottom + 48, label, series.length > 1 && series.map((s) => [s.name, s.color]));
+  for (const tick of ticks) {
+    add(svg, "path", { class: "gridline", d: `M${x(tick)} ${top}V${bottom}` });
+    add(svg, "text", { class: "tick", x: x(tick), y: bottom + 18, "text-anchor": "middle" }, format(tick));
+  }
+  add(svg, "text", { class: "tick", x: left + width / 2, y: bottom + 40, "text-anchor": "middle" }, axis);
+  rows.forEach((row, index) => {
+    const y = top + index * step + 9;
+    add(svg, "text", { class: "name", x: left - 12, y: y + (step - 18) / 2 + 4, "text-anchor": "end" }, row.name);
+    row.values.forEach((value, at) => {
+      const from = y + at * (thick + 2), end = Math.max(x(value), left + 4);
+      const bar = add(svg, "path", {
+        class: `bar ${row.color ?? series[at].color}`,
+        d: `M${left} ${from}H${end - 4}q4 0 4 4v${thick - 8}q0 4 -4 4H${left}Z`,
+      });
+      add(svg, "text", { class: "value", x: end + 8, y: from + 13 }, format(value));
+      const hit = add(svg, "rect", { class: "hit", x: left, y: from - 2, width, height: thick + 4, tabindex: 0, "aria-label": `${row.name}, ${series[at].name}: ${format(value)}` });
+      const show = (event) => {
+        bar.classList.add("on");
+        showTip(event, row.name, [[format(value), row.note ?? series[at].name, row.color ?? series[at].color]]);
+      };
+      const hide = () => { bar.classList.remove("on"); hideTip(); };
+      for (const name of ["pointermove", "focus"]) hit.addEventListener(name, show);
+      for (const name of ["pointerleave", "blur"]) hit.addEventListener(name, hide);
+    });
+  });
+  add(svg, "path", { class: "axis", d: `M${left} ${top}V${bottom}` });
+  if (reference) {
+    add(svg, "path", { class: "reference", d: `M${x(reference.value)} ${top - 8}V${bottom}` });
+    add(svg, "text", { class: "name", x: x(reference.value) + 6, y: top - 12 }, reference.name);
+  }
+}
+
+// Lines over time. All series have the same x positions.
+function lines(id, { label, xs, series, xTicks, xFormat, xAxis, yMax, yTicks, yFormat, tipTitle, marks = [], area }) {
+  const left = 70, right = 960, top = 24, bottom = 300;
+  const last = xs[xs.length - 1], first = xs[0];
+  const x = (value) => left + ((value - first) / (last - first)) * (right - left);
+  const y = (value) => bottom - (value / yMax) * (bottom - top);
+  const svg = frame(id, 350, label, series.length > 1 && series.map((s) => [s.name, s.color, "stroke"]));
+  for (const tick of yTicks) {
+    add(svg, "path", { class: "gridline", d: `M${left} ${y(tick)}H${right}` });
+    add(svg, "text", { class: "tick", x: left - 10, y: y(tick) + 4, "text-anchor": "end" }, yFormat(tick));
+  }
+  for (const tick of xTicks) {
+    add(svg, "text", { class: "tick", x: x(tick), y: bottom + 20, "text-anchor": "middle" }, xFormat(tick));
+  }
+  add(svg, "text", { class: "tick", x: (left + right) / 2, y: bottom + 42, "text-anchor": "middle" }, xAxis);
+  add(svg, "path", { class: "axis", d: `M${left} ${bottom}H${right}` });
+  for (const mark of marks) {
+    add(svg, "path", { class: "reference", d: `M${x(mark.value)} ${top - 6}V${bottom}` });
+    add(svg, "text", { class: "name", x: x(mark.value) + 7, y: top + 4 }, mark.name);
+  }
+  for (const { values, color } of series) {
+    const path = values.map((value, index) => `${index ? "L" : "M"}${x(xs[index]).toFixed(1)} ${y(value).toFixed(1)}`).join("");
+    if (area) add(svg, "path", { class: `area ${color}`, d: `${path}V${bottom}H${left}Z` });
+    add(svg, "path", { class: `line ${color}`, d: path });
+  }
+  const cross = add(svg, "path", { class: "cross" });
+  const dots = series.map(({ color }) => add(svg, "circle", { class: `dot ${color}`, r: 5, cx: -20, cy: -20 }));
+  const hit = add(svg, "rect", { class: "hit", x: left, y: top, width: right - left, height: bottom - top, tabindex: 0, "aria-label": `${label} Use the arrow keys to read the values.` });
+  let at = 0;
+  const show = (event) => {
+    cross.setAttribute("d", `M${x(xs[at])} ${top}V${bottom}`);
+    dots.forEach((dot, index) => {
+      dot.setAttribute("cx", x(xs[at]));
+      dot.setAttribute("cy", y(series[index].values[at]));
+    });
+    showTip(event, tipTitle(xs[at]), series.map((s) => [yFormat(s.values[at]), series.length > 1 ? s.name : s.unit, s.color]));
+  };
+  const hide = () => {
+    cross.setAttribute("d", "");
+    dots.forEach((dot) => dot.setAttribute("cx", -20));
+    hideTip();
+  };
+  hit.addEventListener("pointermove", (event) => {
+    const box = svg.getBoundingClientRect();
+    const place = ((event.clientX - box.left) / box.width) * 1000;
+    at = xs.reduce((best, value, index) => Math.abs(x(value) - place) < Math.abs(x(xs[best]) - place) ? index : best, 0);
+    show(event);
+  });
+  hit.addEventListener("keydown", (event) => {
+    const by = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!by) return;
+    event.preventDefault();
+    at = Math.min(xs.length - 1, Math.max(0, at + by));
+    show(event);
+  });
+  hit.addEventListener("focus", show);
+  hit.addEventListener("pointerleave", hide);
+  hit.addEventListener("blur", hide);
+}
+
+// One dot for each run, in one row for each case.
+function dots(id, { label, rows, max, ticks, format, axis }) {
+  const left = 330, top = 10, step = 40, bottom = top + rows.length * step, width = 580;
+  const x = (value) => left + (value / max) * width;
+  const svg = frame(id, bottom + 48, label);
+  for (const tick of ticks) {
+    add(svg, "path", { class: "gridline", d: `M${x(tick)} ${top}V${bottom}` });
+    add(svg, "text", { class: "tick", x: x(tick), y: bottom + 18, "text-anchor": "middle" }, format(tick));
+  }
+  add(svg, "text", { class: "tick", x: left + width / 2, y: bottom + 40, "text-anchor": "middle" }, axis);
+  add(svg, "path", { class: "axis", d: `M${left} ${top}V${bottom}` });
+  rows.forEach((row, index) => {
+    const y = top + index * step + step / 2, most = Math.max(...row.values);
+    add(svg, "text", { class: "name", x: left - 12, y: y + 4, "text-anchor": "end" }, row.name);
+    for (const value of row.values) add(svg, "circle", { class: "dot now", cx: x(value), cy: y, r: 5.5 });
+    add(svg, "text", { class: "value", x: x(most) + 13, y: y + 4 }, format(most));
+    const hit = add(svg, "rect", { class: "hit", x: left - 6, y: y - 16, width: width + 6, height: 32, tabindex: 0, "aria-label": `${row.name}: ${row.values.map(format).join(", ")}` });
+    const show = (event) => showTip(event, row.name, row.values.map((value, run) => [format(value), `seed ${run + 1}`, "now"]));
+    for (const name of ["pointermove", "focus"]) hit.addEventListener(name, show);
+    for (const name of ["pointerleave", "blur"]) hit.addEventListener(name, hideTip);
+  });
+}
+
+const percent = (value) => `${number(value, value > 99 && value < 100 ? 1 : 0)}%`;
+const seconds = (value) => `${number(value, 1)} s`;
+
+// Where the ceilings are.
+const fastest = Math.round(80000 / (runs["peak-80000"].ms_after_the_minute.last / 1000) / 100) * 100;
+const ceilings = [
+  ["Due index, quota of a new AWS account", 10000],
+  ["One server with 16 threads (measured)", fastest, "before"],
+  ["Due index with 64 shards, as before", 16000],
+  ["Slots of one server", 20000],
+  ["Slots of three servers", 60000],
+  ["Due index with 256 shards", 64000],
+];
+bars("chart-ceilings", {
+  label: "Ceilings in events per second.",
+  rows: ceilings.map(([name, value, color]) => ({ name, values: [value], color, note: "events per second" })),
+  series: [{ name: "Events per second", color: "now" }],
+  max: 70000, ticks: [0, 20000, 40000, 60000], format: (value) => number(value),
+  axis: "Events per second", reference: { value: 4000, name: "4,000: the load at peak times, spread evenly" },
+});
+table("chart-ceilings", ["Ceiling", "Events per second"], ceilings.map(([name, value]) => [name, number(value)]));
+
+// A steady load, before and after.
+const bounds = ["0.05", "0.1", "0.5", "1", "2"];
+const within = (run, bound) => {
+  const counts = Object.fromEntries(runs[run].lateness_buckets);
+  return (counts[bound] / counts["+Inf"]) * 100;
+};
+const steady = [["Before", "steady-long-before", "before"], ["Now", "steady-long-b", "now"]];
+bars("chart-steady", {
+  label: "Share of events that had started within a given time, before and now.",
+  rows: bounds.map((bound) => ({ name: `within ${bound} s`, values: steady.map(([, run]) => within(run, bound)) })),
+  series: steady.map(([name, , color]) => ({ name, color })),
+  max: 100, ticks: [0, 25, 50, 75, 100], format: percent, axis: "Share of the events", left: 150,
+});
+table("chart-steady", ["Started within", "Before", "Now"],
+  bounds.map((bound) => [`${bound} s`, ...steady.map(([, run]) => `${number(within(run, bound), 2)}%`)]));
+
+// How many events had started, at each tenth of a second after the minute.
+const started = (run, until) => {
+  const counts = new Map(runs[run].arrivals);
+  let sum = 0;
+  const values = [0];
+  for (let at = 0; at < until; at += 100) values.push(sum += counts.get(at) ?? 0);
+  return values;
+};
+const until = 1000 * Math.ceil(runs["peak-80000-limit-64"].ms_after_the_minute.last / 1000);
+const tenths = Array.from({ length: until / 100 + 1 }, (_, index) => index / 10);
+const peak = [
+  ["No limit on the index", "peak-80000", "free"],
+  ["Limited index, 256 shards", "peak-80000-limit-256", "now"],
+  ["Limited index, 64 shards", "peak-80000-limit-64", "limit64"],
+];
+lines("chart-peak", {
+  label: "Events that had started, over the seconds after the full minute.",
+  xs: tenths, series: peak.map(([name, run, color]) => ({ name, color, values: started(run, until) })),
+  xTicks: tenths.filter((second) => second % (until > 12000 ? 2 : 1) === 0), xFormat: (value) => number(value),
+  xAxis: "Seconds after the full minute", yMax: 80000, yTicks: [0, 20000, 40000, 60000, 80000],
+  yFormat: (value) => number(value), tipTitle: (value) => `${number(value, 1)} s after the minute`,
+});
+table("chart-peak", ["Run", "First, ms", "Half, s", "99%, s", "Last, s", "Sent twice"],
+  peak.map(([name, run]) => {
+    const { first, p50, p99, last } = runs[run].ms_after_the_minute;
+    return [name, number(first), number(p50 / 1000, 1), number(p99 / 1000, 1), number(last / 1000, 1), number(runs[run].repeated)];
+  }));
+
+// The arithmetic of slots, beside what was measured.
+const slow = [
+  ["80,000 events, answers in 0.2 s", "peak-80000"],
+  ["140,000 events, answers in 0.2 s", "peak-140000"],
+  ["40,000 events, answers in 0.5 s", "answer-500"],
+  ["40,000 events, answers in 1 s", "answer-1000"],
+].map(([name, run]) => {
+  const { tenants, answer_ms, ms_after_the_minute } = runs[run];
+  // The events that start last do not have to wait for their own answer.
+  return [name, (tenants / 4000 - 1) * (answer_ms / 1000), ms_after_the_minute.last / 1000];
+});
+bars("chart-slots", {
+  label: "Seconds until the last event had started, calculated and measured.",
+  rows: slow.map(([name, calculated, measured]) => ({ name, values: [calculated, measured] })),
+  series: [{ name: "Calculated from the slots", color: "before" }, { name: "Measured", color: "now" }],
+  max: 5 * Math.ceil(Math.max(...slow.map((row) => row[2])) / 5), ticks: [0, 5, 10, 15, 20].filter((tick) => tick <= 5 * Math.ceil(Math.max(...slow.map((row) => row[2])) / 5)),
+  format: (value) => number(value, 1), axis: "Seconds", left: 260,
+});
+table("chart-slots", ["Load", "Calculated, s", "Measured, s"], slow.map(([name, a, b]) => [name, number(a, 1), number(b, 1)]));
+
+// Replacing servers, from the simulation: events over 0.1 s, over 1 s, and the worst in seconds.
+const replaced = runs.simulated_restarts;
+dots("chart-late", {
+  label: "Events that started more than a second late, for each way of replacing the servers.",
+  rows: replaced.map(({ name, results }) => ({ name, values: results.map((result) => result[1]) })),
+  max: 1200, ticks: [0, 300, 600, 900, 1200], format: (value) => number(value), axis: "Events, of 12,000",
+});
+table("chart-late", ["Case", "Seed", "Over 0.1 s", "Over 1 s", "Latest, s"],
+  replaced.flatMap(({ name, results }) => results.map((result, run) => [name, run + 1, number(result[0]), number(result[1]), number(result[2], 2)])));
+dots("chart-worst", {
+  label: "The latest event, for each way of replacing the servers.",
+  rows: replaced.map(({ name, results }) => ({ name, values: results.map((result) => result[2]) })),
+  max: 20, ticks: [0, 5, 10, 15, 20], format: (value) => number(value, 1), axis: "Seconds",
+});
+
+// One of three servers stops.
+const around = new Map(runs["stop-one"].arrivals);
+const stopTimes = Array.from({ length: 101 }, (_, index) => 20 + index);
+lines("chart-stop", {
+  label: "Events that arrived in each tenth of a second, while one of three servers stops.",
+  xs: stopTimes.map((tenth) => tenth / 10),
+  series: [{ unit: "events in this tenth of a second", color: "now", values: stopTimes.map((tenth) => around.get(tenth * 100) ?? 0) }],
+  xTicks: [2, 4, 6, 8, 10, 12], xFormat: (value) => number(value), xAxis: "Seconds after the full minute",
+  yMax: 1500, yTicks: [0, 500, 1000, 1500], yFormat: (value) => number(value), area: true,
+  tipTitle: (value) => `${number(value, 1)} s after the minute`, marks: [{ value: 5, name: "a server is told to stop" }],
+});
+table("chart-stop", ["Started within", "Events"],
+  runs["stop-one"].lateness_buckets.filter(([bound]) => bounds.includes(bound) || ["5", "10"].includes(bound)).map(([bound, count]) => [`${bound} s`, number(count)]));
+
+// Every run, with what it takes to repeat it.
+const runTable = add(document.getElementById("run-table"), "table");
+const runHead = add(add(runTable, "thead"), "tr");
+for (const cell of ["Options", "Shards", "Half, s", "99%, s", "Last, s", "Sent twice", "Processor, s", "Memory, MB"]) add(runHead, "th", {}, cell);
+const runBody = add(runTable, "tbody");
+for (const run of Object.values(runs)) {
+  if (!run.options) continue;
+  const row = add(runBody, "tr");
+  const { p50, p99, last } = run.ms_after_the_minute;
+  const options = add(row, "td");
+  add(options, "code", {}, run.options);
+  if (run.version) options.append(` ${run.version}`);
+  for (const cell of [run.shards, number(p50 / 1000, 1), number(p99 / 1000, 1), number(last / 1000, 1), number(run.repeated), number(run.cpu_seconds, 1), number(run.peak_memory_mb)]) add(row, "td", {}, cell);
+}
+
+// The worksheet.
+const form = document.getElementById("worksheet-form");
+function calculate() {
+  const { rate, burst, within, hosts, answer, slots, quota, runs: daily, writePrice, readPrice } =
+    Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, Number(value) || 0]));
+  const bySlots = slots / (answer / 1000);
+  const perServer = Math.min(bySlots, fastest);
+  const needed = Math.max(rate, burst / within);
+  const servers = Math.max(3, Math.ceil(needed / perServer) + 1);
+  const index = Math.min(quota / 4, 64000);
+  const pace = Math.min(index, servers * perServer);
+  const lookups = hosts / (500 * servers);
+  const last = Math.max(burst / pace, lookups);
+  const reason = lookups > burst / pace ? "name lookups" : index < servers * perServer ? "the due index" : "the servers";
+  const month = 30.4 * daily;
+  const idle = (256 * 0.5 * 86400 * 30.4 / 1e6) * readPrice + (256 / 5 * 86400 * 30.4 / 1e6) * writePrice;
+  const dollars = month * (6 * writePrice + readPrice) + idle;
+  const results = [
+    ["Servers", number(servers), `Each starts up to ${number(perServer)} events per second: ${bySlots < fastest ? "its slots are the limit" : "as measured"}. One more than needed, and at least three, so that one can fail.`],
+    ["Index writes per second", number(needed * 4), needed * 4 > quota ? "Four for each event. This is more than the quota, so ask AWS to raise it." : "Four for each event. The quota allows it."],
+    ["Until the last event of the moment has started", `${number(last, 1)} s`, `The limit is ${reason}.${last > within ? " This is later than you asked for." : ""}`],
+    ["DynamoDB per month", `$${number(dollars)}`, `Six writes and one read for each run with an input below 1 KB, and $${number(idle)} for polls and leases. Retries, storage and API calls come on top.`],
+  ];
+  const place = document.getElementById("worksheet-results");
+  place.replaceChildren();
+  for (const [name, value, how] of results) {
+    const row = add(place, "tr");
+    add(row, "td", {}, name);
+    add(add(row, "td"), "strong", {}, value);
+    add(row, "td", {}, how);
+  }
+}
+form.addEventListener("input", calculate);
+form.addEventListener("submit", (event) => event.preventDefault());
+calculate();
+</script>
+</body>
+</html>

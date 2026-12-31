@@ -8,6 +8,7 @@ Schedules events and delivers them by HTTP POST, at least once, at some moment w
 | See why something is late, lost or refused | [When something is wrong](#when-something-is-wrong) |
 | Understand how the running system works, and what happens when parts of it fail | [`architecture.html`](architecture.html), in stages. You can stop after any of them. |
 | Find your way in the code | [`code-guide.html`](code-guide.html) |
+| See how much load it can take, with measurements, and plan a deployment | [`scale.html`](scale.html) |
 | Know what the service promises, its limits, and what a change needs | [`governance/`](governance/README.md) |
 
 The pages in HTML are files of this repository. Open them in a browser.
@@ -279,7 +280,9 @@ ulimit -n 100000
 cargo run --release --example load -- run --tenants 80000 --seconds 12
 ```
 
-This starts servers in a process of their own and gives each tenant a schedule and a target host of its own. The store is in memory and takes as long as DynamoDB for each call, and `--shard-writes 1000` gives it the limit of DynamoDB's index as well. The result is one JSON object. `--help` lists the options.
+This starts servers in a process of their own and gives each tenant a schedule. The target is a small HTTP server in the load tool, which nearly every tenant reaches at an address of its own on this machine. The store is in memory and takes 5 ms for each call, and `--shard-writes 1000` gives it the limit of DynamoDB's index as well. The result is one JSON object. `--help` lists the options. [`scale.html`](scale.html) shows the results of such runs.
+
+Run nothing else at the same time, and compare short runs. A laptop can get hot within ten seconds of a high load, and then lowers its clock speed.
 
 On GitHub, [`checks.yml`](.github/workflows/checks.yml) runs all tests, `clippy` and `governance/check.py` for every push to `main` and every pull request. It also looks for known security problems in the libraries, and does all of this once a week as well.
 
@@ -292,7 +295,7 @@ cargo build --release --features dynamodb
 target/release/cron-service serve --config config.toml
 ```
 
-`config.example.toml` explains every setting.
+`config.example.toml` explains every setting. The [capacity worksheet](scale.html#worksheet) calculates how many servers a load needs, which quota to ask AWS for, and what DynamoDB costs.
 
 - **Run at least three servers** in different availability zones, all with the same configuration. Each serves the API and delivers events. The servers divide the deliveries evenly between them, and do so again whenever one is added, stops or crashes. An added server gets its share after about 20 seconds. The ones left after losing a zone have to be able to carry the whole load. More than 256 servers add no delivery capacity, because there are 256 shards to divide.
 - **Use the DynamoDB store.** The in-memory store loses every schedule when the process stops.
