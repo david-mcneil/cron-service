@@ -2,7 +2,7 @@
 //! that nothing secret is in them. These tests start the real program, because the
 //! logs belong to the whole process.
 
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
 use std::net::TcpListener;

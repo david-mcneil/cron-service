@@ -23,6 +23,8 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 expect_used = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
 
 # The simulations go through hours of simulated time. Without this, the tests
 # take minutes.

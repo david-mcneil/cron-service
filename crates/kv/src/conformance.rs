@@ -6,7 +6,7 @@
 //! this is created from [`schema`]. Each check uses its own partitions, so they
 //! can share a table.
 
-#![allow(clippy::unwrap_used)] // A failed check should panic.
+#![expect(clippy::unwrap_used, reason = "a failed check should panic")]
 
 use std::collections::BTreeMap;
 use std::time::Duration;

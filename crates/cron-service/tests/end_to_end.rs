@@ -1,7 +1,7 @@
 //! Calls a complete development server over HTTP, the way a caller would. These
 //! tests also serve as examples of how to use the API.
 
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 use std::time::{Duration, Instant};
 

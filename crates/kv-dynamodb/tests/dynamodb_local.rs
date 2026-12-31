@@ -5,7 +5,11 @@
 //! `scripts/test-dynamodb.sh` starts it and runs them. They are ignored
 //! otherwise.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a test fails by panicking"
+)]
 
 use std::time::Duration;
 

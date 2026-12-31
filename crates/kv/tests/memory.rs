@@ -1,7 +1,7 @@
 //! Checks the in-memory store: first what every store must do, and then what
 //! only this one has, such as an index that lags for as long as a test wants.
 
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

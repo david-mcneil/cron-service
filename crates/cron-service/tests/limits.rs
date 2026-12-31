@@ -1,7 +1,7 @@
 //! Checks that a server refuses calls to its API once it is at its limits, and
 //! still answers the others.
 
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 use std::sync::Arc;
 use std::time::Duration;

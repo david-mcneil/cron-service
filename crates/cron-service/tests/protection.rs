@@ -3,7 +3,7 @@
 //!
 //! The servers have the settings of a production server, apart from the store.
 
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};

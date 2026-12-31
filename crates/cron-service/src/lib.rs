@@ -22,8 +22,6 @@
 //! server can deliver what another one accepted. Within a server they share the
 //! process: if either of them stops, the server exits so that it is replaced.
 
-#![cfg_attr(test, allow(clippy::unwrap_used))]
-
 mod api;
 mod api_keys;
 mod clock;
