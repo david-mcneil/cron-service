@@ -81,6 +81,7 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 | P-CODE-11 | A function that other modules call has a comment that says what it is for in the service and, where that helps, who needs it. The comment uses the words of [terms.md](terms.md). Constructors, getters, conversions, helpers for tests and private functions need one only if the name leaves something open. | The reader has to go through the callers of a function to learn why it exists. | Review |
 | P-CODE-12 | A lint is silenced with `#[expect]` and a reason, and never with `#[allow]`. | A lint stays silenced after its cause is gone, and nobody knows why it was. | `clippy`, which also reports an `#[expect]` that is not needed any more |
 | P-CODE-13 | A result that is ignored, with `let _ =` or `.ok();`, says why in an `#[expect]`. | An error that somebody forgot looks the same as one that does not matter. | `clippy` |
+| P-CODE-14 | No lock of the standard library is held across an `await`. Where a lock has to be, it is one of Tokio. | A task that waits for the lock stops its thread, with every other task on it. | `clippy`, and the compiler for whatever runs as a task |
 
 ## Operating
 
