@@ -225,6 +225,14 @@ for path, text in (code | scripts).items():
     for found in LOSES_DATA.findall(text):
         problems.append(f"{path.relative_to(ROOT)}: has {found}, which can lose the data of tenants (P-STR-12)")
 
+# The access rights in the README let a server delete all kinds of item that the
+# service has, except schedules (P-STR-14).
+kinds = set(re.findall(r"^//! \| [^|]+ \| `([^`~]+)", code[SOURCE / "storage/mod.rs"], re.M)) | {"access-check"}
+deletable = re.search(r'"dynamodb:LeadingKeys": \[([^\]]*)\]', (ROOT / "README.md").read_text())
+deletable = set(re.findall(r'"([^"~]+)(?:~\*)?"', deletable[1])) if deletable else set()
+if deletable != kinds - {"schedule"}:
+    problems.append(f"README.md: servers can delete {sorted(deletable)}, and the items are {sorted(kinds)} (P-STR-14)")
+
 # Whatever is told where DynamoDB is makes sure that it is on this machine (P-STR-13).
 for path, text in (code | scripts).items():
     if path.name != "checks.yml" and "DYNAMODB_ENDPOINT" in text and "must be on this machine" not in text:

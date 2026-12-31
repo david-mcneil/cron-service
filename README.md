@@ -337,7 +337,40 @@ target/release/cron-service serve --config config.toml
 
 - **Run at least three servers** in different availability zones, all with the same configuration. Each serves the API and delivers events. The servers divide the deliveries evenly between them, and do so again whenever one is added, stops or crashes. An added server gets its share after about 20 seconds. The ones left after losing a zone have to be able to carry the whole load. More than 256 servers add no delivery capacity, because there are 256 shards to divide.
 - **Use the DynamoDB store.** The in-memory store loses every schedule when the process stops.
-- **Give a server access to the whole table:** `GetItem`, `Query` (also on the indexes), `PutItem`, `UpdateItem`, `DeleteItem`, `DescribeTable`, `DescribeTimeToLive` and `DescribeContinuousBackups`, and with `create_table` also `CreateTable`, `UpdateTimeToLive` and `UpdateContinuousBackups`. It tests its access when it starts, and exits if something is missing.
+- **Give a server only the access that it needs,** which is what the policy below allows. It can delete every kind of item except schedules, and cannot delete the table. With `create_table`, it also needs `CreateTable`, `UpdateTimeToLive` and `UpdateContinuousBackups`. A server tests its access to the items when it starts, and exits if something is missing.
+
+  ```json
+  {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Action": ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem"],
+        "Resource": [
+          "arn:aws:dynamodb:REGION:ACCOUNT:table/cron-service",
+          "arn:aws:dynamodb:REGION:ACCOUNT:table/cron-service/index/*"
+        ]
+      },
+      {
+        "Effect": "Allow",
+        "Action": ["dynamodb:DescribeTable", "dynamodb:DescribeTimeToLive", "dynamodb:DescribeContinuousBackups"],
+        "Resource": "arn:aws:dynamodb:REGION:ACCOUNT:table/cron-service"
+      },
+      {
+        "Effect": "Allow",
+        "Action": "dynamodb:DeleteItem",
+        "Resource": "arn:aws:dynamodb:REGION:ACCOUNT:table/cron-service",
+        "Condition": {
+          "ForAllValues:StringLike": {
+            "dynamodb:LeadingKeys": ["input~*", "targets~*", "api-keys~*", "hosts", "servers", "access-check"]
+          }
+        }
+      }
+    ]
+  }
+  ```
+
+  The condition limits `DeleteItem` by [partition key](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html). It has not been tried on AWS, so try it in the IAM policy simulator first: `DeleteItem` has to be allowed for `input~a~b` and refused for `schedule~a~b`.
 - **Protect the table from mistakes.** A server does not start if the table has no deletion protection, or no point-in-time recovery, with which DynamoDB keeps backups of the last 35 days. If DynamoDB does not say, the server logs a warning and starts. `create_table = true` turns on both for a new table, and the recovery for one that exists. AWS charges for it by the size of the table. For a table that nobody would miss, set `store.allow_unprotected_table = true`.
 - **To undo a deletion,** stop all servers, [restore the table to the moment before it](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/PointInTimeRecovery.Tutorial.html), and start them with the new table. A restore always makes a new table, and does not turn on expiry, deletion protection or recovery there; one server that is started with `create_table = true` turns on expiry and recovery, and deletion protection takes a call to `UpdateTable`. The new table knows nothing of what happened after that moment. Events that were sent since then are sent again, with the same `Idempotency-Key`, unless it is too late for them. Schedules that were created since then are missing.
 - **Set the limit on open files** above what can be open at the same time: `api.max_connections` for callers, up to `dispatcher.delivery_slots` for targets and as many again for DynamoDB. Idle connections to targets come on top: up to `delivery_slots_per_target` for each of about 100 hosts. With the default settings that adds up to 11,000, so set the limit to 16,000. Many systems start a process with 1,024. If the number of threads is limited too, allow for `delivery_slots` plus 100: a lookup of a host name occupies one for as long as it takes.

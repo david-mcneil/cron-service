@@ -35,6 +35,7 @@ How the code has to be built. Each principle says what breaks without it, and wh
 | P-STR-11 | `storage` writes only through `guard.rs`. That file refuses to delete a schedule, to replace one with work left or let it expire, to remove a part of one, and to delete an input that is needed. It repeats these rules on purpose, apart from the code that has to keep to them. | One mistake deletes what tenants rely on, and nobody can bring it back. | `check.py`, `no_schedule_can_be_deleted`, `no_schedule_with_work_left_can_be_replaced`, `no_schedule_with_work_left_can_expire`, `no_part_of_a_schedule_can_be_removed`, `an_input_that_its_schedule_refers_to_cannot_be_lost` |
 | P-STR-12 | No program, test or script here can delete a table, a backup or many items at once, or turn off what protects them. | A command that was meant for a test reaches the table of the tenants. | `check.py` |
 | P-STR-13 | Tests of a store run only against one on the same machine. They refuse any other address. | A wrong variable points a test at the table of the tenants. | `check.py`, and the script and the tests themselves |
+| P-STR-14 | The access rights that the README gives a server do not let it delete a schedule or a table. Items that a server deletes are in other partitions than schedules, because access rights can only tell partitions apart. | A mistake that gets past the guard still deletes schedules. | `check.py`, for the text in the README |
 
 ### Which module uses which
 
