@@ -254,6 +254,55 @@ async fn bad_requests_get_a_clear_answer() {
     let bad_name = server.create("a%23b", &valid).await;
     assert_eq!(bad_name.status(), StatusCode::BAD_REQUEST);
 
+    let policy = "/Target/RetryPolicy";
+    let refused = [
+        (
+            format!("{policy}/MaximumRetryAttempts"),
+            json!(21),
+            "MaximumRetryAttempts must be at most 20",
+        ),
+        (
+            format!("{policy}/MaximumEventAgeInSeconds"),
+            json!(59),
+            "MaximumEventAgeInSeconds must be between 60 and 86400",
+        ),
+        (
+            format!("{policy}/MaximumEventAgeInSeconds"),
+            json!(86_401),
+            "MaximumEventAgeInSeconds must be between 60 and 86400",
+        ),
+        (
+            "/Target/Input".to_owned(),
+            json!("x".repeat(64 * 1024 + 1)),
+            "Target.Input is longer than 65536 bytes",
+        ),
+        (
+            "/Target/Url".to_owned(),
+            json!(format!("https://example.com/{}", "x".repeat(2048))),
+            "the target URL is longer than 2048 characters",
+        ),
+        (
+            "/ClientToken".to_owned(),
+            json!("x".repeat(65)),
+            "ClientToken must be 1 to 64 letters, digits, hyphens or underscores",
+        ),
+    ];
+    let mut complete = valid.clone();
+    complete["ClientToken"] = json!("t");
+    complete["Target"]["RetryPolicy"] =
+        json!({ "MaximumRetryAttempts": 20, "MaximumEventAgeInSeconds": 86_400 });
+    for (field, value, message) in refused {
+        let mut body = complete.clone();
+        *body.pointer_mut(&field).unwrap() = value;
+        let response = server.create("a", &body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: Value = response.json().await.unwrap();
+        assert_eq!(
+            error,
+            json!({ "Code": "ValidationException", "Message": message })
+        );
+    }
+
     let huge = server
         .request(Method::POST, "/schedules/a")
         .body("x".repeat(500 * 1024));

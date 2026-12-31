@@ -435,7 +435,7 @@ async fn simulate(seed: u64) -> Outcome {
         for index in 0..SCHEDULES {
             let start = seconds((world.random.fraction() * 600.0) as i64);
             until_answered(|| {
-                let token = Some(format!("token-{index}"));
+                let token = Some(format!("token-{index}").try_into().unwrap());
                 let mut request = test_request(start);
                 let host = ["one.example", "two.example", "three.example"][index % 3];
                 request.target.url.set_host(Some(host)).unwrap();
@@ -1651,7 +1651,7 @@ async fn simulate_recurring(seed: u64) {
             world.sleep_up_to(Duration::from_secs(20)).await;
             let mut request = test_request(seconds(0));
             request.timing = every(rule, window_minutes);
-            let token = Some("token".to_owned());
+            let token = Some("token".to_owned().try_into().unwrap());
             until_answered(|| {
                 service.create(
                     tenant.clone(),

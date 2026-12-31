@@ -45,7 +45,7 @@ pub fn test_schedule(schedule_name: &str) -> Schedule {
         tenant: name("acme"),
         name: name(schedule_name),
         request: test_request(seconds(1000)),
-        client_token: Some("token".to_owned()),
+        client_token: Some("token".to_owned().try_into().unwrap()),
         id: format!("id{schedule_name}").into(),
         created_at: seconds(0),
         timing_since: seconds(0),

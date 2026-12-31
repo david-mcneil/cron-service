@@ -16,14 +16,11 @@ use url::Url;
 use super::error::ApiError;
 use crate::delivery::TargetPolicy;
 use crate::domain::{
-    EventId, ListPosition, Listed, Name, PastRun, Recurrence, Request, RetryPolicy, Rule, Schedule,
-    SchedulePage, State, Target, Timestamp, Timing, Window, Zone,
+    ClientToken, EventId, ListPosition, Listed, Name, PastRun, Recurrence, Request, RetryPolicy,
+    Rule, Schedule, SchedulePage, State, Target, Timestamp, Timing, Window, Zone,
 };
 use crate::service::Stopped;
 use crate::signing::SigningSecret;
-
-pub const MAX_INPUT_BYTES: usize = 64 * 1024;
-const MAX_TOKEN_LENGTH: usize = 64;
 
 /// Each schedule in a list costs a read.
 const MAX_RESULTS: std::ops::RangeInclusive<usize> = 1..=100;
@@ -32,9 +29,7 @@ const DEFAULT_RESULTS: usize = 20;
 /// About 7 to 14 minutes of waiting, so that an event survives the restart of
 /// its target.
 const DEFAULT_RETRIES: u32 = 10;
-const MAX_RETRIES: u32 = 20;
 const DEFAULT_MAX_AGE_SECONDS: u32 = 60 * 60;
-const MAX_AGE_SECONDS: std::ops::RangeInclusive<u32> = 60..=24 * 60 * 60;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
@@ -108,22 +103,23 @@ impl ScheduleRequestBody {
     pub fn into_request(
         self,
         policy: &TargetPolicy,
-    ) -> Result<(Request, Option<String>), ApiError> {
+    ) -> Result<(Request, Option<ClientToken>), ApiError> {
         let zone = match &self.schedule_expression_timezone {
             Some(name) => Zone::try_from(name.clone())
                 .map_err(|error| invalid(format!("ScheduleExpressionTimezone: {error}")))?,
             None => Zone::UTC,
         };
-        if let Some(token) = &self.client_token {
-            check_token(token)?;
-        }
+        let client_token = self.client_token.clone().map(ClientToken::try_from);
+        let client_token = client_token
+            .transpose()
+            .map_err(|error| invalid(format!("ClientToken {error}")))?;
         let request = Request {
             timing: self.timing(&zone)?,
             zone,
-            retry: self.target.retry_policy.parse()?,
+            retry: self.target.retry_policy.to_policy(),
             target: self.target.parse(policy)?,
         };
-        Ok((request, self.client_token))
+        Ok((request, client_token))
     }
 
     fn timing(&self, zone: &Zone) -> Result<Timing, ApiError> {
@@ -186,17 +182,6 @@ fn parse_at(expression: &str, zone: &Zone) -> Result<Timestamp, ApiError> {
     })
 }
 
-fn check_token(token: &str) -> Result<(), ApiError> {
-    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"-_".contains(&byte);
-    if (1..=MAX_TOKEN_LENGTH).contains(&token.len()) && token.bytes().all(allowed) {
-        Ok(())
-    } else {
-        Err(invalid(format!(
-            "ClientToken must be 1 to {MAX_TOKEN_LENGTH} letters, digits, hyphens or underscores"
-        )))
-    }
-}
-
 impl FlexibleTimeWindow {
     /// The length of the window, or zero if there is none.
     fn minutes(&self) -> Result<u32, ApiError> {
@@ -229,11 +214,6 @@ impl FlexibleTimeWindow {
 
 impl TargetBody {
     fn parse(self, policy: &TargetPolicy) -> Result<Target, ApiError> {
-        if self.input.len() > MAX_INPUT_BYTES {
-            return Err(invalid(format!(
-                "Target.Input is longer than {MAX_INPUT_BYTES} bytes"
-            )));
-        }
         Ok(Target {
             url: parse_url(&self.url, policy)?,
             input: self.input,
@@ -278,23 +258,11 @@ impl From<Vec<SigningSecret>> for SigningSecretsBody {
 }
 
 impl RetryPolicyBody {
-    fn parse(&self) -> Result<RetryPolicy, ApiError> {
-        if self.maximum_retry_attempts > MAX_RETRIES {
-            return Err(invalid(format!(
-                "MaximumRetryAttempts must be at most {MAX_RETRIES}"
-            )));
-        }
-        if !MAX_AGE_SECONDS.contains(&self.maximum_event_age_in_seconds) {
-            return Err(invalid(format!(
-                "MaximumEventAgeInSeconds must be between {} and {}",
-                MAX_AGE_SECONDS.start(),
-                MAX_AGE_SECONDS.end()
-            )));
-        }
-        Ok(RetryPolicy {
+    fn to_policy(&self) -> RetryPolicy {
+        RetryPolicy {
             max_retries: self.maximum_retry_attempts,
             max_age_seconds: self.maximum_event_age_in_seconds,
-        })
+        }
     }
 }
 
@@ -586,7 +554,7 @@ mod tests {
         })
     }
 
-    fn parse(body: &Value) -> Result<(Request, Option<String>), String> {
+    fn parse(body: &Value) -> Result<(Request, Option<ClientToken>), String> {
         ScheduleRequestBody::parse(body.to_string().as_bytes())
             .and_then(|body| body.into_request(&TargetPolicy::with(AllowedAddresses::Public)))
             .map_err(|error| match error {
@@ -606,7 +574,7 @@ mod tests {
     fn parses_a_complete_request() {
         let (request, token) = parse(&valid()).unwrap();
         assert_eq!(request, test_request(Timestamp::from_millis(1_020_000)));
-        assert_eq!(token.as_deref(), Some("token"));
+        assert_eq!(token, Some("token".to_owned().try_into().unwrap()));
     }
 
     #[test]
@@ -735,15 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn values_out_of_range_are_errors() {
-        let retry = "/Target/RetryPolicy";
-        let attempts = format!("{retry}/MaximumRetryAttempts");
-        let age = format!("{retry}/MaximumEventAgeInSeconds");
-        assert!(error_with(&attempts, json!(21)).contains("MaximumRetryAttempts"));
-        assert!(error_with(&age, json!(59)).contains("MaximumEventAgeInSeconds"));
-        assert!(error_with(&age, json!(86_401)).contains("MaximumEventAgeInSeconds"));
-        let input = "x".repeat(MAX_INPUT_BYTES + 1);
-        assert!(error_with("/Target/Input", json!(input)).contains("Input"));
+    fn bad_tokens_and_urls_are_errors() {
         assert!(error_with("/ClientToken", json!("a b")).contains("ClientToken"));
         assert!(error_with("/ClientToken", json!("")).contains("ClientToken"));
         assert!(error_with("/Target/Url", json!("nonsense")).contains("Url"));

@@ -13,6 +13,7 @@
 //! dispatcher, targets ──▶ delivery ──▶ the caller's URL
 //! ```
 //!
+//! `service` asks `targets` whether a tenant may send events to a URL.
 //! `delivery` asks `host_rules` whether the operator allows a host, and has
 //! `signing` sign every request.
 //!

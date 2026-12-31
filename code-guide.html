@@ -253,8 +253,8 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     Unsupported fields and disallowed URLs are refused here.<span class="where"><a href="crates/cron-service/src/api/json.rs"><code>api/json.rs · ScheduleRequestBody::into_request</code></a></span>
   </li>
   <li>
-    Check that the tenant may send events to the target.
-    If the target has been removed since, only a repeat of an earlier request gets through.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a> and <a href="crates/cron-service/src/targets.rs"><code>targets.rs · Targets::is_usable</code></a></span>
+    Check that the request keeps to the limits, and that the tenant may send events to the target.
+    If the target has been removed since, only a repeat of an earlier request gets through.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a>, <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs · Request::check_limits</code></a> and <a href="crates/cron-service/src/targets.rs"><code>targets.rs · Targets::is_usable</code></a></span>
   </li>
   <li>Check that the window is still open, or that the rule has a time to come, pick a moment in the window, and build a <code>Schedule</code>.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a></span></li>
   <li>
@@ -460,7 +460,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     <tbody>
       <tr>
         <td><a href="crates/cron-service/src/domain/schedule.rs"><code>schedule.rs</code></a></td>
-        <td>Schedules, their states and <code>apply</code>. Also what an update does to a schedule (<code>with_timing</code>).</td>
+        <td>Schedules, their states and <code>apply</code>. Also the limits of what a caller can ask for (<code>check_limits</code>), and what an update does to a schedule (<code>with_timing</code>).</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/domain/window.rs"><code>window.rs</code></a></td>
@@ -479,8 +479,8 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td>How many attempts there are, and the wait between them.</td>
       </tr>
       <tr>
-        <td><a href="crates/cron-service/src/domain/name.rs"><code>name.rs</code></a>, <a href="crates/cron-service/src/domain/id.rs"><code>id.rs</code></a>, <a href="crates/cron-service/src/domain/api_key.rs"><code>api_key.rs</code></a></td>
-        <td>Names, random IDs and API keys. Each kind is a type of its own, so that one cannot be passed where another is meant.</td>
+        <td><a href="crates/cron-service/src/domain/name.rs"><code>name.rs</code></a>, <a href="crates/cron-service/src/domain/client_token.rs"><code>client_token.rs</code></a>, <a href="crates/cron-service/src/domain/id.rs"><code>id.rs</code></a>, <a href="crates/cron-service/src/domain/api_key.rs"><code>api_key.rs</code></a></td>
+        <td>Names, client tokens, random IDs and API keys. Each kind is a type of its own, so that one cannot be passed where another is meant.</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/domain/page.rs"><code>page.rs</code></a></td>

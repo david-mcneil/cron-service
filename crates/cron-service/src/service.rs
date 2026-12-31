@@ -16,8 +16,8 @@ use thiserror::Error;
 
 use crate::clock::Clock;
 use crate::domain::{
-    FirstRun, ListPosition, Listed, Name, Progress, Refusal, Request, Schedule, SchedulePage,
-    State, Timestamp, Timing, Transition, WindowError,
+    ClientToken, FirstRun, ListPosition, Listed, Name, Progress, Refusal, Request, RequestError,
+    Schedule, SchedulePage, State, Timestamp, Timing, Transition, WindowError,
 };
 use crate::metrics::{LeftOut, Metrics};
 use crate::random::Random;
@@ -44,6 +44,8 @@ pub struct ScheduleService {
 
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum ServiceError {
+    #[error(transparent)]
+    Request(#[from] RequestError),
     #[error(transparent)]
     Window(#[from] WindowError),
     #[error("the target is not registered")]
@@ -113,13 +115,14 @@ impl ScheduleService {
         tenant: Name,
         name: Name,
         request: Request,
-        client_token: Option<String>,
+        client_token: Option<ClientToken>,
     ) -> Result<Schedule, ServiceError> {
+        request.check_limits()?;
         if !self.targets.is_usable(&tenant, &request.target.url).await? {
             // The target may have been removed since the call that this one
             // repeats.
             let stored = self.schedules.get(&tenant, &name, self.clock.now()).await?;
-            let token = client_token.as_deref();
+            let token = client_token.as_ref();
             return stored
                 .and_then(|stored| match_repeat(stored.schedule, &request, token).ok())
                 .ok_or(ServiceError::TargetNotRegistered);
@@ -131,9 +134,7 @@ impl ScheduleService {
             // has to learn that the schedule exists.
             Err(closed) => {
                 return match self.schedules.get(&tenant, &name, now).await? {
-                    Some(stored) => {
-                        match_repeat(stored.schedule, &request, client_token.as_deref())
-                    }
+                    Some(stored) => match_repeat(stored.schedule, &request, client_token.as_ref()),
                     None => Err(closed.into()),
                 };
             }
@@ -142,11 +143,9 @@ impl ScheduleService {
         let schedule = Schedule::new(tenant, name, request, client_token, id, &first, now);
         match self.schedules.create(&schedule, now).await? {
             CreateOutcome::Created => Ok(schedule),
-            CreateOutcome::Exists(existing) => match_repeat(
-                *existing,
-                &schedule.request,
-                schedule.client_token.as_deref(),
-            ),
+            CreateOutcome::Exists(existing) => {
+                match_repeat(*existing, &schedule.request, schedule.client_token.as_ref())
+            }
         }
     }
 
@@ -185,6 +184,7 @@ impl ScheduleService {
         name: &Name,
         request: Request,
     ) -> Result<Schedule, ServiceError> {
+        request.check_limits()?;
         if !self.targets.is_usable(tenant, &request.target.url).await? {
             // As for a create call.
             let stored = self.schedules.get(tenant, name, self.clock.now()).await?;
@@ -357,9 +357,9 @@ fn is_repeated_update(current: &Schedule, request: &Request) -> bool {
 fn match_repeat(
     existing: Schedule,
     request: &Request,
-    client_token: Option<&str>,
+    client_token: Option<&ClientToken>,
 ) -> Result<Schedule, ServiceError> {
-    if client_token.is_none() || existing.client_token.as_deref() != client_token {
+    if client_token.is_none() || existing.client_token.as_ref() != client_token {
         Err(ServiceError::NameTaken)
     } else if existing.request != *request {
         Err(ServiceError::TokenReused)
@@ -376,7 +376,10 @@ mod tests {
     use kv::MemoryStore;
 
     use super::*;
-    use crate::domain::{Recurrence, RegisteredTarget, Registration, State};
+    use crate::domain::{
+        MAX_AGE_SECONDS, MAX_INPUT_BYTES, MAX_RETRIES, MAX_URL_LENGTH, Recurrence,
+        RegisteredTarget, Registration, State,
+    };
     use crate::storage::{TargetStorage, Trouble, TroubledStore, table_schema};
     use crate::test_support::{name, name as test_name, seconds, test_request, test_targets};
 
@@ -435,7 +438,7 @@ mod tests {
 
         async fn create(&self, start: i64, token: Option<&str>) -> Result<Schedule, ServiceError> {
             let request = test_request(seconds(start));
-            let token = token.map(str::to_owned);
+            let token = token.map(|token| token.to_owned().try_into().unwrap());
             self.service
                 .create(name("acme"), name("a"), request, token)
                 .await
@@ -469,6 +472,60 @@ mod tests {
     }
 
     /// The service refuses it by itself, whoever calls.
+    #[tokio::test]
+    async fn a_request_beyond_a_limit_is_refused() {
+        let fixture = Fixture::new();
+        let (tenant, a, b) = (name("acme"), name("a"), name("b"));
+        let create = async |name: &Name, request: &Request| {
+            let create =
+                fixture
+                    .service
+                    .create(tenant.clone(), name.clone(), request.clone(), None);
+            create.await
+        };
+        let update = async |request: &Request| {
+            let update = fixture.service.update(&tenant, &a, request.clone());
+            update.await
+        };
+        let with_url_length = |request: &mut Request, length| {
+            let mut url = "https://example.com/".to_owned();
+            url.push_str(&"x".repeat(length - url.len()));
+            request.target.url = url.parse().unwrap();
+        };
+        let (shortest, longest) = MAX_AGE_SECONDS.into_inner();
+
+        let mut largest = test_request(seconds(1000));
+        largest.retry.max_retries = MAX_RETRIES;
+        largest.retry.max_age_seconds = longest;
+        largest.target.input = "x".repeat(MAX_INPUT_BYTES);
+        with_url_length(&mut largest, MAX_URL_LENGTH);
+        create(&a, &largest).await.unwrap();
+        let mut accepted = largest.clone();
+        accepted.retry.max_age_seconds = shortest;
+        update(&accepted).await.unwrap();
+
+        let refuse = async |change: &dyn Fn(&mut Request), error| {
+            let mut request = largest.clone();
+            change(&mut request);
+            let refused = Err(ServiceError::Request(error));
+            assert_eq!(create(&b, &request).await, refused);
+            assert_eq!(update(&request).await, refused);
+        };
+        let age = RequestError::AgeOutOfRange;
+        refuse(&|r| r.retry.max_retries += 1, RequestError::TooManyRetries).await;
+        refuse(&|r| r.retry.max_age_seconds = longest + 1, age).await;
+        refuse(&|r| r.retry.max_age_seconds = shortest - 1, age).await;
+        refuse(&|r| r.target.input.push('x'), RequestError::InputTooLong).await;
+        let long_url = |r: &mut Request| with_url_length(r, MAX_URL_LENGTH + 1);
+        refuse(&long_url, RequestError::UrlTooLong).await;
+
+        let found = fixture.service.get(&tenant, &b).await;
+        assert_eq!(found, Err(ServiceError::NotFound));
+        let kept = fixture.service.get(&tenant, &a).await.unwrap();
+        assert_eq!(kept.request, accepted);
+    }
+
+    /// Here, too, no other code has to check it first.
     #[tokio::test]
     async fn a_schedule_needs_a_target_that_the_tenant_has_confirmed() {
         let fixture = Fixture::with_targets_required(true);
@@ -610,7 +667,7 @@ mod tests {
                 window_minutes: 0,
             });
             let (tenant, name) = (test_name("acme"), test_name(name));
-            let token = Some("t".to_owned());
+            let token = Some("t".to_owned().try_into().unwrap());
             fixture.service.create(tenant, name, request, token).await
         };
         fixture.clock.set(seconds(30));

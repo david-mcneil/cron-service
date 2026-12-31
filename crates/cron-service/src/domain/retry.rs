@@ -4,9 +4,16 @@
 //! recover. They also vary at random, so that events that failed together do
 //! not all come back at the same moment.
 
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+/// The most retries that a caller can ask for.
+pub const MAX_RETRIES: u32 = 20;
+
+/// What a caller can choose as the age at which an event is given up.
+pub const MAX_AGE_SECONDS: RangeInclusive<u32> = 60..=24 * 60 * 60;
 
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LONGEST_RETRY: Duration = Duration::from_secs(5 * 60);

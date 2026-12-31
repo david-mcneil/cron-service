@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::due::{DueSchedule, DueTarget};
 use super::keys::schedule_of;
 use super::{SHARDS_IN_USE, StorageError, attribute, to_attributes};
-use crate::domain::{Name, Progress, Request, Schedule, ScheduleId, State, Timestamp};
+use crate::domain::{ClientToken, Name, Progress, Request, Schedule, ScheduleId, State, Timestamp};
 
 /// The stored form of what was asked for, which only an update changes. The
 /// input is empty here if it has an item of its own.
@@ -22,7 +22,7 @@ struct Accepted {
     tenant: Name,
     name: Name,
     request: Request,
-    client_token: Option<String>,
+    client_token: Option<ClientToken>,
     id: ScheduleId,
     created_at: Timestamp,
     /// When it fires for the first time.

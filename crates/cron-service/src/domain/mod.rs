@@ -5,6 +5,7 @@
 //! as arguments, so every rule can be tested by calling a function.
 
 mod api_key;
+mod client_token;
 mod cron;
 mod host;
 mod id;
@@ -19,15 +20,17 @@ mod window;
 mod zone;
 
 pub use api_key::{ApiKey, KeyHash};
+pub use client_token::ClientToken;
 pub use host::{Host, HostAccess, HostRule};
 pub use id::{ClaimId, EventId, ScheduleId, ServerId};
 pub use name::Name;
 pub use page::{ListPosition, Listed, SchedulePage};
 pub use recurrence::{FirstRun, Recurrence, Rule};
 pub use registered_target::{RegisteredTarget, Registration};
-pub use retry::{RetryPolicy, retry_delay};
+pub use retry::{MAX_AGE_SECONDS, MAX_RETRIES, RetryPolicy, retry_delay};
 pub use schedule::{
-    PastRun, Progress, Refusal, Request, Schedule, State, Target, Timing, Transition,
+    MAX_INPUT_BYTES, MAX_URL_LENGTH, PastRun, Progress, Refusal, Request, RequestError, Schedule,
+    State, Target, Timing, Transition,
 };
 #[cfg(test)]
 pub use schedule::{ReplacedRun, Run};

@@ -16,10 +16,8 @@ use ipnet::IpNet;
 use thiserror::Error;
 use url::Url;
 
-use crate::domain::{Host, HostAccess};
+use crate::domain::{Host, HostAccess, MAX_URL_LENGTH};
 use crate::host_rules::KnownHosts;
-
-const MAX_URL_LENGTH: usize = 2048;
 
 /// The rules that this server applies.
 pub struct TargetPolicy {

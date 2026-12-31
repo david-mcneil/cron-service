@@ -15,9 +15,12 @@ use thiserror::Error;
 use url::{Position, Url};
 
 use super::{
-    ClaimId, EventId, FirstRun, Name, Recurrence, RetryPolicy, ScheduleId, Timestamp, Window,
-    WindowError, Zone,
+    ClaimId, ClientToken, EventId, FirstRun, MAX_AGE_SECONDS, MAX_RETRIES, Name, Recurrence,
+    RetryPolicy, ScheduleId, Timestamp, Window, WindowError, Zone,
 };
+
+pub const MAX_INPUT_BYTES: usize = 64 * 1024;
+pub const MAX_URL_LENGTH: usize = 2048;
 
 /// Counting has to end soon after an outage of any length. This is a week of
 /// runs, one per minute.
@@ -35,6 +38,42 @@ pub struct Request {
     pub zone: Zone,
     pub target: Target,
     pub retry: RetryPolicy,
+}
+
+/// Which limit a request does not keep to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum RequestError {
+    #[error("the input is longer than {MAX_INPUT_BYTES} bytes")]
+    InputTooLong,
+    #[error("the target URL is longer than {MAX_URL_LENGTH} characters")]
+    UrlTooLong,
+    #[error("an event can have at most {MAX_RETRIES} retries")]
+    TooManyRetries,
+    #[error(
+        "the age at which an event is given up must be {} to {} seconds",
+        MAX_AGE_SECONDS.start(),
+        MAX_AGE_SECONDS.end()
+    )]
+    AgeOutOfRange,
+}
+
+impl Request {
+    /// Checks what a caller asks for. The times are checked separately, because
+    /// that depends on the present time. A stored request is not checked again,
+    /// so that a lower limit could not make a schedule unreadable.
+    pub fn check_limits(&self) -> Result<(), RequestError> {
+        if self.retry.max_retries > MAX_RETRIES {
+            Err(RequestError::TooManyRetries)
+        } else if !MAX_AGE_SECONDS.contains(&self.retry.max_age_seconds) {
+            Err(RequestError::AgeOutOfRange)
+        } else if self.target.input.len() > MAX_INPUT_BYTES {
+            Err(RequestError::InputTooLong)
+        } else if self.target.url.as_str().len() > MAX_URL_LENGTH {
+            Err(RequestError::UrlTooLong)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +160,7 @@ pub struct Schedule {
     pub request: Request,
     /// Identifies the create call, so that a repeat of it is recognised. `None`
     /// after an update, since the schedule is not what that call asked for.
-    pub client_token: Option<String>,
+    pub client_token: Option<ClientToken>,
     pub id: ScheduleId,
     pub created_at: Timestamp,
     /// When the caller gave the present timing. A rate without a start counts
@@ -253,7 +292,7 @@ impl Schedule {
         tenant: Name,
         name: Name,
         request: Request,
-        client_token: Option<String>,
+        client_token: Option<ClientToken>,
         id: ScheduleId,
         first: &FirstRun,
         now: Timestamp,

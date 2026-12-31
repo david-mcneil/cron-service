@@ -12,6 +12,7 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
+use crate::domain::{MAX_AGE_SECONDS, MAX_INPUT_BYTES, MAX_RETRIES, RequestError};
 use crate::service::ServiceError;
 use crate::storage::StorageError;
 use crate::targets::TargetError;
@@ -49,6 +50,7 @@ struct ErrorBody {
 impl From<ServiceError> for ApiError {
     fn from(error: ServiceError) -> Self {
         match &error {
+            ServiceError::Request(error) => Self::Validation(describe(*error)),
             ServiceError::Window(_) => Self::Validation(error.to_string()),
             ServiceError::TargetNotRegistered => Self::Validation(format!(
                 "{error}; register its URL or one above it with POST /targets, and confirm it \
@@ -65,6 +67,24 @@ impl From<ServiceError> for ApiError {
             }
             ServiceError::Internal(cause) => Self::Internal(cause.to_string()),
         }
+    }
+}
+
+/// Names the field of the JSON that has to change.
+fn describe(error: RequestError) -> String {
+    match error {
+        RequestError::InputTooLong => {
+            format!("Target.Input is longer than {MAX_INPUT_BYTES} bytes")
+        }
+        RequestError::UrlTooLong => error.to_string(),
+        RequestError::TooManyRetries => {
+            format!("MaximumRetryAttempts must be at most {MAX_RETRIES}")
+        }
+        RequestError::AgeOutOfRange => format!(
+            "MaximumEventAgeInSeconds must be between {} and {}",
+            MAX_AGE_SECONDS.start(),
+            MAX_AGE_SECONDS.end()
+        ),
     }
 }
 

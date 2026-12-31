@@ -86,7 +86,8 @@ for path, text in code.items():
     if not text.startswith("//! "):
         problems.append(f"{path.relative_to(ROOT)}: does not start with a comment on the file (P-CODE-10)")
 
-# What only some files may know (P-STR-9). A comment may mention it anywhere.
+# What only some files may know (P-STR-9). A comment may mention it anywhere. The
+# names in the JSON count only in texts, because `domain` has types called the same.
 BORDERS = {
     "HTTP": (
         r"\b(?:axum|hyper|hyper_util|reqwest)::|\bStatusCode\b|\bHeader(?:Map|Name|Value)\b"
@@ -117,9 +118,12 @@ for path, text in code.items():
         "" if line.lstrip().startswith("//") else line
         for line in without_tests(text).splitlines()
     ]
+    literals = r'("(?:[^"\\]|\\.)*")|[^\n"]'
+    texts = re.sub(literals, lambda match: match[1] or " ", "\n".join(lines), flags=re.S)
     for what, (pattern, files) in BORDERS.items():
         if not str(file).startswith(files):
-            for number, line in enumerate(lines, 1):
+            places = texts.splitlines() if what == "the JSON of the API" else lines
+            for number, line in enumerate(places, 1):
                 if re.search(pattern, line):
                     problems.append(f"{file}:{number}: knows {what} (P-STR-9)")
     if module in ("config", "dev", "lib", "main", "server"):
