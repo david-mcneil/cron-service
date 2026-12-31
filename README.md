@@ -425,7 +425,7 @@ target/release/cron-service serve --config config.toml
 
 Logs go to standard error, as JSON from `serve` and as plain text from `dev`. `RUST_LOG` sets the level, for example `RUST_LOG=warn`. The default is `info`, which logs:
 
-- **`handled a request`** for each API request except those with an unknown path or an unsupported method, with the tenant if the key was valid, the method, path, status and duration.
+- **`handled a request`** for each API request except those with an unknown path or an unsupported method, with the tenant if the key was valid, the method, path, status and duration. Of the calls that a server refuses (status 401, 429, or 503 with the reason `SERVER_BUSY`), it logs about one a second for each tenant, and one for all callers without a valid key. The metrics count all of them.
 - **`attempted delivery`** for each attempt, with the tenant, schedule, event ID, host of the target, attempt number, outcome, duration and error. The event ID is also sent to the target, so one ID finds the event on both sides.
 - **`the shards of this server changed`**, with the shards that it now has.
 - **`a tenant has more runs today than was agreed`**, with the tenant, once a day (in UTC). The agreed number is 10,000. Nothing is refused beyond it. Each server counts only the runs that it starts itself, so it does not notice a tenant that goes over the number on all servers together and on none alone.

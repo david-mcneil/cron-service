@@ -217,6 +217,37 @@ async fn no_request_makes_a_long_line() {
     assert!(longest < 1000, "{longest}");
 }
 
+/// Being refused is free, so a caller can go on without an end. Everybody else is
+/// logged as before.
+#[tokio::test]
+async fn refused_calls_do_not_fill_the_log() {
+    let (process, url) = start();
+    let client = client();
+    let call = async |key: &str, status: StatusCode| {
+        let request = client.get(format!("{url}/schedules/none"));
+        let answer = request.bearer_auth(key).send().await.unwrap();
+        assert_eq!(answer.status(), status);
+    };
+    for _ in 0..500 {
+        call("wrong", StatusCode::UNAUTHORIZED).await;
+    }
+    for _ in 0..50 {
+        call("dev", StatusCode::NOT_FOUND).await;
+    }
+    let text = logs_of(process);
+    let count = |status: &str| {
+        let lines = text
+            .lines()
+            .filter(|line| line.contains("handled a request"));
+        // The time at the start of a line can have the same digits.
+        let after = lines.filter_map(|line| line.split_once("status"));
+        after.filter(|(_, rest)| rest.contains(status)).count()
+    };
+    // Some seconds may have passed.
+    assert!((10..50).contains(&count("401")), "{text}");
+    assert_eq!(count("404"), 50);
+}
+
 /// Neither keys nor inputs nor the URLs of targets, also at the level that somebody
 /// sets to look for a problem. Whoever knows the URL of a target can often use it.
 #[tokio::test]

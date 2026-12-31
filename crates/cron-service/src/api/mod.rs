@@ -60,6 +60,16 @@ const MAX_BODY_BYTES: usize = 6 * MAX_INPUT_BYTES + 16 * 1024;
 /// and whoever sends it needs no key for that.
 const MAX_LOGGED_PATH: usize = 300;
 
+/// How many refused calls of a tenant are logged, at once and then per second. All
+/// callers without a valid key count as one tenant.
+///
+/// Being refused costs a caller nothing, and no other limit holds for it. Whoever
+/// goes on calling could otherwise fill the logs with thousands of lines a second,
+/// and the queue for them, so that lines about other tenants are lost. The metrics
+/// count every call.
+const LOGGED_REFUSALS_BURST: u32 = 10;
+const LOGGED_REFUSALS_PER_SECOND: f64 = 1.0;
+
 /// More than a process can have files open.
 const MOST_REQUESTS: usize = 1_000_000;
 
@@ -150,6 +160,7 @@ struct Api {
     rate_limits: RateLimits<Name>,
     slots: Arc<Semaphore>,
     tenant_slots: Slots<Name>,
+    logged_refusals: RateLimits<Option<Name>>,
     metrics: Metrics,
 }
 
@@ -175,6 +186,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         service,
         slots: Arc::new(Semaphore::new(settings.max_concurrent_requests)),
         tenant_slots: Slots::new(settings.max_concurrent_requests_per_tenant),
+        logged_refusals: RateLimits::new(LOGGED_REFUSALS_PER_SECOND, LOGGED_REFUSALS_BURST),
         metrics,
     });
     let admit = |access| middleware::from_fn_with_state((api.clone(), access), admit);
@@ -265,7 +277,9 @@ async fn admit(
     let method = request.method().clone();
     let path: String = request.uri().path().chars().take(MAX_LOGGED_PATH).collect();
     let mut tenant = None;
-    let response = match api.check(access, request, &mut tenant) {
+    let checked = api.check(access, request, &mut tenant);
+    let is_logged = checked.is_ok() || api.logged_refusals.try_take(&tenant, started);
+    let response = match checked {
         Ok((request, _slots)) => {
             match tokio::time::timeout(api.request_timeout, next.run(request)).await {
                 Ok(response) => response,
@@ -277,14 +291,16 @@ async fn admit(
     let status = response.status().as_u16();
     let took = started.elapsed();
     api.metrics.request(status, took);
-    tracing::info!(
-        tenant = tenant.as_ref().map(Name::as_str),
-        %method,
-        path,
-        status,
-        duration_ms = took.as_millis() as u64,
-        "handled a request"
-    );
+    if is_logged {
+        tracing::info!(
+            tenant = tenant.as_ref().map(Name::as_str),
+            %method,
+            path,
+            status,
+            duration_ms = took.as_millis() as u64,
+            "handled a request"
+        );
+    }
     response
 }
 

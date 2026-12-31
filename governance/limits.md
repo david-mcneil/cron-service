@@ -94,6 +94,7 @@ All of these hold for each server, except L-API-7. The total of a fleet is the l
 | L-FIX-45 | Characters of the message of an error | `MAX_MESSAGE: usize = 500` | Some messages repeat a part of the request. The answer could otherwise be three times as long as the request. |
 | L-FIX-46 | Length of a host name, and of its parts between two periods | `MAX_HOST_LENGTH: usize = 253`, `MAX_LABEL_LENGTH: usize = 63` | No longer name can be looked up |
 | L-FIX-47 | Size of the first line and the headers of a request | `MAX_HEAD_BYTES: usize = 32 * 1024` | Nobody needs a key to fill this for each of L-API-5. That is 64 MB. |
+| L-FIX-48 | Refused calls that a server logs for one tenant, at once and then per second. All callers without a valid key count as one tenant. | `LOGGED_REFUSALS_BURST: u32 = 10`, `LOGGED_REFUSALS_PER_SECOND: f64 = 1.0` | L-API-3 does not hold for refused calls, so nothing else limits these lines |
 
 These constants are no limits, or only the code notices them. They can change without an engineer: `ACCEPT_PAUSE`, `CHANGE_ATTEMPTS`, `CLEANUP_INTERVAL`, `COUNTED_AT_ONCE`, `DAY`, `DAY_IN_SECONDS`, `DEFAULT_RESULTS`, `DELETED_PER_CALL`, `HANDOVER_CHECK_INTERVAL`, `KEY_PARTS`, `LARGE_INPUT`, `LEFTOVERS_PER_REFRESH`, `LEFTOVER_AFTER`, `MAX_JOIN_AGE`, `MAX_LAST_WRITE`, `MAX_LOGGED_PATH`, `MAX_WAIT`, `MINUTE`, `MIN_CLEANUP`, `MIN_CLEANUP_PAUSE`, `MOST_REQUESTS`, `OTHER_BLOCKING_THREADS`, `SHARDS_IN_USE`.
 
