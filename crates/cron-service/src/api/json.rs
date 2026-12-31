@@ -8,16 +8,14 @@
 //! an error. Ignoring it could deliver an event at a time the caller did not
 //! mean.
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::error::ApiError;
 use super::strict_json;
 use crate::domain::{
-    ClientToken, EventId, ListPosition, Listed, Name, PastRun, Recurrence, Request, RetryPolicy,
-    Rule, Schedule, SchedulePage, State, Target, Timestamp, Timing, Window, Zone, parse_url,
+    ClientToken, EventId, ListPosition, Listed, Name, PastRun, Request, RetryPolicy, Schedule,
+    SchedulePage, State, Target, Timestamp, WrittenTiming, Zone, parse_url,
 };
 use crate::service::Stopped;
 use crate::signing::SigningSecret;
@@ -111,7 +109,7 @@ impl ScheduleRequestBody {
             .transpose()
             .map_err(|error| invalid(format!("ClientToken {error}")))?;
         let request = Request {
-            timing: self.timing(&zone)?,
+            timing: self.timing()?.read(&zone)?,
             zone,
             retry: self.target.retry_policy.to_policy(),
             target: self.target.parse()?,
@@ -119,70 +117,15 @@ impl ScheduleRequestBody {
         Ok((request, client_token))
     }
 
-    /// Puts together what several fields say about when events fire. A field
-    /// that makes no sense with the expression is an error.
-    fn timing(&self, zone: &Zone) -> Result<Timing, ApiError> {
-        let window_minutes = self.flexible_time_window.minutes()?;
-        let expression = &self.schedule_expression;
-        let bounds = [&self.start_date, &self.end_date];
-        if expression.starts_with("at(") {
-            if bounds.into_iter().any(Option::is_some) {
-                return Err(invalid(
-                    "StartDate and EndDate are only allowed with rate and cron expressions",
-                ));
-            }
-            let length = Duration::from_secs(u64::from(window_minutes) * 60);
-            let window = Window::new(parse_at(expression, zone)?, length)
-                .map_err(|error| invalid(error.to_string()))?;
-            return Ok(Timing::Once(window));
-        }
-        let rule = Rule::try_from(expression.clone())
-            .map_err(|error| invalid(format!("ScheduleExpression: {error}")))?;
-        // In UTC whatever the zone, as in EventBridge.
-        let parse_date = |date: &Option<String>| {
-            let parse = |text| {
-                Timestamp::parse_local(text)
-                    .filter(|local| local.second() == 0)
-                    .and_then(|local| Zone::UTC.latest(local))
-                    .ok_or_else(|| {
-                        invalid(
-                            "StartDate and EndDate must have the form yyyy-mm-ddThh:mm:00 and be \
-                             before 9999-12-30. Without an EndDate, a schedule has no end",
-                        )
-                    })
-            };
-            date.as_deref().map(parse).transpose()
-        };
-        Ok(Timing::Recurring(Recurrence {
-            rule,
-            start: parse_date(&self.start_date)?,
-            end: parse_date(&self.end_date)?,
-            window_minutes,
-        }))
+    /// Puts together what several fields say about when events fire.
+    fn timing(&self) -> Result<WrittenTiming, ApiError> {
+        Ok(WrittenTiming {
+            expression: self.schedule_expression.clone(),
+            start: self.start_date.clone(),
+            end: self.end_date.clone(),
+            window_minutes: self.flexible_time_window.minutes()?,
+        })
     }
-}
-
-/// Reads `at(2027-01-05T13:00:00)`. Of a time that comes twice because the
-/// clocks are set back, this is the second one, as for cron expressions.
-fn parse_at(expression: &str, zone: &Zone) -> Result<Timestamp, ApiError> {
-    let local = expression
-        .strip_prefix("at(")
-        .and_then(|rest| rest.strip_suffix(')'))
-        .and_then(Timestamp::parse_local)
-        .filter(|local| local.second() == 0)
-        .ok_or_else(|| {
-            invalid(
-                "ScheduleExpression must have the form at(yyyy-mm-ddThh:mm:00), with a whole \
-                 minute, rate(...) or cron(...)",
-            )
-        })?;
-    zone.latest(local).ok_or_else(|| {
-        invalid(format!(
-            "ScheduleExpression: this time does not exist in {}. The clocks skip it, or it is too \
-             far ahead",
-            zone.name()
-        ))
-    })
 }
 
 impl FlexibleTimeWindow {
@@ -462,21 +405,7 @@ impl From<Schedule> for ScheduleBody {
             target,
             retry,
         } = schedule.request;
-        let format_date = |date: Option<Timestamp>| date.map(Timestamp::format_utc);
-        let (expression, start_date, end_date, window_minutes) = match timing {
-            Timing::Once(window) => (
-                format!("at({})", window.start().format_local(&zone)),
-                None,
-                None,
-                (window.length().as_secs() / 60) as u32,
-            ),
-            Timing::Recurring(recurrence) => (
-                recurrence.rule.into(),
-                format_date(recurrence.start),
-                format_date(recurrence.end),
-                recurrence.window_minutes,
-            ),
-        };
+        let timing = timing.write(&zone);
         let next_attempt = match schedule.progress.state {
             State::Scheduled { due_at } => Some(due_at),
             _ => None,
@@ -497,11 +426,11 @@ impl From<Schedule> for ScheduleBody {
         Self {
             name: schedule.name.into(),
             state,
-            schedule_expression: expression,
+            schedule_expression: timing.expression,
             schedule_expression_timezone: zone.into(),
-            start_date,
-            end_date,
-            flexible_time_window: FlexibleTimeWindow::from_minutes(window_minutes),
+            start_date: timing.start,
+            end_date: timing.end,
+            flexible_time_window: FlexibleTimeWindow::from_minutes(timing.window_minutes),
             target: ScheduleTarget {
                 url: target.url.into(),
                 input: Some(target.input),
@@ -525,10 +454,12 @@ impl From<Schedule> for ScheduleBody {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::domain::Run;
+    use crate::domain::{Run, Timing, Window};
     use crate::test_support::{test_request, test_schedule};
 
     fn valid() -> Value {
@@ -688,7 +619,7 @@ mod tests {
         assert!(parse(&body).unwrap_err().contains("too far ahead"));
         body["ScheduleExpression"] = json!("rate(1 day)");
         body["EndDate"] = json!("9999-12-31T23:59:00");
-        assert!(parse(&body).unwrap_err().contains("Without an EndDate"));
+        assert!(parse(&body).unwrap_err().contains("Without an end"));
         body["EndDate"] = json!("9999-12-29T23:59:00");
         parse(&body).unwrap();
     }

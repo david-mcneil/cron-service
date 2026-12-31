@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
 use crate::domain::{
-    MAX_AGE_SECONDS, MAX_INPUT_BYTES, MAX_RETRIES, Refusal, RequestError, WindowError,
+    MAX_AGE_SECONDS, MAX_INPUT_BYTES, MAX_RETRIES, Refusal, RequestError, TimingError, WindowError,
 };
 use crate::service::ServiceError;
 use crate::storage::StorageError;
@@ -118,6 +118,17 @@ impl From<ServiceError> for ApiError {
             }
             ServiceError::Internal(cause) => Self::Internal(cause.to_string()),
         }
+    }
+}
+
+impl From<TimingError> for ApiError {
+    fn from(error: TimingError) -> Self {
+        let field = match error {
+            TimingError::Expression(_) => "ScheduleExpression",
+            TimingError::DatesOfOneEvent | TimingError::Date => "StartDate and EndDate",
+            TimingError::Window(_) => "FlexibleTimeWindow",
+        };
+        Self::Validation(format!("{field}: {error}"))
     }
 }
 

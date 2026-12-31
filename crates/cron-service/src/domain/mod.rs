@@ -21,6 +21,7 @@ mod retry;
 mod schedule;
 mod target_url;
 mod time;
+mod timing;
 mod window;
 mod zone;
 
@@ -36,11 +37,12 @@ pub use registered_target::{RegisteredTarget, Registration};
 pub use retry::{MAX_AGE_SECONDS, MAX_RETRIES, RetryPolicy, retry_delay};
 pub use schedule::{
     MAX_INPUT_BYTES, PastRun, Progress, Refusal, Request, RequestError, Schedule, State, Target,
-    Timing, Transition,
+    Transition,
 };
 #[cfg(test)]
 pub use schedule::{ReplacedRun, Run};
 pub use target_url::{MAX_URL_LENGTH, parse_url};
 pub use time::Timestamp;
+pub use timing::{Timing, TimingError, WrittenTiming};
 pub use window::{END_MARGIN, Window, WindowError};
 pub use zone::Zone;

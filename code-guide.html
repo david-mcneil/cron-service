@@ -616,6 +616,10 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td>Schedules, their states and <code>apply</code>. Also the limits of what a caller can ask for (<code>check_limits</code>), and what an update does to a schedule (<code>with_timing</code>).</td>
       </tr>
       <tr>
+        <td><a href="crates/cron-service/src/domain/timing.rs"><code>timing.rs</code></a></td>
+        <td>When a schedule runs, once or again and again, and the text in which callers say it: <code>at(…)</code>, <code>rate(…)</code> or <code>cron(…)</code> with a start and an end.</td>
+      </tr>
+      <tr>
         <td><a href="crates/cron-service/src/domain/window.rs"><code>window.rs</code></a></td>
         <td>The window in which a single event may start, and the choice of a moment in it.</td>
       </tr>

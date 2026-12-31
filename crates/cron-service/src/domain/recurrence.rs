@@ -101,7 +101,7 @@ impl TryFrom<String> for Rule {
         } else if let Some(fields) = inside("cron(") {
             Kind::Cron(Cron::parse(fields)?)
         } else {
-            return Err("the expression is neither rate(...) nor cron(...)".to_owned());
+            return Err("the expression is none of at(...), rate(...) and cron(...)".to_owned());
         };
         Ok(Self { text, kind })
     }

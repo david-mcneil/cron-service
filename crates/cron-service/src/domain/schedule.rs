@@ -16,7 +16,7 @@ use url::{Position, Url};
 
 use super::{
     ClaimId, ClientToken, EventId, FirstRun, MAX_AGE_SECONDS, MAX_RETRIES, MAX_URL_LENGTH, Name,
-    Recurrence, RetryPolicy, ScheduleId, Timestamp, Window, WindowError, Zone,
+    Recurrence, RetryPolicy, ScheduleId, Timestamp, Timing, Window, WindowError, Zone,
 };
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -77,13 +77,6 @@ impl Request {
             Ok(())
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Timing {
-    /// One event, at some moment in the window.
-    Once(Window),
-    Recurring(Recurrence),
 }
 
 /// Has one of the first two fields. A request with a window looks as it did
