@@ -2,11 +2,15 @@
 //! while the service still has an event of it to deliver, now or later.
 //!
 //! Without this, a tenant could fill the table, by mistake or on purpose. The
-//! number is not stored anywhere, because then every schedule would cost another
-//! write when it is created and when it finishes. Counting for every create call
-//! would be expensive as well. A server therefore lets a tenant create a tenth of
-//! the limit before it counts. Most tenants never get that far and cost nothing.
-//! In return, a tenant can go over its limit by about a tenth for each server.
+//! schedules are counted in an index that holds only the unfinished ones. No total
+//! is stored, because all servers would have to change it for every schedule. They
+//! would get in each other's way, and the total would be wrong after a server
+//! stopped between writing the schedule and writing the total.
+//!
+//! Counting for every create call would be expensive. A server therefore lets a
+//! tenant create a tenth of the limit before it counts. Most tenants never get
+//! that far and are never counted. In return, a tenant can go over its limit by
+//! about a tenth for each server.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
