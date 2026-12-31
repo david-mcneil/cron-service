@@ -47,7 +47,7 @@ Permission covers what was named, and that one time.
 
 Most code is reviewed by its evidence. A person reads the change itself when it touches:
 
-- `delivery/policy.rs` and `delivery/http.rs`, which keep callers out of the internal network
+- `delivery/policy.rs`, `delivery/request.rs` and `delivery/http.rs`, which keep callers out of the internal network
 - `domain/schedule.rs`, the state machine
 - `storage/encoding.rs`, the stored form
 - `storage/guard.rs`, which keeps the data of tenants from being deleted

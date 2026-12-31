@@ -1,7 +1,8 @@
-//! Builds a server out of its parts, starts it and stops it.
+//! Starts a server on this machine and stops it.
 //!
-//! This is the only file that knows all the parts. Each part is given what it
-//! needs, such as the store and the clock, so tests can give it something else.
+//! `parts` puts the server together. This file gives it what the machine offers,
+//! which is the store that the configuration names, the clock of the system and the
+//! network, and then answers requests until it is told to stop.
 
 use std::io;
 use std::net::SocketAddr;
@@ -15,25 +16,15 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use crate::api;
-use crate::api_keys::ApiKeys;
-use crate::clock::{Clock, SystemClock};
+use crate::clock::SystemClock;
 use crate::config::{Config, ConfigError, StoreConfig};
 use crate::connections;
-use crate::delivery::{self, HttpDelivery};
-use crate::dispatcher::{Dependencies, Dispatcher};
+use crate::delivery::{self, HttpClient, SendRequest};
 use crate::domain::{KeyHash, Name};
-use crate::host_rules::HostRules;
-use crate::metered_store::MeteredStore;
 use crate::metrics::Metrics;
+use crate::parts::{Outside, Parts};
 use crate::random::Random;
-use crate::service::ScheduleService;
-use crate::signing::Signer;
-use crate::storage::{
-    ApiKeyStorage, HostRuleStorage, LeaseStorage, ScheduleStorage, StorageError, TargetStorage,
-    check_access, table_schema,
-};
-use crate::targets::Targets;
+use crate::storage::{StorageError, table_schema};
 
 const MEMORY_TABLE: &str = "schedules";
 
@@ -115,98 +106,47 @@ impl Server {
         Self::assemble(config, store, extras).await
     }
 
-    /// Builds the parts of a server, gives each what it needs, and starts them.
-    /// Every way to start a server leads here.
+    /// Builds a server on what this machine offers, and starts it.
     async fn assemble(
         config: Config,
         store: Arc<dyn KvStore>,
         extras: Extras,
     ) -> Result<Self, StartError> {
-        let metrics = Metrics::new()?;
-        let store: Arc<dyn KvStore> = Arc::new(MeteredStore::new(store, metrics.clone()));
-        // Without this, a server that cannot use the store would look healthy,
-        // and a deployment could replace every working server with one.
-        check_access(store.as_ref()).await?;
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let (listen, max_connections) = (config.listen, config.api.max_connections);
+        let drain_timeout = config.dispatcher.drain_timeout;
+        let client_settings = delivery::Settings {
+            timeout: config.delivery.timeout,
+            max_idle: config.dispatcher.delivery_slots_per_target,
+        };
         let random = Arc::new(Random::from_system());
-        let keys = ApiKeyStorage::new(store.clone());
-        let keys = Arc::new(ApiKeys::load(keys, clock.clone(), random.clone()).await?);
+        let outside = Outside {
+            store,
+            clock: Arc::new(SystemClock),
+            random: random.clone(),
+            metrics: Metrics::new()?,
+        };
+        let parts = Parts::new(config, outside, |policy| {
+            let client = HttpClient::new(&client_settings, policy, random)?;
+            Ok::<_, StartError>(Arc::new(client) as Arc<dyn SendRequest>)
+        });
+        let Parts {
+            router,
+            dispatcher,
+            keys,
+            host_rules,
+        } = parts.await?;
         if let Some((hash, tenant)) = extras.api_key {
             let added = keys.add(hash, tenant).await;
             added.map_err(StartError::DevelopmentKey)?;
         }
-        let host_rules = HostRuleStorage::new(store.clone());
-        let host_rules = HostRules::load(host_rules, clock.clone(), random.clone()).await?;
-        let host_rules = Arc::new(host_rules);
-        let target_policy = Arc::new(config.delivery.target_policy(host_rules.known()));
+        let router = router.merge(extras.routes);
         let (stop, stop_host_rules) = (CancellationToken::new(), CancellationToken::new());
-        let schedules = Arc::new(ScheduleStorage::new(
-            store.clone(),
-            config.delivery.retention,
-        ));
-
-        let drain_timeout = config.dispatcher.drain_timeout;
-        let http = HttpDelivery::new(
-            &delivery::Settings {
-                timeout: config.delivery.timeout,
-                max_idle: config.dispatcher.delivery_slots_per_target,
-            },
-            delivery::Dependencies {
-                policy: target_policy.clone(),
-                signer: Arc::new(Signer::new(config.signing_keys)),
-                clock: clock.clone(),
-                random: random.clone(),
-            },
-        )?;
-        let http = Arc::new(http);
-        let targets = Arc::new(Targets::new(
-            TargetStorage::new(store.clone()),
-            http.clone(),
-            target_policy,
-            config.delivery.require_registered_targets,
-            clock.clone(),
-            random.clone(),
-        ));
-        let service = ScheduleService::new(
-            schedules.clone(),
-            config.api.max_unfinished_schedules,
-            targets.clone(),
-            clock.clone(),
-            random.clone(),
-            metrics.clone(),
-        );
-        let dispatcher = Dispatcher::new(
-            config.dispatcher,
-            Dependencies {
-                schedules,
-                leases: LeaseStorage::new(store),
-                target: http,
-                delivery_timeout: config.delivery.timeout,
-                clock,
-                random,
-                metrics: metrics.clone(),
-            },
-        );
-        let router = api::router(
-            &config.api,
-            api::Dependencies {
-                service,
-                keys: keys.clone(),
-                host_rules: host_rules.clone(),
-                admin_keys: config.admin_keys,
-                targets,
-                metrics,
-            },
-        )
-        .merge(extras.routes);
 
         let listen_error = |source| StartError::Listen {
-            address: config.listen,
+            address: listen,
             source,
         };
-        let listener = TcpListener::bind(config.listen)
-            .await
-            .map_err(listen_error)?;
+        let listener = TcpListener::bind(listen).await.map_err(listen_error)?;
         let address = listener.local_addr().map_err(listen_error)?;
         let version = env!("CARGO_PKG_VERSION");
         tracing::info!(%address, version, "started");
@@ -214,7 +154,7 @@ impl Server {
             listener,
             router,
             connections::Limits {
-                max_connections: config.api.max_connections,
+                max_connections,
                 header_timeout: connections::HEADER_TIMEOUT,
                 write_timeout: connections::WRITE_TIMEOUT,
             },

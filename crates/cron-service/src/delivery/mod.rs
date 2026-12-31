@@ -6,6 +6,7 @@
 mod http;
 mod lookup;
 mod policy;
+mod request;
 
 use std::sync::Arc;
 
@@ -14,11 +15,11 @@ use thiserror::Error;
 
 use crate::domain::Schedule;
 
-pub use http::{
-    Dependencies, HttpDelivery, IDEMPOTENCY_KEY, SCHEDULE_ATTEMPT, SCHEDULE_NAME, SCHEDULE_TIME,
-    Settings,
-};
+pub use http::{HttpClient, Settings};
 pub use policy::{AllowedAddresses, TargetNotAllowed, TargetPolicy};
+pub use request::{
+    HttpDelivery, IDEMPOTENCY_KEY, SCHEDULE_ATTEMPT, SCHEDULE_NAME, SCHEDULE_TIME, SendRequest,
+};
 
 /// Something that can deliver events. Another kind of target, such as a queue,
 /// is another implementation of this trait.

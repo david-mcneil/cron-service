@@ -1,5 +1,4 @@
-//! Sends an event to its target as an HTTP request, and decides what the answer
-//! means.
+//! Sends requests to targets over the network.
 //!
 //! Targets belong to tenants, so some are slow, broken or malicious. Much of
 //! this file makes sure that such a target cannot hold on to connections, open
@@ -14,32 +13,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::dns::{Addrs, Resolve, Resolving};
-use reqwest::header::{CONNECTION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::CONNECTION;
 use reqwest::{Client, Response, StatusCode, redirect, retry};
-use serde::de::IgnoredAny;
 use tokio::time::Instant;
-use url::Url;
+use url::Position;
 
 use super::lookup::{Failed, LookUp, Lookups, look_up};
-use super::{Deliver, DeliveryError, HeldSlots, TargetPolicy};
-use crate::clock::Clock;
-use crate::domain::{Name, Schedule, Target};
+use super::request::{OutgoingRequest, SendRequest};
+use super::{DeliveryError, HeldSlots, TargetPolicy};
 use crate::random::Random;
-use crate::signing::{Message, Signer, SigningSecret};
-
-pub const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
-pub const SCHEDULE_NAME: HeaderName = HeaderName::from_static("x-schedule-name");
-/// The time that the caller asked for, or that the rule of a recurring schedule
-/// gives for this run.
-pub const SCHEDULE_TIME: HeaderName = HeaderName::from_static("x-schedule-time");
-pub const SCHEDULE_ATTEMPT: HeaderName = HeaderName::from_static("x-schedule-attempt");
-/// The names of the next three come from the Standard Webhooks specification.
-/// This one has the same value as [`IDEMPOTENCY_KEY`].
-const WEBHOOK_ID: HeaderName = HeaderName::from_static("webhook-id");
-/// When the attempt was made, in seconds. A target can use it to refuse old
-/// requests that somebody has recorded and sends again.
-const WEBHOOK_TIMESTAMP: HeaderName = HeaderName::from_static("webhook-timestamp");
-const WEBHOOK_SIGNATURE: HeaderName = HeaderName::from_static("webhook-signature");
 
 /// A connection can be used again only once the answer's body has been read.
 /// A target that sends more than this, or takes longer, costs a new connection.
@@ -66,12 +48,9 @@ tokio::task_local! {
     static SLOTS: HeldSlots;
 }
 
-/// Delivers events as HTTP POST requests. A 2xx answer accepts the event.
-pub struct HttpDelivery {
+/// Sends requests over the network.
+pub struct HttpClient {
     client: Client,
-    policy: Arc<TargetPolicy>,
-    signer: Arc<Signer>,
-    clock: Arc<dyn Clock>,
     kept_hosts: KeptHosts,
     lookups: Arc<Lookups>,
 }
@@ -84,34 +63,27 @@ pub struct Settings {
     pub max_idle: usize,
 }
 
-pub struct Dependencies {
-    pub policy: Arc<TargetPolicy>,
-    pub signer: Arc<Signer>,
-    pub clock: Arc<dyn Clock>,
-    pub random: Arc<Random>,
-}
-
-impl HttpDelivery {
-    pub fn new(settings: &Settings, dependencies: Dependencies) -> Result<Self, reqwest::Error> {
-        Self::with_look_up(settings, dependencies, look_up)
+impl HttpClient {
+    /// `policy` decides which addresses a host name may lead to.
+    pub fn new(
+        settings: &Settings,
+        policy: Arc<TargetPolicy>,
+        random: Arc<Random>,
+    ) -> Result<Self, reqwest::Error> {
+        Self::with_look_up(settings, policy, random, look_up)
     }
 
     /// Also takes the function that looks up a host, so that tests need no name
     /// server.
     fn with_look_up(
         settings: &Settings,
-        dependencies: Dependencies,
+        policy: Arc<TargetPolicy>,
+        random: Arc<Random>,
         look_up: LookUp,
     ) -> Result<Self, reqwest::Error> {
-        let Dependencies {
-            policy,
-            signer,
-            clock,
-            random,
-        } = dependencies;
         let lookups = Arc::new(Lookups::new(look_up));
         let resolver = PolicyResolver {
-            policy: policy.clone(),
+            policy,
             lookups: lookups.clone(),
             random,
         };
@@ -131,52 +103,27 @@ impl HttpDelivery {
             .build()?;
         Ok(Self {
             client,
-            policy,
-            signer,
-            clock,
             kept_hosts: KeptHosts::default(),
             lookups,
         })
     }
+}
 
-    /// The secrets with which the target at `url` can check what is sent to it.
-    pub fn secrets(&self, tenant: &Name, url: &Url) -> Vec<SigningSecret> {
-        self.signer.secrets(tenant, url)
-    }
-
-    /// Sends a signed request once.
-    pub async fn send(
+#[async_trait]
+impl SendRequest for HttpClient {
+    async fn send(
         &self,
-        tenant: &Name,
-        target: &Target,
-        id: &str,
-        headers: HeaderMap,
+        request: OutgoingRequest,
         slots: HeldSlots,
-    ) -> Result<(), DeliveryError> {
-        // The URL was checked when the schedule was created, but the operator
-        // may have blocked its host since then. The resolver does not see URLs
-        // that contain an address instead of a name.
-        self.policy
-            .check_url(&target.url)
-            .map_err(|error| DeliveryError::Permanent(error.to_string()))?;
-
-        let message = Message {
-            tenant,
-            url: &target.url,
-            id,
-            sent_at: self.clock.now(),
-            body: &target.input,
-        };
-        let mut request = self
-            .client
-            .post(target.url.clone())
-            .headers(headers)
-            .header(CONTENT_TYPE, content_type(&target.input))
-            .header(WEBHOOK_ID, id)
-            .header(WEBHOOK_TIMESTAMP, message.sent_at.as_seconds())
-            .header(WEBHOOK_SIGNATURE, self.signer.sign(&message))
-            .body(target.input.clone());
-        if !self.kept_hosts.admit(target.host(), Instant::now()) {
+    ) -> Result<StatusCode, DeliveryError> {
+        let OutgoingRequest { url, headers, body } = request;
+        let name = url.host_str().map(str::to_owned);
+        let keeps = self.kept_hosts.admit(
+            &url[Position::BeforeHost..Position::AfterPort],
+            Instant::now(),
+        );
+        let mut request = self.client.post(url).headers(headers).body(body);
+        if !keeps {
             request = request.header(CONNECTION, "close");
         }
         let response = SLOTS
@@ -184,7 +131,7 @@ impl HttpDelivery {
             .await
             .map_err(|error| {
                 if error.is_connect()
-                    && let Some(name) = target.url.host_str()
+                    && let Some(name) = &name
                 {
                     self.lookups.report_unreachable(name);
                 }
@@ -200,28 +147,7 @@ impl HttpDelivery {
             let _ = tokio::time::timeout(MAX_IGNORED_BODY_TIME, discard_body(response)).await;
             drop(slots);
         });
-        classify(status)
-    }
-}
-
-#[async_trait]
-impl Deliver for HttpDelivery {
-    async fn deliver(&self, schedule: &Schedule, slots: HeldSlots) -> Result<(), DeliveryError> {
-        let id = schedule.event_id();
-        let text = |text: String| {
-            let value = HeaderValue::try_from(text);
-            // Names, IDs and times have no characters that a header cannot have.
-            value.map_err(|error| DeliveryError::Permanent(error.to_string()))
-        };
-        let headers = HeaderMap::from_iter([
-            (IDEMPOTENCY_KEY, text(id.to_string())?),
-            (SCHEDULE_NAME, text(schedule.name.to_string())?),
-            (SCHEDULE_TIME, text(schedule.time().to_string())?),
-            (SCHEDULE_ATTEMPT, schedule.progress.attempts.into()),
-        ]);
-        let target = &schedule.request.target;
-        self.send(&schedule.tenant, target, id.as_str(), headers, slots)
-            .await
+        Ok(status)
     }
 }
 
@@ -259,14 +185,6 @@ async fn discard_body(mut response: Response) {
             Some(rest) => left = rest,
             None => return,
         }
-    }
-}
-
-fn content_type(input: &str) -> &'static str {
-    if serde_json::from_str::<IgnoredAny>(input).is_ok() {
-        "application/json"
-    } else {
-        "text/plain; charset=utf-8"
     }
 }
 
@@ -313,28 +231,6 @@ fn kind_of(error: &io::Error) -> io::ErrorKind {
     inner.map_or_else(|| error.kind(), kind_of)
 }
 
-/// Decides whether the target has accepted an event, and if not, whether
-/// another attempt could help.
-fn classify(status: StatusCode) -> Result<(), DeliveryError> {
-    if status.is_success() {
-        return Ok(());
-    }
-    let message = format!("the target answered with status {}", status.as_u16());
-    let temporary = status.is_server_error()
-        || matches!(
-            status,
-            StatusCode::REQUEST_TIMEOUT
-                | StatusCode::CONFLICT
-                | StatusCode::TOO_EARLY
-                | StatusCode::TOO_MANY_REQUESTS
-        );
-    Err(if temporary {
-        DeliveryError::Temporary(message)
-    } else {
-        DeliveryError::Permanent(message)
-    })
-}
-
 /// Drops the addresses of a host that the policy refuses, and mixes the others.
 ///
 /// The check is made on the addresses that the connection will use. Checking
@@ -379,6 +275,7 @@ mod tests {
     use std::net::SocketAddr;
 
     use axum::Router;
+    use axum::http::HeaderMap;
     use axum::response::Redirect;
     use axum::routing::post;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -387,9 +284,9 @@ mod tests {
 
     use super::*;
     use crate::clock::TokioClock;
-    use crate::delivery::AllowedAddresses;
-    use crate::domain::retry_delay;
-    use crate::signing::SigningKey;
+    use crate::delivery::{AllowedAddresses, Deliver, HttpDelivery};
+    use crate::domain::{Schedule, retry_delay};
+    use crate::signing::{Message, Signer, SigningKey};
     use crate::test_support::{name, seconds, test_schedule};
 
     /// Starts a server and returns its address.
@@ -435,13 +332,13 @@ mod tests {
         settings: &Settings,
         look_up: LookUp,
     ) -> HttpDelivery {
-        let dependencies = Dependencies {
-            policy,
-            signer: Arc::new(signer()),
-            clock: Arc::new(TokioClock::starting_at(seconds(5000))),
-            random: random(),
-        };
-        HttpDelivery::with_look_up(settings, dependencies, look_up).unwrap()
+        let client = HttpClient::with_look_up(settings, policy.clone(), random(), look_up);
+        through(Arc::new(client.unwrap()), policy)
+    }
+
+    fn through(client: Arc<HttpClient>, policy: Arc<TargetPolicy>) -> HttpDelivery {
+        let clock = Arc::new(TokioClock::starting_at(seconds(5000)));
+        HttpDelivery::new(client, policy, Arc::new(signer()), clock)
     }
 
     fn signer() -> Signer {
@@ -601,19 +498,25 @@ mod tests {
             post(async move |headers: HeaderMap| sender.send(headers).await.unwrap()),
         );
         let schedule = schedule_to(&serve(router).await);
-        let target = local_target();
+        let settings = Settings {
+            timeout: TEN_SECONDS,
+            max_idle: 10,
+        };
+        let client = HttpClient::with_look_up(&settings, any(), random(), look_up);
+        let client = Arc::new(client.unwrap());
+        let target = through(client.clone(), any());
         let now = Instant::now();
         for number in 0..MAX_KEPT_HOSTS {
-            assert!(target.kept_hosts.admit(&format!("{number}.example"), now));
+            assert!(client.kept_hosts.admit(&format!("{number}.example"), now));
         }
         target.deliver(&schedule, no_slots()).await.unwrap();
         assert_eq!(received.recv().await.unwrap()["connection"], "close");
 
         // The others have not been used for a while and make room.
         let later = now + MAX_IDLE_TIME;
-        assert!(target.kept_hosts.admit("0.example", later));
-        assert!(target.kept_hosts.admit("new.example", later));
-        assert_eq!(target.kept_hosts.0.lock().unwrap().len(), 2);
+        assert!(client.kept_hosts.admit("0.example", later));
+        assert!(client.kept_hosts.admit("new.example", later));
+        assert_eq!(client.kept_hosts.0.lock().unwrap().len(), 2);
         target.deliver(&schedule, no_slots()).await.unwrap();
         assert!(!received.recv().await.unwrap().contains_key("connection"));
     }
@@ -762,27 +665,6 @@ mod tests {
             firsts.insert(addresses[0]);
         }
         assert_eq!(firsts.len(), 2);
-    }
-
-    #[test]
-    fn statuses_decide_whether_to_retry() {
-        let is_temporary = |status: u16| {
-            let status = StatusCode::from_u16(status).unwrap();
-            matches!(classify(status), Err(DeliveryError::Temporary(_)))
-        };
-        for status in [408, 409, 425, 429, 500, 502, 503, 504] {
-            assert!(is_temporary(status), "{status}");
-        }
-        for status in [301, 400, 401, 403, 404, 410, 422] {
-            assert!(!is_temporary(status), "{status}");
-        }
-        assert_eq!(classify(StatusCode::ACCEPTED), Ok(()));
-    }
-
-    #[test]
-    fn the_content_type_depends_on_the_input() {
-        assert_eq!(content_type(r#"{"a":1}"#), "application/json");
-        assert_eq!(content_type("hello"), "text/plain; charset=utf-8");
     }
 
     /// Its addresses may have changed, so a retry asks again. The other attempts of

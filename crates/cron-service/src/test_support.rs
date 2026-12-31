@@ -6,7 +6,7 @@ use std::time::Duration;
 use kv::KvStore;
 
 use crate::clock::TokioClock;
-use crate::delivery::{AllowedAddresses, Dependencies, HttpDelivery, Settings, TargetPolicy};
+use crate::delivery::{AllowedAddresses, HttpClient, HttpDelivery, Settings, TargetPolicy};
 use crate::domain::{
     Name, Progress, Request, RetryPolicy, Schedule, Target, Timestamp, Timing, Window, Zone,
 };
@@ -73,13 +73,9 @@ pub fn test_targets_with(
         timeout: Duration::from_secs(5),
         max_idle: 0,
     };
-    let dependencies = Dependencies {
-        policy: policy.clone(),
-        signer: Arc::new(Signer::new(Vec::new())),
-        clock: clock.clone(),
-        random: random.clone(),
-    };
-    let delivery = HttpDelivery::new(&settings, dependencies).unwrap();
+    let client = HttpClient::new(&settings, policy.clone(), random.clone()).unwrap();
+    let signer = Arc::new(Signer::new(Vec::new()));
+    let delivery = HttpDelivery::new(Arc::new(client), policy.clone(), signer, clock.clone());
     Targets::new(
         TargetStorage::new(store),
         Arc::new(delivery),

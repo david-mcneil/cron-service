@@ -301,7 +301,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     If several servers found the same schedule, only one of these writes succeeds.
     If the answer is lost, read the schedule to see whether the claim was stored.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · claim</code></a></span>
   </li>
-  <li>Send the request, once.<span class="where"><a href="crates/cron-service/src/delivery/http.rs"><code>delivery/http.rs · HttpDelivery::deliver</code></a></span></li>
+  <li>Send the request, once.<span class="where"><a href="crates/cron-service/src/delivery/request.rs"><code>delivery/request.rs · HttpDelivery::deliver</code></a></span></li>
   <li>
     Store the outcome: delivered, failed, or due again later.
     If the caller has updated the schedule in the meantime, store it in the updated one.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · record</code></a></span>
@@ -825,8 +825,12 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td>The trait <code>Deliver</code>, which the dispatcher calls, and the two kinds of failure: worth a retry or not.</td>
       </tr>
       <tr>
+        <td><a href="crates/cron-service/src/delivery/request.rs"><code>request.rs</code></a></td>
+        <td>The request that brings an event, with its headers and signature, and what each answer means (<code>classify</code>).</td>
+      </tr>
+      <tr>
         <td><a href="crates/cron-service/src/delivery/http.rs"><code>http.rs</code></a></td>
-        <td>The HTTP client, and what each answer means (<code>classify</code>).</td>
+        <td>The HTTP client, which sends that request over the network.</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/delivery/policy.rs"><code>policy.rs</code></a></td>
@@ -941,7 +945,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 </div>
 <h3 id="support">Startup and shared files</h3>
 <p>
-  All parts are built and connected in one function, <code>Server::start_with</code>.
+  All parts are built and connected in one function, <code>Parts::new</code>.
 </p>
 <div class="scroll">
   <table style="min-width:680px">
@@ -955,6 +959,10 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <tr>
         <td><a href="crates/cron-service/src/main.rs"><code>main.rs</code></a>, <a href="crates/cron-service/src/server.rs"><code>server.rs</code></a></td>
         <td>The command line, and a server from start to stop.</td>
+      </tr>
+      <tr>
+        <td><a href="crates/cron-service/src/parts.rs"><code>parts.rs</code></a></td>
+        <td>Puts the parts of a server together. The store, the clock, random numbers and the HTTP client are passed in.</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/config.rs"><code>config.rs</code></a>, <a href="crates/cron-service/src/settings.rs"><code>settings.rs</code></a></td>
@@ -1104,7 +1112,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       </tr>
       <tr>
         <td>Change when retries happen</td>
-        <td><a href="crates/cron-service/src/domain/retry.rs"><code>domain/retry.rs</code></a> for the delays, and <a href="crates/cron-service/src/delivery/http.rs"><code>classify</code></a> for which answers are retried.</td>
+        <td><a href="crates/cron-service/src/domain/retry.rs"><code>domain/retry.rs</code></a> for the delays, and <a href="crates/cron-service/src/delivery/request.rs"><code>classify</code></a> for which answers are retried.</td>
       </tr>
       <tr>
         <td>Add or change a setting</td>

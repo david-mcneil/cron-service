@@ -35,6 +35,7 @@ mod host_rules;
 pub mod logs;
 mod metered_store;
 mod metrics;
+mod parts;
 mod random;
 mod rate_limit;
 mod server;
