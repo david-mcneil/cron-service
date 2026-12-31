@@ -1249,6 +1249,111 @@ async fn an_added_server_helps_with_a_backlog() {
     assert!(together * 10 > alone * 18, "{alone}, then {together}");
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Replacing {
+    Nothing,
+    /// A new server starts, and one of the old ones stops 20 seconds later.
+    OneByOne,
+    /// Three new servers start, and the old ones stop at the same time.
+    AllAtOnce,
+    /// A server crashes, and a new one starts a second later. The next one
+    /// crashes 30 seconds after that.
+    AfterCrashes,
+}
+
+/// How long after its time each event started, sorted, while all of three
+/// servers were replaced. Each second, 60 events of different tenants are due.
+async fn lateness_while(replacing: Replacing, seed: u64) -> Vec<Duration> {
+    let world = World::with_target(seed, true, Duration::from_millis(200));
+    for time in 1000..1200 {
+        let service = world.service();
+        let mut request = test_request(seconds(time));
+        request.timing = at_once(time);
+        join_all((0..60).map(async |index| {
+            let tenant = name(&format!("tenant-{time}-{index}"));
+            let created = service.create(tenant, name("event"), request.clone(), None);
+            created.await.unwrap();
+        }))
+        .await;
+    }
+    sleep_until(&world, seconds(940)).await;
+    let start = || world.start_server(large_server());
+    let old = [(); 3].map(|()| start());
+    sleep_until(&world, seconds(1030)).await;
+    let mut new = Vec::new();
+    for (server, stop) in &old {
+        match replacing {
+            Replacing::Nothing => {}
+            Replacing::OneByOne => {
+                new.push(start());
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                stop.cancel();
+            }
+            Replacing::AllAtOnce => {
+                new.push(start());
+                stop.cancel();
+            }
+            Replacing::AfterCrashes => {
+                server.abort();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                new.push(start());
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        }
+    }
+    sleep_until(&world, seconds(1240)).await;
+
+    let mut first = BTreeMap::new();
+    for attempt in world.target.attempts.lock().unwrap().iter() {
+        let late = attempt.started.since(attempt.fire_at);
+        first.entry(attempt.tenant.clone()).or_insert(late);
+    }
+    let mut lateness: Vec<_> = first.into_values().collect();
+    lateness.sort_unstable();
+    lateness
+}
+
+/// Run it with `--nocapture` to see how late the events are.
+#[test]
+fn few_events_are_late_while_servers_are_replaced() {
+    use Replacing::*;
+    // At most this many of 12,000 events start more than a second late, and
+    // none starts later than this many seconds.
+    let expected = [
+        (Nothing, 0, 1),
+        (OneByOne, 150, 7),
+        (AllAtOnce, 150, 7),
+        (AfterCrashes, 1200, 23),
+    ];
+    let check = |(replacing, most, seconds), seed| {
+        let lateness = block_on(lateness_while(replacing, seed));
+        let more_than = |ms| {
+            let limit = Duration::from_millis(ms);
+            lateness.iter().filter(|late| **late > limit).count()
+        };
+        let (tenth, second, worst) = (
+            more_than(100),
+            more_than(1000),
+            lateness[lateness.len() - 1],
+        );
+        println!(
+            "{replacing:?}, seed {seed}: {tenth} over 0.1 s, {second} over 1 s, worst {worst:?}"
+        );
+        assert_eq!(lateness.len(), 12_000, "{replacing:?}, seed {seed}");
+        assert!(
+            second <= most && worst < Duration::from_secs(seconds),
+            "{replacing:?}, seed {seed}"
+        );
+    };
+    std::thread::scope(|scope| {
+        for case in expected {
+            for seed in 1..=3 {
+                scope.spawn(move || check(case, seed));
+            }
+        }
+    });
+}
+
 /// One tenant's slow target must not hold up another tenant's events.
 #[tokio::test(start_paused = true)]
 async fn a_tenant_with_a_backlog_does_not_block_others() {
