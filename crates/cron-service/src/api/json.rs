@@ -145,7 +145,10 @@ impl ScheduleRequestBody {
                     .filter(|local| local.second() == 0)
                     .and_then(|local| Zone::UTC.latest(local))
                     .ok_or_else(|| {
-                        invalid("StartDate and EndDate must have the form yyyy-mm-ddThh:mm:00")
+                        invalid(
+                            "StartDate and EndDate must have the form yyyy-mm-ddThh:mm:00 and be \
+                             before 9999-12-30. Without an EndDate, a schedule has no end",
+                        )
                     })
             };
             date.as_deref().map(parse).transpose()
@@ -175,7 +178,8 @@ fn parse_at(expression: &str, zone: &Zone) -> Result<Timestamp, ApiError> {
         })?;
     zone.latest(local).ok_or_else(|| {
         invalid(format!(
-            "ScheduleExpression: this time does not exist in {}, where the clocks skip it",
+            "ScheduleExpression: this time does not exist in {}. The clocks skip it, or it is too \
+             far ahead",
             zone.name()
         ))
     })
@@ -704,6 +708,19 @@ mod tests {
         assert!(parse(&body).unwrap_err().contains("does not exist"));
         body["ScheduleExpressionTimezone"] = json!("Paris");
         assert!(parse(&body).unwrap_err().contains("Timezone"));
+    }
+
+    /// Callers use the last day that can be written for "never".
+    #[test]
+    fn the_end_of_time_gets_a_message_that_helps() {
+        let mut body = valid();
+        body["ScheduleExpression"] = json!("at(9999-12-31T23:59:00)");
+        assert!(parse(&body).unwrap_err().contains("too far ahead"));
+        body["ScheduleExpression"] = json!("rate(1 day)");
+        body["EndDate"] = json!("9999-12-31T23:59:00");
+        assert!(parse(&body).unwrap_err().contains("Without an EndDate"));
+        body["EndDate"] = json!("9999-12-29T23:59:00");
+        parse(&body).unwrap();
     }
 
     #[test]
