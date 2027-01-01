@@ -5,7 +5,6 @@
 //! difficult part is when clocks change, since some times are then skipped and
 //! others come twice.
 
-use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
 use jiff::ToSpan;
@@ -23,18 +22,29 @@ const WEEKDAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
 /// The six fields `minutes hours day-of-month month day-of-week year`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cron {
-    minutes: BTreeSet<i16>,
-    hours: BTreeSet<i16>,
+    minutes: Values,
+    hours: Values,
     days: DaySet,
-    months: BTreeSet<i16>,
-    years: BTreeSet<i16>,
+    months: Values,
+    years: Values,
 }
 
 /// One of the two fields for days has to be `?`, so only the other one counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DaySet {
-    OfMonth(BTreeSet<i16>),
-    OfWeek(BTreeSet<i16>),
+    OfMonth(Values),
+    OfWeek(Values),
+}
+
+/// The values that a field matches, with a bit for each value that it allows.
+///
+/// A server reads the rule of a recurring schedule from the store for every
+/// event. A `BTreeSet` needed most of the time for that, because `*` alone stands
+/// for 230 years.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Values {
+    allowed: RangeInclusive<i16>,
+    bits: [u128; 2],
 }
 
 impl Cron {
@@ -80,7 +90,7 @@ impl Cron {
     /// hour is not about the time of day, though, and it goes on through both.
     pub fn next_after(&self, after: Timestamp, zone: &Zone) -> Option<Timestamp> {
         let next = self.next_by(after, zone, Zone::latest);
-        if self.hours.len() < 24 {
+        if !self.hours.is_full() {
             return next;
         }
         let next_earliest = self.next_by(after, zone, Zone::earliest);
@@ -112,10 +122,10 @@ impl Cron {
         let (mut date, mut from) = (next_minute.date(), next_minute.time());
         // Ends because the number of years is limited.
         loop {
-            let next_date = if !self.years.contains(&date.year()) {
-                let year = self.years.range(date.year()..).next()?;
-                Date::new(*year, 1, 1).ok()?
-            } else if !self.months.contains(&date.month().into()) {
+            let next_date = if !self.years.contains(date.year()) {
+                let year = self.years.first_from(date.year())?;
+                Date::new(year, 1, 1).ok()?
+            } else if !self.months.contains(date.month().into()) {
                 date.first_of_month().checked_add(1.month()).ok()?
             } else {
                 if self.days.contains(date)
@@ -132,10 +142,10 @@ impl Cron {
     /// The first matching time of a day that is not before `from`.
     fn time_from(&self, from: Time) -> Option<Time> {
         let (from_hour, from_minute) = (i16::from(from.hour()), i16::from(from.minute()));
-        self.hours.range(from_hour..).find_map(|hour| {
-            let first_minute = if *hour == from_hour { from_minute } else { 0 };
-            let minute = self.minutes.range(first_minute..).next()?;
-            let (hour, minute) = (i8::try_from(*hour).ok()?, i8::try_from(*minute).ok()?);
+        self.hours.from(from_hour).find_map(|hour| {
+            let first_minute = if hour == from_hour { from_minute } else { 0 };
+            let minute = self.minutes.first_from(first_minute)?;
+            let (hour, minute) = (i8::try_from(hour).ok()?, i8::try_from(minute).ok()?);
             Time::new(hour, minute, 0, 0).ok()
         })
     }
@@ -144,9 +154,50 @@ impl Cron {
 impl DaySet {
     fn contains(&self, date: Date) -> bool {
         match self {
-            Self::OfMonth(days) => days.contains(&date.day().into()),
-            Self::OfWeek(days) => days.contains(&date.weekday().to_sunday_one_offset().into()),
+            Self::OfMonth(days) => days.contains(date.day().into()),
+            Self::OfWeek(days) => days.contains(date.weekday().to_sunday_one_offset().into()),
         }
+    }
+}
+
+impl Values {
+    fn none(allowed: RangeInclusive<i16>) -> Self {
+        let bits = [0; 2];
+        Self { allowed, bits }
+    }
+
+    /// Which number has the bit of `value`, and the bit itself.
+    fn place(&self, value: i16) -> Option<(usize, u128)> {
+        let place = self.allowed.contains(&value).then_some(value)? - self.allowed.start();
+        let place = usize::try_from(place).ok()?;
+        Some((place / 128, 1 << (place % 128)))
+    }
+
+    fn insert(&mut self, value: i16) {
+        if let Some((number, bit)) = self.place(value)
+            && let Some(bits) = self.bits.get_mut(number)
+        {
+            *bits |= bit;
+        }
+    }
+
+    fn contains(&self, value: i16) -> bool {
+        self.place(value)
+            .is_some_and(|(number, bit)| self.bits.get(number).is_some_and(|bits| bits & bit != 0))
+    }
+
+    /// All that are not below `value`, in order.
+    fn from(&self, value: i16) -> impl Iterator<Item = i16> {
+        let from = value.max(*self.allowed.start());
+        (from..=*self.allowed.end()).filter(|value| self.contains(*value))
+    }
+
+    fn first_from(&self, value: i16) -> Option<i16> {
+        self.from(value).next()
+    }
+
+    fn is_full(&self) -> bool {
+        self.allowed.clone().all(|value| self.contains(value))
     }
 }
 
@@ -157,7 +208,7 @@ fn parse_field(
     text: &str,
     allowed: RangeInclusive<i16>,
     names: &[&str],
-) -> Result<BTreeSet<i16>, String> {
+) -> Result<Values, String> {
     let (lowest, highest) = (*allowed.start(), *allowed.end());
     let number = |text: &str| {
         let named = names
@@ -185,7 +236,7 @@ fn parse_field(
         };
         (!range.is_empty()).then_some((range, step.unwrap_or(1)))
     };
-    let mut values = BTreeSet::new();
+    let mut values = Values::none(allowed.clone());
     for text in text.split(',') {
         let (range, step) = part(text).ok_or_else(|| {
             format!(
@@ -193,7 +244,9 @@ fn parse_field(
                  {lowest} to {highest}, lists, ranges, steps and *"
             )
         })?;
-        values.extend(range.step_by(step as usize));
+        for value in range.step_by(step as usize) {
+            values.insert(value);
+        }
     }
     Ok(values)
 }
@@ -405,6 +458,20 @@ mod tests {
             prop_assert_eq!(found, Timestamp::from_millis(expected * 60_000));
         }
 
+        #[test]
+        fn values_are_a_set(
+            inserted in prop::collection::btree_set(1970i16..=2199, 0..20),
+            value in 1960i16..2210,
+        ) {
+            let mut values = Values::none(1970..=2199);
+            for value in &inserted {
+                values.insert(*value);
+            }
+            prop_assert_eq!(values.contains(value), inserted.contains(&value));
+            prop_assert_eq!(values.first_from(value), inserted.range(value..).next().copied());
+            prop_assert!(!values.is_full());
+        }
+
         /// Compares with trying every minute, near changes of the clocks.
         #[test]
         fn agrees_with_a_search_in_every_zone(
@@ -425,8 +492,8 @@ mod tests {
             let time = |minutes: i64| Timestamp::from_millis(minutes * 60_000);
             let matches = |time: Timestamp| {
                 let local = zone.local(time).unwrap();
-                cron.minutes.contains(&local.minute().into())
-                    && cron.hours.contains(&local.hour().into())
+                cron.minutes.contains(local.minute().into())
+                    && cron.hours.contains(local.hour().into())
                     && (hours == "*" || zone.latest(local) == Some(time))
             };
             let expected = (start + 1..start + 3 * 24 * 60).map(time).find(|t| matches(*t));

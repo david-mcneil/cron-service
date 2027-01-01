@@ -44,7 +44,8 @@ pub struct Rule {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     Rate(Duration),
-    Cron(Cron),
+    /// In a box, because it is much larger than a rate.
+    Cron(Box<Cron>),
 }
 
 /// How a schedule begins once its timing is known.
@@ -99,7 +100,7 @@ impl TryFrom<String> for Rule {
                  hours or days, and at most 366 days",
             )?)
         } else if let Some(fields) = inside("cron(") {
-            Kind::Cron(Cron::parse(fields)?)
+            Kind::Cron(Box::new(Cron::parse(fields)?))
         } else {
             return Err("the expression is none of at(...), rate(...) and cron(...)".to_owned());
         };
