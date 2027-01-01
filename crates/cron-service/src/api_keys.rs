@@ -56,7 +56,7 @@ impl ApiKeys {
         Ok(keys)
     }
 
-    /// Keeps the keys up to date until `stop` is cancelled.
+    /// Keeps the keys up to date until `stop` is canceled.
     ///
     /// If the table cannot be read, the keys stay as they are. Callers could do
     /// nothing without the table anyway.

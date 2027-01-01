@@ -62,7 +62,7 @@ tests = set()
 for text in code.values():
     tests |= set(re.findall(r"#\[(?:tokio::)?test[^\n]*\n(?:\s*#\[[^\n]*\n)*\s*(?:async )?fn (\w+)", text))
     # Tests inside `proptest!` have the same form, and are found as well.
-for name in ("behaviour.md", "principles.md", "proof.md", "limits.md"):
+for name in ("behavior.md", "principles.md", "proof.md", "limits.md"):
     for word in re.findall(r"`([a-z][a-z0-9]*(?:_[a-z0-9]+){2,}|conforms)`", documents[name]):
         if word not in tests:
             problems.append(f"{name}: there is no test {word}")

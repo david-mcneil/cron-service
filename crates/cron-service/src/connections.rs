@@ -50,7 +50,7 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// process has too many files open.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
-/// Serves `router` until `stop` is cancelled, then waits for the requests in
+/// Serves `router` until `stop` is canceled, then waits for the requests in
 /// progress.
 pub async fn serve(listener: TcpListener, router: Router, limits: Limits, stop: CancellationToken) {
     let slots = Arc::new(Semaphore::new(limits.max_connections));

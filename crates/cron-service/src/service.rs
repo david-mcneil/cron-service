@@ -68,7 +68,7 @@ pub enum ServiceError {
     TokenReused,
     #[error("there is no schedule with this name")]
     NotFound,
-    #[error("the schedule cannot be cancelled: {0}")]
+    #[error("the schedule cannot be canceled: {0}")]
     CannotCancel(Refusal),
     #[error("the schedule cannot be updated: {0}")]
     CannotUpdate(Refusal),
@@ -274,9 +274,9 @@ impl ScheduleService {
         Ok(page.await?)
     }
 
-    /// Cancels a schedule. If this succeeds, no attempt starts afterwards.
+    /// Cancels a schedule. If this succeeds, no attempt starts afterward.
     ///
-    /// One that runs once cannot be cancelled while it is being delivered. A
+    /// One that runs once cannot be canceled while it is being delivered. A
     /// recurring one can, and then the attempt in progress is its last.
     pub async fn cancel(&self, tenant: &Name, name: &Name) -> Result<Schedule, ServiceError> {
         self.end(tenant, name, Transition::Cancel).await
@@ -319,7 +319,7 @@ impl ScheduleService {
         })
     }
 
-    /// What cancelling by a tenant and stopping by an operator have in common.
+    /// What canceling by a tenant and stopping by an operator have in common.
     async fn end(
         &self,
         tenant: &Name,
@@ -354,7 +354,7 @@ impl ScheduleService {
                 .await?
                 .ok_or(ServiceError::NotFound)?;
             // The time is taken after the read, which may have been slow.
-            // Otherwise the schedule could seem to have been cancelled before
+            // Otherwise the schedule could seem to have been canceled before
             // an attempt that the read already shows.
             let now = self.clock.now();
             let result = match decide(&stored.schedule, now)? {
@@ -398,10 +398,10 @@ impl ScheduleService {
 }
 
 /// Whether an update may be a repeat of one that did succeed. The event may have
-/// been delivered since. A cancelled one will never be.
+/// been delivered since. A canceled one will never be.
 fn is_repeated_update(current: &Schedule, request: &Request) -> bool {
-    let is_cancelled = matches!(current.progress.state, State::Cancelled { .. });
-    current.request == *request && !is_cancelled
+    let is_canceled = matches!(current.progress.state, State::Cancelled { .. });
+    current.request == *request && !is_canceled
 }
 
 /// Decides whether a create call for an existing schedule is a repeat of the
@@ -681,7 +681,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_repeat_is_recognised_after_the_window_has_closed() {
+    async fn a_repeat_is_recognized_after_the_window_has_closed() {
         let fixture = Fixture::new();
         let first = fixture.create(1000, Some("t")).await.unwrap();
         fixture.clock.set(seconds(5000));
@@ -689,11 +689,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_repeat_does_not_revive_a_cancelled_schedule() {
+    async fn a_repeat_does_not_revive_a_canceled_schedule() {
         let fixture = Fixture::new();
         fixture.create(1000, Some("t")).await.unwrap();
-        let cancelled = fixture.cancel().await.unwrap();
-        assert_eq!(fixture.create(1000, Some("t")).await, Ok(cancelled));
+        let canceled = fixture.cancel().await.unwrap();
+        assert_eq!(fixture.create(1000, Some("t")).await, Ok(canceled));
     }
 
     #[tokio::test]
@@ -729,7 +729,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelling_twice_gives_the_same_answer() {
+    async fn canceling_twice_gives_the_same_answer() {
         let fixture = Fixture::new();
         fixture.create(1000, None).await.unwrap();
         let first = fixture.cancel().await.unwrap();
@@ -739,7 +739,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_schedule_being_delivered_cannot_be_cancelled() {
+    async fn a_schedule_being_delivered_cannot_be_canceled() {
         let fixture = Fixture::new();
         fixture.create(1000, None).await.unwrap();
         fixture.clock.set(seconds(1100));
@@ -948,7 +948,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cancelled_schedule_cannot_be_updated_even_to_what_it_was() {
+    async fn a_canceled_schedule_cannot_be_updated_even_to_what_it_was() {
         let fixture = Fixture::new();
         fixture.create(1000, None).await.unwrap();
         fixture.cancel().await.unwrap();
@@ -971,7 +971,7 @@ mod tests {
             create("acme", &format!("s{index}")).await;
         }
         fixture.clock.set(seconds(1100));
-        // An event that is being delivered. Cancelling it would be refused.
+        // An event that is being delivered. Canceling it would be refused.
         fixture.apply(claim(1200)).await;
         fixture.service.cancel(&acme, &name("s3")).await.unwrap();
 
@@ -1019,8 +1019,8 @@ mod tests {
         assert_eq!(create("acme", 3).await, Ok(ids[3].clone()));
         assert!(create("other", 100).await.is_ok());
 
-        let cancelled = fixture.service.cancel(&name("acme"), &name("s3")).await;
-        assert!(cancelled.is_ok());
+        let canceled = fixture.service.cancel(&name("acme"), &name("s3")).await;
+        assert!(canceled.is_ok());
         // The server does not count again for every call that it refuses.
         assert_eq!(create("acme", MAX_UNFINISHED).await, refused);
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -1042,8 +1042,8 @@ mod tests {
         };
         for index in 0..MAX_STORED {
             let created = create(index).await.unwrap();
-            let cancelled = fixture.service.cancel(&acme, &created).await;
-            assert!(cancelled.is_ok(), "{index}");
+            let canceled = fixture.service.cancel(&acme, &created).await;
+            assert!(canceled.is_ok(), "{index}");
         }
         assert_eq!(create(MAX_STORED).await, Err(ServiceError::TooManyStored));
         // A repeated call creates nothing.

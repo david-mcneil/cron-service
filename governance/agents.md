@@ -7,7 +7,7 @@ Read this file and [terms.md](terms.md) first. Then read the statements in the o
 | ID | You may | On the condition that |
 |---|---|---|
 | A-MAY-1 | Fix code that breaks a written promise | A test shows the defect first |
-| A-MAY-2 | Restructure code | No behaviour, limit or stored form changes |
+| A-MAY-2 | Restructure code | No behavior, limit or stored form changes |
 | A-MAY-3 | Add tests, and correct documents that do not match the code | The code is what agrees with these artifacts |
 | A-MAY-4 | Propose an edit to an artifact | It is separate from the code and marked as a proposal |
 
@@ -52,4 +52,4 @@ Most code is reviewed by its evidence. A person reads the change itself when it 
 - `storage/encoding.rs`, the stored form
 - `storage/guard.rs`, which keeps the data of tenants from being deleted
 - how claims and leases are taken and given up
-- the tests that are named in [behaviour.md](behaviour.md)
+- the tests that are named in [behavior.md](behavior.md)

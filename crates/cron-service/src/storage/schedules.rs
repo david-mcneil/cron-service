@@ -26,7 +26,7 @@ pub struct ScheduleStorage {
     inputs: Inputs,
     /// How long a finished schedule can still be read. Its name stays taken
     /// for as long, so that a late repeat of the create call cannot bring back
-    /// a schedule that has been delivered or cancelled.
+    /// a schedule that has been delivered or canceled.
     pub(super) retention: Duration,
 }
 
@@ -370,7 +370,7 @@ mod tests {
     async fn an_expired_schedule_is_absent_and_its_name_is_free() {
         let (_, storage) = new_storage();
         let finished = Schedule {
-            progress: cancelled("a", 10),
+            progress: canceled("a", 10),
             ..test_schedule("a")
         };
         storage.create(&finished, seconds(10)).await.unwrap();
@@ -393,8 +393,8 @@ mod tests {
             .await
             .unwrap();
         let stored = get(&storage, "a", 0).await.unwrap();
-        storage.update(&stored, cancelled("a", 1)).await.unwrap();
-        let second = storage.update(&stored, cancelled("a", 2)).await;
+        storage.update(&stored, canceled("a", 1)).await.unwrap();
+        let second = storage.update(&stored, canceled("a", 2)).await;
         assert_eq!(second.unwrap_err(), StorageError::Conflict);
     }
 
@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(found, vec![due(&schedule, due_at)]);
 
         let stored = get(&storage, "a", 0).await.unwrap();
-        storage.update(&stored, cancelled("a", 1)).await.unwrap();
+        storage.update(&stored, canceled("a", 1)).await.unwrap();
         assert_eq!(find_due_anywhere(&storage, due_at).await, vec![]);
     }
 
@@ -485,7 +485,7 @@ mod tests {
         overwrite(&store, &schedule, attribute::DUE_SHARD, 1.into()).await;
 
         let stored = get(&storage, "a", 0).await.unwrap();
-        storage.update(&stored, cancelled("a", 1)).await.unwrap();
+        storage.update(&stored, canceled("a", 1)).await.unwrap();
         let item = store.get(&key(&schedule)).await.unwrap().unwrap();
         assert_eq!(item.attributes[attribute::DUE_SHARD], 1.into());
 
@@ -516,7 +516,7 @@ mod tests {
         let stored = get(&storage, "a", 0).await.unwrap();
         assert_eq!(stored.schedule, schedule);
 
-        let updated = storage.update(&stored, cancelled("a", 1)).await.unwrap();
+        let updated = storage.update(&stored, canceled("a", 1)).await.unwrap();
         let read = get(&storage, "a", 1).await.unwrap();
         assert_eq!(read.schedule, updated.schedule);
         assert_eq!(read.schedule.request, schedule.request);

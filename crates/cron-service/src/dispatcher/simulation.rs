@@ -867,7 +867,7 @@ impl Deliver for LingeringTarget {
 }
 
 #[tokio::test(start_paused = true)]
-async fn work_left_behind_by_deliveries_counts_towards_the_limits() {
+async fn work_left_behind_by_deliveries_counts_toward_the_limits() {
     let world = World::new(1, true);
     create_many(&world, "lingering", 500, 1000).await;
     for time in 1000..1060 {

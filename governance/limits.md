@@ -31,7 +31,7 @@ All of these hold for each server, except L-API-7 and L-API-8. The total of a fl
 | L-API-7 | Schedules with work left that one tenant can have, on all servers together | `max_unfinished_schedules = 10000` | One day of L-LOAD-3 can be planned ahead. Each server counts only after it has let a tenant create a tenth of this, so a tenant can go over it by about a tenth for each server. |
 | L-API-8 | Schedules that are stored for one tenant, with the finished ones, on all servers together | `max_stored_schedules = 100000` | L-LOAD-3 with one-time events for the time of L-DEL-11, and L-API-7 on top, are 80,000. The rest is for the days that DynamoDB can take to delete what has expired. Each has at most L-FIX-1, so a tenant can fill about 7 GB. A tenant can go over it like L-API-7. |
 | L-STO-1 | Time for one call to the store | `call_timeout_ms = 2000` | |
-| L-DEL-1 | Time for one attempt, with its connection | `timeout_ms = 10000` | A target that needs longer answers 202 and works afterwards |
+| L-DEL-1 | Time for one attempt, with its connection | `timeout_ms = 10000` | A target that needs longer answers 202 and works afterward |
 | L-DEL-2 | Deliveries in progress | `delivery_slots = 4000` | Each can need a thread and two open files |
 | L-DEL-3 | Deliveries in progress for one tenant | `delivery_slots_per_tenant = 50` | One tenant cannot use all of L-DEL-2 |
 | L-DEL-4 | Deliveries in progress for one host of a tenant | `delivery_slots_per_target = 10` | A slow target leaves room for the tenant's others |

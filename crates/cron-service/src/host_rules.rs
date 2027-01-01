@@ -67,7 +67,7 @@ impl HostRules {
         Ok(rules)
     }
 
-    /// Keeps the rules up to date until `stop` is cancelled. If the table cannot
+    /// Keeps the rules up to date until `stop` is canceled. If the table cannot
     /// be read, they stay as they are.
     pub async fn run(self: Arc<Self>, stop: CancellationToken) {
         let refreshes = async {

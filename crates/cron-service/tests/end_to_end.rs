@@ -197,9 +197,9 @@ async fn failed_events_can_be_listed() {
 }
 
 #[tokio::test]
-async fn a_cancelled_event_is_not_delivered() {
+async fn a_canceled_event_is_not_delivered() {
     let server = TestServer::start().await;
-    // It is due at once, but its target refuses it, so it is cancelled while it
+    // It is due at once, but its target refuses it, so it is canceled while it
     // waits for a retry.
     let body = server.body(0, "orders?status=503&times=100");
     assert!(server.create("a", &body).await.status().is_success());
@@ -217,8 +217,8 @@ async fn a_cancelled_event_is_not_delivered() {
         assert!(started.elapsed() < Duration::from_secs(20));
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let cancelled: Value = cancel().await.json().await.unwrap();
-    assert_eq!(cancelled["State"], "CANCELLED");
+    let canceled: Value = cancel().await.json().await.unwrap();
+    assert_eq!(canceled["State"], "CANCELLED");
 
     // Longer than the wait for any of the first retries.
     let attempts = server.inbox().await.len();
@@ -227,7 +227,7 @@ async fn a_cancelled_event_is_not_delivered() {
 }
 
 #[tokio::test]
-async fn a_repeated_create_call_is_recognised() {
+async fn a_repeated_create_call_is_recognized() {
     let server = TestServer::start().await;
     let mut body = server.body(10, "orders");
     let first: Value = server.create("a", &body).await.json().await.unwrap();
@@ -438,7 +438,7 @@ async fn an_operator_manages_the_keys_of_tenants() {
 /// Without a start date, the first run comes at once, and the next one a minute
 /// later.
 #[tokio::test]
-async fn a_recurring_schedule_goes_on_until_it_is_cancelled() {
+async fn a_recurring_schedule_goes_on_until_it_is_canceled() {
     let server = TestServer::start().await;
     let mut body = server.body(0, "again?status=503&times=1");
     body["ScheduleExpression"] = json!("rate(1 minute)");
@@ -477,8 +477,8 @@ async fn a_recurring_schedule_goes_on_until_it_is_cancelled() {
     assert_ne!(after_run["EventId"], created["EventId"]);
 
     let request = server.request(Method::DELETE, "/schedules/a");
-    let cancelled: Value = request.send().await.unwrap().json().await.unwrap();
-    assert_eq!(cancelled["State"], "CANCELLED");
+    let canceled: Value = request.send().await.unwrap().json().await.unwrap();
+    assert_eq!(canceled["State"], "CANCELLED");
 }
 
 #[tokio::test]

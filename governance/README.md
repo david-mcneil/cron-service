@@ -8,7 +8,7 @@ An **agent** is a program such as Claude Code that reads the repository, changes
 
 | File | What it settles | What keeps it true |
 |---|---|---|
-| [behaviour.md](behaviour.md) | What callers, targets and operators can rely on | Tests named beside each statement |
+| [behavior.md](behavior.md) | What callers, targets and operators can rely on | Tests named beside each statement |
 | [limits.md](limits.md) | How much of everything the service uses or accepts, and why | `check.py` compares each value with the code |
 | [principles.md](principles.md) | How the code has to be built | Tests, lints, `check.py`, and review where nothing else can |
 | [proof.md](proof.md) | What has to pass before a change is accepted, and which test each kind of change needs | The commands in it |
@@ -18,7 +18,7 @@ An **agent** is a program such as Claude Code that reads the repository, changes
 
 [effort.html](https://david-mcneil.github.io/cron-service/governance/effort.html) shows what the work up to one commit went into, in changed lines and in tokens. It is a record, and governs nothing.
 
-If two of them disagree, the order is: behaviour, limits, principles, then the rest. The disagreement is a defect in these files, and an engineer has to settle it.
+If two of them disagree, the order is: behavior, limits, principles, then the rest. The disagreement is a defect in these files, and an engineer has to settle it.
 
 If the code disagrees with an artifact, the code is wrong until an engineer decides otherwise.
 
@@ -45,4 +45,4 @@ An incident goes through the same steps, and starts with a question: which state
 
 They were extracted from a service that already existed: from its code, its tests, its documents, and the choices made while it was built. Most have therefore been followed but never formally agreed. Read them as a first proposal. [decisions.md](decisions.md) separates what an engineer decided from what an agent chose.
 
-`principles.md`, `proof.md` and `agents.md` would serve another service with few changes. `behaviour.md`, `limits.md`, `terms.md` and most of `decisions.md` belong to this one.
+`principles.md`, `proof.md` and `agents.md` would serve another service with few changes. `behavior.md`, `limits.md`, `terms.md` and most of `decisions.md` belong to this one.

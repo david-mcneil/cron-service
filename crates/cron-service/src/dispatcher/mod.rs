@@ -251,7 +251,7 @@ impl Dispatcher {
         self.leases.id()
     }
 
-    /// Runs until `stop` is cancelled, and then until the other servers have
+    /// Runs until `stop` is canceled, and then until the other servers have
     /// taken over and the last deliveries have ended. Dropping the returned
     /// future stops the server and its deliveries on the spot, which loses
     /// nothing.

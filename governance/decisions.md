@@ -16,7 +16,7 @@ What was chosen and what was left out. An agent does not reopen these on its own
 | D-ENG-8 | Deliveries to one host are limited over all tenants together, on each server. | L-DEL-5. A host that is down cannot use all slots. |
 | D-ENG-9 | Waiting events are not written to. | P-REL-11, and a backlog in memory. |
 | D-ENG-10 | The public interface of the Rust library may change at any time. | Only the HTTP API and the stored form have to stay compatible. |
-| D-ENG-11 | The licence is MIT. | |
+| D-ENG-11 | The license is MIT. | |
 | D-ENG-12 | The number of schedules with work left is limited for each tenant. | L-API-7. A tenant cannot fill the table with schedules for later. |
 | D-AGT-8 | Rules for hosts are in the table and take effect within about a minute. They are not in the configuration, and not read for each attempt. | Blocking a host needs no restart, and no attempt waits for the table. |
 | D-AGT-12 | Hosts that the operator allows need no registration. | Services that show nobody what they receive can be used. Every tenant can use every URL there. |
@@ -27,7 +27,7 @@ These were made while building, and explained in the documents. An engineer shou
 
 | ID | Choice | Instead of | Consequence |
 |---|---|---|---|
-| D-AGT-1 | Events can be delivered twice | Losing some after a crash | Targets have to recognise repeats |
+| D-AGT-1 | Events can be delivered twice | Losing some after a crash | Targets have to recognize repeats |
 | D-AGT-2 | The due index is the queue | SQS or another queue | One write stores and queues. The index limits throughput, L-CEIL-1. |
 | D-AGT-3 | After an outage, only the latest missed run is made up for | Making up for all of them | An outage adds little load, and runs are missing |
 | D-AGT-4 | Limits hold for each server | Limits for the whole fleet | No coordination, and totals that depend on the number of servers |

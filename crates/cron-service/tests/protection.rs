@@ -255,7 +255,7 @@ async fn a_tenant_cannot_reach_the_schedules_of_another() {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
-    // The name is free for the other tenant, and cancelling is, too.
+    // The name is free for the other tenant, and canceling is, too.
     let own = later("of globex");
     let (status, created) = server.call(GLOBEX.0, Method::POST, path, Some(&own)).await;
     assert_eq!(status, StatusCode::OK);

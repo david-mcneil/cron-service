@@ -73,7 +73,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       </tr>
       <tr>
         <td>Consistency</td>
-        <td>An answer with status 200 comes after the change has been stored. Whoever reads the schedule by its name afterwards sees it, on every server. Lists come from an index, which can be behind by about a second.</td>
+        <td>An answer with status 200 comes after the change has been stored. Whoever reads the schedule by its name afterward sees it, on every server. Lists come from an index, which can be behind by about a second.</td>
       </tr>
       <tr>
         <td>Calling again</td>
@@ -449,7 +449,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       </tr>
       <tr>
         <th>What it does</th>
-        <td class="wrap">No attempt starts after the answer. An event that runs once cannot be cancelled while it is being sent. A recurring schedule can, and the attempt in progress is then its last.</td>
+        <td class="wrap">No attempt starts after the answer. An event that runs once cannot be canceled while it is being sent. A recurring schedule can, and the attempt in progress is then its last.</td>
       </tr>
       <tr>
         <th>If repeated</th>
@@ -1072,7 +1072,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
 <ul>
   <li><strong>How long a call takes, and how often calls fail.</strong> There are <a href="scale.html#targets">proposed targets</a>, and nobody has agreed to them. No call has been measured on DynamoDB yet.</li>
   <li><strong>That the service survives the loss of its region.</strong> It runs in one.</li>
-  <li><strong>That an event arrives once.</strong> It can arrive twice, for example after a server has crashed. The target recognises it by the <code>EventId</code>.</li>
+  <li><strong>That an event arrives once.</strong> It can arrive twice, for example after a server has crashed. The target recognizes it by the <code>EventId</code>.</li>
   <li><strong>That a tenant is told when an event has failed.</strong> It has to ask, with <code>GET /schedules?State=FAILED</code>.</li>
 </ul>
 </main>

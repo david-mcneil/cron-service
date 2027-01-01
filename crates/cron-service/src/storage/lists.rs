@@ -240,14 +240,14 @@ mod tests {
         let mut other = failed(test_schedule("x"), 25);
         other.tenant = "globex".try_into().unwrap();
         storage.create(&other, seconds(0)).await.unwrap();
-        for name in ["waiting", "cancelled"] {
+        for name in ["waiting", "canceled"] {
             storage
                 .create(&test_schedule(name), seconds(0))
                 .await
                 .unwrap();
         }
-        let stored = get(&storage, "cancelled", 0).await.unwrap();
-        let progress = cancelled("cancelled", 1);
+        let stored = get(&storage, "canceled", 0).await.unwrap();
+        let progress = canceled("canceled", 1);
         storage.update(&stored, progress).await.unwrap();
 
         let list = async |tenant, now, since, limit| {
@@ -436,7 +436,7 @@ mod tests {
 
         for schedule in ["s1", "s2"] {
             let stored = get(&storage, schedule, 0).await.unwrap();
-            let ended = cancelled(schedule, 1);
+            let ended = canceled(schedule, 1);
             storage.update(&stored, ended).await.unwrap();
         }
         assert_eq!(count(Counted::Unfinished, 2000).await, 1003);

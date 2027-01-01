@@ -121,7 +121,7 @@ impl ShardLeases {
         &self.id
     }
 
-    /// Keeps the leases until `stop` is cancelled, and then hands the shards over
+    /// Keeps the leases until `stop` is canceled, and then hands the shards over
     /// to the other servers. Announces in `held` what this server holds, and
     /// drops it when this server has to stop polling.
     pub async fn run(mut self, held: watch::Sender<HeldShards>, stop: &CancellationToken) {

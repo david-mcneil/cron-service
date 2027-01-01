@@ -407,7 +407,7 @@ fn fields_of(objects: &[Value]) -> BTreeSet<String> {
 }
 
 /// How a recurring schedule is shown before its first run, between two attempts,
-/// after a failed run and after it has been cancelled.
+/// after a failed run and after it has been canceled.
 async fn schedules_in_every_state() -> Vec<Value> {
     let mut calls = Calls {
         server: TestServer::start().await,

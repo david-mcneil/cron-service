@@ -1,4 +1,4 @@
-# Behaviour
+# Behavior
 
 What callers, targets and operators can rely on. The [README](../README.md) describes the API in full. This file holds what must not break.
 
@@ -13,7 +13,7 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 | B-DEL-3 | An event is never sent before its time. | `every_promise_holds_despite_faults`, `nothing_starts_before_it_is_due`, `no_sequence_breaks_a_promise_about_a_one_time_event` |
 | B-DEL-4 | An event is never attempted more often than the caller allowed. With no retries allowed, it is attempted at most once. | `every_promise_holds_despite_faults`, `a_claim_counts_as_an_attempt`, `no_sequence_breaks_a_promise_about_a_one_time_event`, `no_sequence_breaks_a_promise_about_a_recurring_schedule` |
 | B-DEL-5 | Every attempt of an event carries the same `Idempotency-Key`. Every run has its own. | `a_failed_delivery_is_retried_with_the_same_event_id`, `sends_the_input_with_identifying_headers` |
-| B-DEL-6 | A one-time event that has been cancelled is not attempted afterwards. | `every_promise_holds_despite_faults`, `a_cancelled_event_is_not_delivered`, `no_sequence_breaks_a_promise_about_a_one_time_event` |
+| B-DEL-6 | A one-time event that has been canceled is not attempted afterward. | `every_promise_holds_despite_faults`, `a_canceled_event_is_not_delivered`, `no_sequence_breaks_a_promise_about_a_one_time_event` |
 | B-DEL-7 | A 2xx answer accepts an event. Status 408, 409, 425, 429 and 5xx and connection errors lead to a retry. Any other answer is final. | `statuses_decide_whether_to_retry`, `slow_and_unreachable_targets_are_temporary_failures` |
 | B-DEL-8 | Events can arrive more than once and in any order. Callers are told so. | Documented, nothing to test |
 | B-DEL-9 | The service never deletes a schedule that has work left, or its input. One that has finished can be read for the time of L-DEL-11, and is deleted after that. | `no_schedule_can_be_deleted`, `no_schedule_with_work_left_can_be_replaced`, `no_schedule_with_work_left_can_expire`, `an_input_that_its_schedule_refers_to_cannot_be_lost`, `an_input_is_kept_for_as_long_as_its_schedule_goes_on` |
@@ -51,10 +51,10 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 
 | ID | Promise | Tests |
 |---|---|---|
-| B-API-1 | Every call can be repeated safely after a timeout or status 503. Creating is recognised by its `ClientToken`. | `a_repeated_create_call_is_recognised`, `an_update_can_be_repeated_after_the_input_was_given_more_time`, `cancelling_twice_gives_the_same_answer`, `a_call_can_be_repeated_after_its_target_was_removed`, `a_schedule_needs_a_url_that_events_can_go_to` |
+| B-API-1 | Every call can be repeated safely after a timeout or status 503. Creating is recognized by its `ClientToken`. | `a_repeated_create_call_is_recognized`, `an_update_can_be_repeated_after_the_input_was_given_more_time`, `canceling_twice_gives_the_same_answer`, `a_call_can_be_repeated_after_its_target_was_removed`, `a_schedule_needs_a_url_that_events_can_go_to` |
 | B-API-2 | Success is reported only after the change has been stored. | Not tested on its own; `every_promise_holds_despite_faults` would find lost schedules |
 | B-API-3 | A server beyond its limits answers 503 at once and stays healthy. A tenant beyond its limits gets 429. | `a_full_server_sheds_load_and_stays_healthy`, `a_tenant_over_its_rate_is_turned_away`, `an_error_says_who_has_too_many_codes_in_progress` |
-| B-API-4 | Unknown fields are errors, so that a misspelt one is noticed. An array in place of an object is an error too, and so is a query on a call that takes none. | `unknown_fields_are_errors`, `an_array_is_no_object`, `a_word_is_a_text`, `a_query_that_a_call_does_not_take_is_an_error` |
+| B-API-4 | Unknown fields are errors, so that a misspelled one is noticed. An array in place of an object is an error too, and so is a query on a call that takes none. | `unknown_fields_are_errors`, `an_array_is_no_object`, `a_word_is_a_text`, `a_query_that_a_call_does_not_take_is_an_error` |
 | B-API-5 | An error says what the caller can do about it, in JSON. | `bad_requests_get_a_clear_answer`, `a_badly_encoded_name_gets_a_json_error` |
 | B-API-6 | Every error has a `Reason`, one for each case in which a client would do something else. A reason keeps its name, its meaning and its status codes. The README lists all of them, and new ones can be added. The wording of a message can change. | `an_error_keeps_its_reason`, and `check.py` for the list |
 | B-API-7 | A URL is used as its caller wrote it. One that would have to be repaired first is an error, and so is one with a host name that cannot be looked up. | `a_url_is_not_repaired`, `a_name_that_cannot_be_looked_up_is_refused` |

@@ -418,7 +418,7 @@ function add(parent, tag, attributes = {}, text) {
 
 const tip = add(document.body, "div", { class: "tip", role: "status" });
 
-// `rows` are pairs of a value and what it is, with the class of its colour.
+// `rows` are pairs of a value and what it is, with the class of its color.
 function showTip(event, title, rows) {
   tip.replaceChildren();
   add(tip, "div", { class: "tip-title" }, title);

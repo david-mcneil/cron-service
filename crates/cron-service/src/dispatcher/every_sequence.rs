@@ -667,7 +667,7 @@ impl Search {
         let is_once = schedule.progress.run.is_none();
         let state = &self.schedule(world.stored).progress.state;
         if is_once && matches!(state, State::Cancelled { .. }) {
-            self.fail(index, "an attempt after its event was cancelled");
+            self.fail(index, "an attempt after its event was canceled");
         }
         let other = &world.servers[1 - server];
         let overlaps = matches!(other, Step::Wait { until, .. } if *until > world.now);

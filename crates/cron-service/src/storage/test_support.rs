@@ -32,7 +32,7 @@ pub async fn get(storage: &ScheduleStorage, name: &str, now: i64) -> Option<Stor
         .unwrap()
 }
 
-pub fn cancelled(name: &str, at: i64) -> Progress {
+pub fn canceled(name: &str, at: i64) -> Progress {
     test_schedule(name)
         .apply(Transition::Cancel, seconds(at))
         .unwrap()

@@ -250,7 +250,7 @@ async fn pages_through_a_partition_in_byte_order(store: &dyn KvStore) {
             .await
             .unwrap();
     }
-    // A neighbouring partition, which must not leak into the results.
+    // A neighboring partition, which must not leak into the results.
     store
         .put(&Key::new("pages2", "a"), note("x"), Condition::Absent)
         .await

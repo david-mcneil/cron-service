@@ -76,7 +76,7 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 | P-CODE-6 | A mistake in the configuration stops the server when it starts. | It shows up during an incident. | `unknown_settings_are_errors`, `zero_limits_are_errors` |
 | P-CODE-7 | Idiomatic Rust, and the plainest form that does the job. | The next reader, person or agent, has to work it out first. | Review |
 | P-CODE-8 | A comment says why, in plain words. It does not repeat the code or tell its history. | Comments that nobody trusts. | Review |
-| P-CODE-9 | A new library needs a reason that is written down, and an MIT or Apache 2.0 licence. | More to update, and more that can be attacked. | `cargo audit` for known problems, review |
+| P-CODE-9 | A new library needs a reason that is written down, and an MIT or Apache 2.0 license. | More to update, and more that can be attacked. | `cargo audit` for known problems, review |
 | P-CODE-10 | Every `.rs` file starts with a comment that says what the file is for and why it exists. It is written for an engineer who is new to the team, and uses the words of [terms.md](terms.md). | The reader has to work out the purpose of a file from its code. | `check.py` that there is one, review of what it says |
 | P-CODE-11 | A function that other modules call has a comment that says what it is for in the service and, where that helps, who needs it. The comment uses the words of [terms.md](terms.md). Constructors, getters, conversions, helpers for tests and private functions need one only if the name leaves something open. | The reader has to go through the callers of a function to learn why it exists. | Review |
 | P-CODE-12 | A lint is silenced with `#[expect]` and a reason, and never with `#[allow]`. | A lint stays silenced after its cause is gone, and nobody knows why it was. | `clippy`, which also reports an `#[expect]` that is not needed any more |
@@ -92,6 +92,6 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 | P-OPS-2 | Metrics have no label for the tenant. Logs name the tenant. | The number of time series grows with the number of tenants. | Review |
 | P-OPS-3 | A warning is handled by the service. An error needs a person. | Alerts that nobody reads. | Review |
 | P-OPS-4 | A number in a document says whether it was measured, simulated or calculated. | Plans that rest on guesses. | Review |
-| P-OPS-5 | In a drawing, each shape, colour and type of line stands for one kind of thing, and a legend below the drawing explains it. | Readers guess whether a box is a server, a task or data. | `governance/check.py`, review |
+| P-OPS-5 | In a drawing, each shape, color and type of line stands for one kind of thing, and a legend below the drawing explains it. | Readers guess whether a box is a server, a task or data. | `governance/check.py`, review |
 
 The reliability principles are taken from the Reliable Services series. The [architecture](https://david-mcneil.github.io/cron-service/architecture.html#principles) compares the service with all of them.

@@ -177,7 +177,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-a"/></svg>Call on the API path</li>
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r"/></svg>Call on the delivery path</li>
   </ul>
-  <figcaption>The parts of the code. The colours are the same in every drawing on this page.</figcaption>
+  <figcaption>The parts of the code. The colors are the same in every drawing on this page.</figcaption>
 </figure>
 <p>
   If you read only one file, read <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>.
@@ -265,7 +265,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     The words on the arrows are the variants of <code>Transition</code> in <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>.
     Not drawn: a <code>Claim</code> on an event that is too old or out of attempts, which leads to <code>Failed</code>.
     A recurring schedule goes back to <code>Scheduled</code> for its next run where the drawing shows <code>Delivered</code> or <code>Failed</code>, as long as there is a next run.
-    It can also be cancelled while it is <code>Delivering</code>.
+    It can also be canceled while it is <code>Delivering</code>.
     <code>Stop</code>, by an operator, leads to <code>Cancelled</code> from <code>Scheduled</code> and <code>Delivering</code>.
     An update by the caller is not one of them.
     It replaces the request, and also starts the schedule again if the times have changed.
@@ -310,7 +310,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 </ol>
 <p>
   The other requests take the same way.
-  Updating, cancelling and stopping all have to read a schedule, decide, and write it, and to start again if somebody else has changed it in between.
+  Updating, canceling and stopping all have to read a schedule, decide, and write it, and to start again if somebody else has changed it in between.
   One function does that for all three, <a href="crates/cron-service/src/service.rs"><code>ScheduleService::change</code></a>.
   Each of them passes it only the decision.
 </p>
@@ -1129,7 +1129,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       </tr>
       <tr>
         <td><a href="crates/try-it/src/store.rs"><code>store.rs</code></a>, <a href="crates/try-it/src/targets.rs"><code>targets.rs</code></a></td>
-        <td>A store that can be slow or fail, and the targets with their behaviour.</td>
+        <td>A store that can be slow or fail, and the targets with their behavior.</td>
       </tr>
       <tr>
         <td><a href="crates/try-it/src/contents.rs"><code>contents.rs</code></a></td>
@@ -1340,7 +1340,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 <p>
   These are the third-party libraries that the code uses directly.
   The versions are in <a href="Cargo.lock"><code>Cargo.lock</code></a>.
-  All of them can be used under the MIT licence or the Apache 2.0 licence.
+  All of them can be used under the MIT license or the Apache 2.0 license.
 </p>
 <div class="scroll">
   <table style="min-width:760px">

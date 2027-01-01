@@ -93,7 +93,7 @@ impl GuardedStore {
         version: &Version,
     ) -> Result<Version, KvError> {
         let is_removed = |name| changes.get(name) == Some(&None);
-        // Whether the item has it afterwards, if it changes.
+        // Whether the item has it afterward, if it changes.
         let has = |name| changes.get(name).map(Option::is_some);
         let keeps_to_one = matches!(
             (has(attribute::DUE_AT), has(attribute::EXPIRES_AT)),
@@ -205,7 +205,7 @@ mod tests {
         assert!(matches!(replaced, Err(KvError::Invalid(_))), "{replaced:?}");
 
         let stored = get(&storage, "a", 0).await.unwrap();
-        storage.update(&stored, cancelled("a", 0)).await.unwrap();
+        storage.update(&stored, canceled("a", 0)).await.unwrap();
         assert!(replace().await.is_ok());
     }
 

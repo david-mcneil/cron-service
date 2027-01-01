@@ -63,7 +63,7 @@ async fn servers_that_start_together_can_all_create_the_table() {
     assert_eq!(first.refuses_deletion().await, Ok(true));
 }
 
-/// As if the process that created the table had stopped right afterwards.
+/// As if the process that created the table had stopped right afterward.
 #[tokio::test]
 #[ignore = "needs DynamoDB Local"]
 async fn expiry_is_turned_on_for_a_table_that_already_exists() {

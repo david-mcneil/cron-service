@@ -166,7 +166,7 @@ async fn the_largest_input_fits_however_it_is_escaped() {
 }
 
 /// A `ClientToken` in the URL would otherwise be ignored, and a repeated call would
-/// not be recognised.
+/// not be recognized.
 #[tokio::test]
 async fn a_query_that_a_call_does_not_take_is_an_error() {
     let (_server, url) = start("").await;

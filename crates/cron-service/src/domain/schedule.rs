@@ -154,7 +154,7 @@ pub struct Schedule {
     pub tenant: Name,
     pub name: Name,
     pub request: Request,
-    /// Identifies the create call, so that a repeat of it is recognised. `None`
+    /// Identifies the create call, so that a repeat of it is recognized. `None`
     /// after an update, since the schedule is not what that call asked for.
     pub client_token: Option<ClientToken>,
     pub id: ScheduleId,
@@ -356,7 +356,7 @@ impl Schedule {
                 Ok(progress.with_state(State::Cancelled { at: now }))
             }
             // The target may have the event already, so it would be wrong to
-            // tell the caller that it was cancelled.
+            // tell the caller that it was canceled.
             (State::Delivering { .. }, Transition::Cancel) => Err(Refusal::DeliveryInProgress),
             // The caller repeated a cancellation that had worked.
             (State::Cancelled { .. }, Transition::Cancel | Transition::Stop) => {
@@ -371,7 +371,7 @@ impl Schedule {
 
     /// Returns the progress after the attempt with the claim `claim_id` has ended
     /// with `outcome`. `None` if that no longer matters, because the claim has run
-    /// out and somebody else has gone on, or the schedule was cancelled.
+    /// out and somebody else has gone on, or the schedule was canceled.
     ///
     /// An update can have changed the times during the attempt. Its run is over
     /// then, however the attempt went.
@@ -486,7 +486,7 @@ impl Schedule {
     }
 
     /// Sent with every attempt of the present run, so that the receiver can
-    /// recognise repeats. Every run has another one, also if an update starts
+    /// recognize repeats. Every run has another one, also if an update starts
     /// the next one within the same second.
     pub fn event_id(&self) -> EventId {
         match &self.progress.run {
@@ -899,7 +899,7 @@ mod tests {
         };
         let delivered = State::Delivered { at: now };
         let failed = State::Failed { at: now };
-        let cancelled = State::Cancelled { at: now };
+        let canceled = State::Cancelled { at: now };
 
         use Refusal::*;
         let table = [
@@ -910,8 +910,8 @@ mod tests {
                     Err(NotDelivering),
                     Err(NotDelivering),
                     Err(NotDelivering),
-                    Ok(cancelled.clone()),
-                    Ok(cancelled.clone()),
+                    Ok(canceled.clone()),
+                    Ok(canceled.clone()),
                 ],
             ),
             (
@@ -921,8 +921,8 @@ mod tests {
                     Err(NotDelivering),
                     Err(NotDelivering),
                     Err(NotDelivering),
-                    Ok(cancelled.clone()),
-                    Ok(cancelled.clone()),
+                    Ok(canceled.clone()),
+                    Ok(canceled.clone()),
                 ],
             ),
             (
@@ -933,7 +933,7 @@ mod tests {
                     Ok(retry.clone()),
                     Ok(failed.clone()),
                     Err(DeliveryInProgress),
-                    Ok(cancelled.clone()),
+                    Ok(canceled.clone()),
                 ],
             ),
             (
@@ -944,7 +944,7 @@ mod tests {
                     Ok(retry),
                     Ok(failed),
                     Err(DeliveryInProgress),
-                    Ok(cancelled.clone()),
+                    Ok(canceled.clone()),
                 ],
             ),
             (
@@ -1258,13 +1258,13 @@ mod tests {
     }
 
     #[test]
-    fn a_recurring_schedule_can_be_cancelled_during_a_run() {
+    fn a_recurring_schedule_can_be_canceled_during_a_run() {
         let running = after(&recurring(), claim(), NOW + 5);
-        let cancelled = after(&running, Transition::Cancel, NOW + 6);
+        let canceled = after(&running, Transition::Cancel, NOW + 6);
         let at = seconds(NOW + 6);
-        assert_eq!(cancelled.progress.state, State::Cancelled { at });
+        assert_eq!(canceled.progress.state, State::Cancelled { at });
         assert_eq!(
-            cancelled.apply(Transition::Accept, at),
+            canceled.apply(Transition::Accept, at),
             Err(Refusal::Finished)
         );
     }
@@ -1450,9 +1450,9 @@ mod tests {
         let other = ClaimId::from("old".to_owned());
         let at = seconds(NOW + 9);
         assert_eq!(updated.end_attempt(&other, Transition::Accept, at), None);
-        let cancelled = after(&updated, Transition::Cancel, NOW + 8);
-        assert_eq!(cancelled.progress.replaced, None);
-        assert_eq!(cancelled.end_attempt(&new, Transition::Accept, at), None);
+        let canceled = after(&updated, Transition::Cancel, NOW + 8);
+        assert_eq!(canceled.progress.replaced, None);
+        assert_eq!(canceled.end_attempt(&new, Transition::Accept, at), None);
     }
 
     #[test]

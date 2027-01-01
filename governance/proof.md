@@ -19,7 +19,7 @@ GitHub runs all of these for every push to `main` and every pull request, and `c
 
 | ID | If the change touches | It also needs |
 |---|---|---|
-| T-KIND-1 | A promise in [behaviour.md](behaviour.md) | A test that fails without the change, named beside the promise |
+| T-KIND-1 | A promise in [behavior.md](behavior.md) | A test that fails without the change, named beside the promise |
 | T-KIND-2 | `dispatcher`, or claims and leases | Simulations with at least 40 seeds that were not used before, for both `every_promise_holds_despite_faults` and `recurring_schedules_run_every_time_despite_faults`. If the steps of `worker` change, the same change in `every_sequence.rs`. |
 | T-KIND-3 | The state machine | `every_transition_has_an_answer_in_every_state` extended for the new transition or state |
 | T-KIND-4 | The stored form | A test that reads what the previous release wrote |

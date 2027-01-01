@@ -129,7 +129,7 @@ Where clocks change, a `cron` rule follows the clocks of its time zone:
 - **Runs of one schedule never overlap.** When the next run fires, retries of the one before it stop. If an attempt is still in progress at that moment, the next run waits for it.
 - **Missed runs are not all made up.** After an outage, the service makes up the latest one, unless it is older than `MaximumEventAgeInSeconds`, and leaves out the others. The logs and `cron_runs_left_out_total` say how many.
 - **A failed run does not end the schedule.** `LastRun` in `GET /schedules/{Name}` shows how the previous run ended. `GET /schedules?State=FAILED` lists only schedules that have ended, so a recurring one is listed only if its very last run failed.
-- **A schedule can be cancelled at any time.** An attempt that is in progress can still reach its target.
+- **A schedule can be canceled at any time.** An attempt that is in progress can still reach its target.
 - **It ends after its last run,** if the rule or `EndDate` has one. It can then be read for 7 days.
 
 ### Updating a schedule
@@ -139,7 +139,7 @@ Where clocks change, a `cron` rule follows the clocks of its time zone:
 - **If the times stay the same** (the expression, its time zone, the window and `StartDate`), the present run goes on. `EndDate` may change, but not to a time before that run. An event that is waiting for a retry is sent with the new target, input and retry policy, and its attempts so far count.
 - **If the times change,** the present run gets no further attempts, and the schedule starts again with the new times. A run whose time has come and that has not started, for example because it waits for its moment in the window, is then left out. The logs and `cron_runs_left_out_total` say so. A `rate` without a `StartDate` runs at once. If an attempt is in progress, the first new run waits until that attempt must have ended, which can take 30 seconds. `LastRun` shows how that attempt went.
 - **The `EventId` of a one-time event stays,** also if its time changes. A target that has handled the event ignores it if it comes again after an update. A recurring schedule has another `EventId` for each run. It keeps the present one if its times stay the same.
-- **Status 409** means that the schedule has finished or was cancelled, or that a one-time event is being delivered at this moment.
+- **Status 409** means that the schedule has finished or was canceled, or that a one-time event is being delivered at this moment.
 
 ### Listing schedules
 
@@ -221,7 +221,7 @@ A POST with `Input` as its body and these headers:
 
 A 2xx answer accepts the event. Status 408, 409, 425, 429 and 5xx, and connection errors, lead to a retry. Any other answer is final. **An event can arrive more than once**, so a target should ignore an `Idempotency-Key` that it has already handled.
 
-**A target has 10 seconds to answer.** The time covers the whole attempt, including the connection, which has to be made within 3 seconds. After that the service closes the connection, and the attempt counts as failed and is made again like any other. The target may still be working on the event at that moment, so one that needs longer should store the event, answer with status 202 at once, and do the work afterwards. The operator can change the limit for all targets with `delivery.timeout_ms`.
+**A target has 10 seconds to answer.** The time covers the whole attempt, including the connection, which has to be made within 3 seconds. After that the service closes the connection, and the attempt counts as failed and is made again like any other. The target may still be working on the event at that moment, so one that needs longer should store the event, answer with status 202 at once, and do the work afterward. The operator can change the limit for all targets with `delivery.timeout_ms`.
 
 ### Checking that an event is genuine
 
@@ -468,7 +468,7 @@ Warnings are problems that the service handles itself, such as a store call that
 | Many attempts fail: `cron_attempts_total` with `retried` or `failed` | `host` and `error` in the lines `attempted delivery` | One host: its operator has to look. Many hosts at once: the network of the service, or its name server. |
 | Events are given up without an attempt: `cron_attempts_total{outcome="expired"}` | Whether events start late, see above | They waited longer than the age or the window that their caller allows. |
 | An event did not arrive | `GET /schedules/{Name}`, then its `EventId` in the log | `SCHEDULED` with an error waits for the next attempt. `FAILED` has given up. `DELIVERED` means that the target answered with a status from 200 to 299. |
-| An event arrived twice | Both have the same event ID | This is possible after a crash, or when the outcome of an attempt could not be stored. The log has two lines `attempted delivery`, or a warning in place of one. Targets have to recognise repeats. |
+| An event arrived twice | Both have the same event ID | This is possible after a crash, or when the outcome of an attempt could not be stored. The log has two lines `attempted delivery`, or a warning in place of one. Targets have to recognize repeats. |
 | Runs are missing: `cron_runs_left_out_total` grows | Its `reason` | `behind`: the service was down or late, and only the latest missed run is made up for. `update`: the caller changed the times. |
 | Callers get status 503 | `cron_store_call_seconds`, and the number of requests | The store fails, or more than `max_concurrent_requests` were in progress. |
 | Callers get status 429 | `tenant` in the lines `handled a request` | This tenant is over its limits, and the others are not affected. To end what it has scheduled, [stop it](#stopping-a-tenant). |

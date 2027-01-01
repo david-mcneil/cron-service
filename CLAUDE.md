@@ -6,7 +6,7 @@ Before you change anything:
 
 1. Read [`governance/agents.md`](governance/agents.md). It says what you may do alone, when to ask first, and what to report.
 2. Read [`governance/terms.md`](governance/terms.md), and use its words in code, comments, logs and documents.
-3. Find the statements that your task touches in [`behaviour.md`](governance/behaviour.md), [`limits.md`](governance/limits.md) and [`principles.md`](governance/principles.md), and name them by their IDs.
+3. Find the statements that your task touches in [`behavior.md`](governance/behavior.md), [`limits.md`](governance/limits.md) and [`principles.md`](governance/principles.md), and name them by their IDs.
 
 [`architecture.html`](architecture.html) explains how the running system works, and [`code-guide.html`](code-guide.html) where that is in the code. [`api.html`](api.html) is what callers can rely on.
 

@@ -107,7 +107,7 @@ svg{display:block;width:100%;height:auto;overflow:visible}svg text{font-family:i
 <p id="reading"></p>
 <figure>
   <h3>Written tokens in each phase</h3>
-  <p class="sub">Coloured by purpose.</p>
+  <p class="sub">Colored by purpose.</p>
   <div id="tokenPhases"></div>
 </figure>
 <p id="doing"></p>
@@ -116,7 +116,7 @@ svg{display:block;width:100%;height:auto;overflow:visible}svg text{font-family:i
 <ul>
   <li><strong>Lines are a rough measure of effort.</strong> A hard decision can end in one line. Lines that were added and later removed count twice.</li>
   <li><strong>Explanation and governance are counted by file.</strong> Code, tests and scripts are counted by the purpose of their commit.</li>
-  <li><strong>The purpose of a commit is a judgement,</strong> made by the agent that wrote the code, from the message of the commit. Where a commit had several, its lines are divided by estimate. The first commit is the largest: it counts as 60% features and 40% handling of failures.</li>
+  <li><strong>The purpose of a commit is a judgment,</strong> made by the agent that wrote the code, from the message of the commit. Where a commit had several, its lines are divided by estimate. The first commit is the largest: it counts as 60% features and 40% handling of failures.</li>
   <li><strong>"Corrects a defect"</strong> means that the message says what was wrong before. Defects that were found and fixed before a commit do not show.</li>
   <li><strong>The division of tokens is an estimate.</strong> The transcripts have the time and the size of each answer, and the files that it named. An answer counts for the commits that came next. If it named files that these commits changed, it counts for the purpose of those files. This holds for 54% of the tokens. The other answers are divided like the changed lines of these commits.</li>
   <li><strong>Left out:</strong> <code>Cargo.lock</code>, and one commit that only changed the line breaks of the HTML pages.</li>
@@ -263,7 +263,7 @@ function add(parent, tag, attributes = {}, text) {
 
 const tip = add(document.body, "div", { class: "tip", role: "status" });
 
-// `rows` are pairs of a value and what it is, with the class of its colour.
+// `rows` are pairs of a value and what it is, with the class of its color.
 function showTip(event, title, rows) {
   tip.replaceChildren();
   add(tip, "div", { class: "tip-title" }, title);
