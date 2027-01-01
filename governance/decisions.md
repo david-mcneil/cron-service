@@ -18,6 +18,7 @@ What was chosen and what was left out. An agent does not reopen these on its own
 | D-ENG-10 | The public interface of the Rust library may change at any time. | Only the HTTP API and the stored form have to stay compatible. |
 | D-ENG-11 | The license is MIT. | |
 | D-ENG-12 | The number of schedules with work left is limited for each tenant. | L-API-7. A tenant cannot fill the table with schedules for later. |
+| D-ENG-13 | One process takes calls of the API and sends events, unless it is told to do only one of the two. | B-OPS-10. All that the two have to tell each other goes through the table. |
 | D-AGT-8 | Rules for hosts are in the table and take effect within about a minute. They are not in the configuration, and not read for each attempt. | Blocking a host needs no restart, and no attempt waits for the table. |
 | D-AGT-12 | Hosts that the operator allows need no registration. | Services that show nobody what they receive can be used. Every tenant can use every URL there. |
 

@@ -8,7 +8,7 @@ Before you change anything:
 2. Read [`governance/terms.md`](governance/terms.md), and use its words in code, comments, logs and documents.
 3. Find the statements that your task touches in [`behavior.md`](governance/behavior.md), [`limits.md`](governance/limits.md) and [`principles.md`](governance/principles.md), and name them by their IDs.
 
-[`architecture.html`](architecture.html) explains how the running system works, and [`code-guide.html`](code-guide.html) where that is in the code. [`api.html`](api.html) is what callers can rely on.
+[`architecture.html`](architecture.html) explains how the running system works, and [`code-guide.html`](code-guide.html) where that is in the code. [`api.html`](api.html) is what callers can rely on, and [`openapi.json`](openapi.json) describes the same for tools.
 
 Before you say that a change is finished, run these. [`governance/proof.md`](governance/proof.md) lists what some kinds of change need as well.
 

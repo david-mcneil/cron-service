@@ -4,6 +4,7 @@ The words of this service. Code, logs, documents and conversations use them with
 
 | Term | Meaning | In the code |
 |---|---|---|
+| API server | A server that only takes calls of the API | `Role::Api` |
 | Attempt | One request to a target, with its outcome | `attempts` |
 | Backlog | The events that a server has found and not started | `Backlog` |
 | Claim | The right of one server to make one attempt, for a limited time | `Transition::Claim`, `ClaimId` |
@@ -31,3 +32,4 @@ The words of this service. Code, logs, documents and conversations use them with
 | Tenant | A customer of the service. Its API keys give access to its own schedules only. | `Name` |
 | Transition | Something that happens to a schedule and changes its progress, such as a claim or the end of an attempt | `Transition` |
 | Window | The time in which the caller allows an event to start | `Window` |
+| Worker | A server that only sends events | `Role::Worker` |
