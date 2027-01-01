@@ -72,7 +72,7 @@ pub fn config(port: u16) -> Result<Config, ConfigError> {
         max_connections = 2000
         max_concurrent_requests = 2001
         max_concurrent_requests_per_tenant = 2000
-        max_unfinished_schedules = 1000000
+        max_runs_per_day = 1000000000
         max_stored_schedules = 1000000
         "#
     ))

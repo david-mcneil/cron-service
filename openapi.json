@@ -1144,7 +1144,7 @@
                 }
               }
             },
-            "description": "TARGET_NOT_ALLOWED, TARGET_NOT_REGISTERED, TIME_HAS_PASSED, or what any call can get"
+            "description": "TARGET_NOT_ALLOWED, TARGET_NOT_REGISTERED, TIME_HAS_PASSED, TOO_MANY_SCHEDULES, or what any call can get"
           },
           "404": {
             "content": {

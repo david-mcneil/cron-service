@@ -299,8 +299,8 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   </li>
   <li>Check that the window is still open, or that the rule has a time to come, pick a moment in the window, and build a <code>Schedule</code>.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a></span></li>
   <li>
-    Check that the tenant does not have too many schedules with work left, and not too many stored ones together with those that have finished.
-    A server counts them only now and then.<span class="where"><a href="crates/cron-service/src/service/allowances.rs"><code>service/allowances.rs · Allowances::take</code></a> and <a href="crates/cron-service/src/storage/lists.rs"><code>storage/lists.rs · count</code></a></span>
+    Check that the schedules of the tenant with work left do not have too many runs in a day, and that there are not too many stored ones together with those that have finished.
+    A server counts only now and then.<span class="where"><a href="crates/cron-service/src/service/allowances.rs"><code>service/allowances.rs · Allowances::take</code></a> and <a href="crates/cron-service/src/storage/lists.rs"><code>storage/lists.rs · count</code></a></span>
   </li>
   <li>
     Write the item on the condition that the name is free.
@@ -765,7 +765,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   <a href="crates/cron-service/src/service.rs"><code>service.rs</code></a> creates, updates, lists and cancels schedules, and decides what a repeated request means (<code>match_repeat</code>).
   Every rule about these calls is applied here or in <code>domain</code>, so it does not depend on which code makes the call.
   The module knows neither HTTP nor the layout of the table, so its tests call it directly.
-  <a href="crates/cron-service/src/service/allowances.rs"><code>service/allowances.rs</code></a> limits how many schedules with work left a tenant can have, and how many stored ones.
+  <a href="crates/cron-service/src/service/allowances.rs"><code>service/allowances.rs</code></a> limits how many runs in a day the schedules of a tenant can have, and how many of them can be stored.
 </p>
 <h3 id="dispatcher">dispatcher: finding and delivering</h3>
 <p>

@@ -17,6 +17,7 @@ use futures_util::future::join_all;
 use thiserror::Error;
 
 use self::allowances::Allowances;
+pub use self::allowances::Exceeded;
 use crate::clock::Clock;
 use crate::domain::{
     ClientToken, FirstRun, ListPosition, Listed, Name, Progress, Refusal, Request, RequestError,
@@ -39,7 +40,7 @@ const STOPS_AT_ONCE: usize = 10;
 
 pub struct ScheduleService {
     schedules: Arc<ScheduleStorage>,
-    unfinished: Allowances,
+    runs_per_day: Allowances,
     stored: Allowances,
     targets: Arc<Targets>,
     clock: Arc<dyn Clock>,
@@ -57,8 +58,12 @@ pub enum ServiceError {
     Target(TargetProblem),
     #[error("a schedule with this name already exists")]
     NameTaken,
-    #[error("the tenant has as many unfinished schedules as it can have")]
-    TooManySchedules,
+    #[error(
+        "the schedules of the tenant that have not finished can have about {} runs a day, this \
+         would add {}, and the limit is {}",
+        .0.total, .0.more, .0.limit
+    )]
+    TooManyRuns(Exceeded),
     #[error(
         "the tenant has as many schedules as can be stored for it, including those that have \
          finished; these are deleted some days after they finished"
@@ -104,11 +109,12 @@ enum Change {
 }
 
 impl ScheduleService {
-    /// A tenant can have up to about `max_unfinished` schedules that still have
-    /// something to deliver, and `max_stored` together with the finished ones.
+    /// The schedules of a tenant that still have something to deliver can have up
+    /// to about `max_runs_per_day`. With the finished ones, there can be about
+    /// `max_stored` of them.
     pub fn new(
         schedules: Arc<ScheduleStorage>,
-        max_unfinished: usize,
+        max_runs_per_day: usize,
         max_stored: usize,
         targets: Arc<Targets>,
         clock: Arc<dyn Clock>,
@@ -116,7 +122,7 @@ impl ScheduleService {
         metrics: Metrics,
     ) -> Self {
         Self {
-            unfinished: Allowances::new(schedules.clone(), Counted::Unfinished, max_unfinished),
+            runs_per_day: Allowances::new(schedules.clone(), Counted::RunsPerDay, max_runs_per_day),
             stored: Allowances::new(schedules.clone(), Counted::Stored, max_stored),
             schedules,
             targets,
@@ -150,16 +156,15 @@ impl ScheduleService {
             // This may be a repeat of a call that arrived in time. Its caller
             // has to learn that the schedule exists.
             Err(closed) => {
-                return match self.schedules.get(&tenant, &name, now).await? {
-                    Some(stored) => match_repeat(stored.schedule, &request, client_token.as_ref()),
-                    None => Err(closed.into()),
-                };
+                let token = client_token.as_ref();
+                let refused = self.refuse_new(&tenant, &name, &request, token, closed.into());
+                return refused.await;
             }
         };
-        if let Some(too_many) = self.too_many_of(&tenant).await? {
+        if let Some(too_many) = self.too_many_of(&tenant, &request).await? {
             let token = client_token.as_ref();
-            let repeated = self.find_repeated(&tenant, &name, &request, token).await?;
-            return repeated.ok_or(too_many);
+            let refused = self.refuse_new(&tenant, &name, &request, token, too_many);
+            return refused.await;
         }
         let id = self.random.id();
         let schedule = Schedule::new(tenant, name, request, client_token, id, &first, now);
@@ -171,15 +176,35 @@ impl ScheduleService {
         }
     }
 
-    /// Which limit keeps a tenant from having one more schedule, if any.
-    async fn too_many_of(&self, tenant: &Name) -> Result<Option<ServiceError>, StorageError> {
-        if !self.unfinished.take(tenant).await? {
-            return Ok(Some(ServiceError::TooManySchedules));
+    /// Which limit keeps a tenant from having this schedule as well, if any.
+    async fn too_many_of(
+        &self,
+        tenant: &Name,
+        request: &Request,
+    ) -> Result<Option<ServiceError>, StorageError> {
+        let runs = request.timing.runs_per_day();
+        if let Some(exceeded) = self.runs_per_day.take(tenant, runs).await? {
+            return Ok(Some(ServiceError::TooManyRuns(exceeded)));
         }
-        if !self.stored.take(tenant).await? {
-            return Ok(Some(ServiceError::TooManyStored));
+        let exceeded = self.stored.take(tenant, 1).await?;
+        Ok(exceeded.map(|_| ServiceError::TooManyStored))
+    }
+
+    /// Answers a create call that cannot have a new schedule, for the reason
+    /// `refusal`. If the name is taken, the call would not have created one anyway,
+    /// so it is answered like any other for that name.
+    async fn refuse_new(
+        &self,
+        tenant: &Name,
+        name: &Name,
+        request: &Request,
+        token: Option<&ClientToken>,
+        refusal: ServiceError,
+    ) -> Result<Schedule, ServiceError> {
+        match self.schedules.get(tenant, name, self.clock.now()).await? {
+            Some(stored) => match_repeat(stored.schedule, request, token),
+            None => Err(refusal),
         }
-        Ok(None)
     }
 
     /// The schedule that a create call would get if it repeats an earlier one.
@@ -347,6 +372,7 @@ impl ScheduleService {
         name: &Name,
         decide: impl Fn(&Schedule, Timestamp) -> Result<Change, ServiceError>,
     ) -> Result<Schedule, ServiceError> {
+        let mut allowed = 0;
         for _ in 0..CHANGE_ATTEMPTS {
             let stored = self
                 .schedules
@@ -364,6 +390,15 @@ impl ScheduleService {
                     updated.map(|updated| updated.schedule)
                 }
                 Change::Everything(updated) => {
+                    let before = stored.schedule.request.timing.runs_per_day();
+                    let more = updated.request.timing.runs_per_day().saturating_sub(before);
+                    if more > allowed {
+                        let exceeded = self.runs_per_day.take(tenant, more - allowed).await?;
+                        if let Some(exceeded) = exceeded {
+                            return Err(ServiceError::TooManyRuns(exceeded));
+                        }
+                        allowed = more;
+                    }
                     let replaced = self.schedules.replace(&stored, &updated, now).await;
                     // Without an answer, the update may have been stored all the
                     // same. A repeat of the call would then have nothing to
@@ -452,8 +487,8 @@ mod tests {
     }
 
     /// Few enough to reach, and enough for a server not to count every time.
-    const MAX_UNFINISHED: usize = 200;
-    const MAX_STORED: usize = 300;
+    const MAX_RUNS_PER_DAY: usize = 320;
+    const MAX_STORED: usize = 400;
 
     struct Fixture {
         clock: Arc<ManualClock>,
@@ -484,7 +519,7 @@ mod tests {
             let targets = Arc::new(test_targets_with(policy, store.clone(), is_required));
             let service = ScheduleService::new(
                 schedules.clone(),
-                MAX_UNFINISHED,
+                MAX_RUNS_PER_DAY,
                 MAX_STORED,
                 targets,
                 clock.clone(),
@@ -998,7 +1033,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_tenant_cannot_have_more_unfinished_schedules_than_its_limit() {
+    async fn the_schedules_of_a_tenant_cannot_have_more_runs_than_its_limit() {
         let fixture = Fixture::new();
         let create = async |tenant: &str, index: usize| {
             let schedule = name(&format!("s{index}"));
@@ -1010,11 +1045,15 @@ mod tests {
             created.await.map(|schedule| schedule.id)
         };
         let mut ids = Vec::new();
-        for index in 0..MAX_UNFINISHED {
+        for index in 0..MAX_RUNS_PER_DAY {
             ids.push(create("acme", index).await.unwrap());
         }
-        let refused = Err(ServiceError::TooManySchedules);
-        assert_eq!(create("acme", MAX_UNFINISHED).await, refused);
+        let refused = Err(ServiceError::TooManyRuns(Exceeded {
+            total: MAX_RUNS_PER_DAY,
+            more: 1,
+            limit: MAX_RUNS_PER_DAY,
+        }));
+        assert_eq!(create("acme", MAX_RUNS_PER_DAY).await, refused);
         // A repeated call creates nothing, so it gets its answer.
         assert_eq!(create("acme", 3).await, Ok(ids[3].clone()));
         assert!(create("other", 100).await.is_ok());
@@ -1022,13 +1061,116 @@ mod tests {
         let canceled = fixture.service.cancel(&name("acme"), &name("s3")).await;
         assert!(canceled.is_ok());
         // The server does not count again for every call that it refuses.
-        assert_eq!(create("acme", MAX_UNFINISHED).await, refused);
+        assert_eq!(create("acme", MAX_RUNS_PER_DAY).await, refused);
         tokio::time::sleep(Duration::from_secs(10)).await;
-        assert!(create("acme", MAX_UNFINISHED).await.is_ok());
+        assert!(create("acme", MAX_RUNS_PER_DAY).await.is_ok());
+    }
+
+    impl Fixture {
+        /// Creates a schedule of the tenant `acme` that runs every so many minutes.
+        async fn create_every(&self, minutes: usize, text: &str) -> Result<(), ServiceError> {
+            let request = every(minutes);
+            let created = self
+                .service
+                .create(name("acme"), name(text), request, None)
+                .await;
+            created.map(|_| ())
+        }
+    }
+
+    fn every(minutes: usize) -> Request {
+        let mut request = test_request(seconds(1000));
+        request.timing = Timing::Recurring(Recurrence {
+            rule: format!("rate({minutes} minutes)").try_into().unwrap(),
+            start: None,
+            end: None,
+            window_minutes: 0,
+        });
+        request
+    }
+
+    fn too_many_runs(total: usize, more: usize) -> ServiceError {
+        ServiceError::TooManyRuns(Exceeded {
+            total,
+            more,
+            limit: MAX_RUNS_PER_DAY,
+        })
+    }
+
+    /// The limit is 320 runs a day.
+    #[tokio::test(start_paused = true)]
+    async fn a_frequent_schedule_counts_for_all_runs_of_a_day() {
+        let fixture = Fixture::new();
+        assert_eq!(fixture.create_every(10, "a").await, Ok(()));
+        assert_eq!(fixture.create_every(10, "b").await, Ok(()));
+        let refused = Err(too_many_runs(288, 144));
+        assert_eq!(fixture.create_every(10, "c").await, refused);
+        // What is refused does not count, and there is room for something smaller.
+        assert_eq!(fixture.create_every(45, "d").await, Ok(()));
+        let refused = Err(too_many_runs(320, 1));
+        assert_eq!(fixture.create_every(24 * 60, "e").await, refused);
+        // A name that is taken is the better reason.
+        let refused = Err(ServiceError::NameTaken);
+        assert_eq!(fixture.create_every(24 * 60, "a").await, refused);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_cannot_add_more_runs_than_the_limit() {
+        let fixture = Fixture::new();
+        fixture.create_every(10, "a").await.unwrap();
+        fixture.create_every(60, "b").await.unwrap();
+        let update = async |minutes: usize| {
+            let (acme, b) = (name("acme"), name("b"));
+            let updated = fixture.service.update(&acme, &b, every(minutes)).await;
+            updated.map(|_| ())
+        };
+        assert_eq!(update(5).await, Err(too_many_runs(168, 264)));
+        let b = fixture.service.get(&name("acme"), &name("b")).await;
+        assert_eq!(b.unwrap().request, every(60));
+
+        // Only what comes on top has to fit, and repeating the call adds nothing.
+        for _ in 0..10 {
+            assert_eq!(update(30).await, Ok(()));
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(update(24 * 60).await, Ok(()));
+        assert_eq!(fixture.create_every(10, "c").await, Ok(()));
+    }
+
+    /// Callers reach any of the servers.
+    #[tokio::test(start_paused = true)]
+    async fn servers_see_the_runs_that_others_have_allowed() {
+        let servers = [Fixture::new(), Fixture::new()];
+        let [first, second] = servers;
+        let second = ScheduleService {
+            schedules: first.schedules.clone(),
+            runs_per_day: Allowances::new(
+                first.schedules.clone(),
+                Counted::RunsPerDay,
+                MAX_RUNS_PER_DAY,
+            ),
+            ..second.service
+        };
+        first.create_every(5, "a").await.unwrap();
+        let created = second.create(name("acme"), name("b"), every(10), None);
+        assert_eq!(created.await, Err(too_many_runs(288, 144)));
+    }
+
+    /// An index shows a new schedule only after a moment. Until then, the server has
+    /// to go by what it has allowed itself.
+    #[tokio::test(start_paused = true)]
+    async fn many_calls_at_once_cannot_go_over_the_limit() {
+        let fixture = Fixture::new();
+        fixture.store.set(Trouble::IndexesAreBehind);
+        let names: Vec<_> = (0..50).map(|index| format!("s{index}")).collect();
+        let calls = names.iter().map(|name| fixture.create_every(30, name));
+        let results = join_all(calls).await;
+        let created = results.iter().filter(|result| result.is_ok()).count();
+        assert_eq!(created, 6);
     }
 
     /// Finished schedules take up room too, and nothing else would limit them.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_tenant_cannot_fill_the_store_with_finished_schedules() {
         let fixture = Fixture::new();
         let (acme, request) = (name("acme"), test_request(seconds(1000)));
@@ -1044,6 +1186,8 @@ mod tests {
             let created = create(index).await.unwrap();
             let canceled = fixture.service.cancel(&acme, &created).await;
             assert!(canceled.is_ok(), "{index}");
+            // The server notices a little later that there is room for more runs.
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
         assert_eq!(create(MAX_STORED).await, Err(ServiceError::TooManyStored));
         // A repeated call creates nothing.
@@ -1055,13 +1199,13 @@ mod tests {
     async fn the_first_schedules_of_a_tenant_are_not_counted() {
         let fixture = Fixture::new();
         fixture.store.set(Trouble::IndexQueriesFail);
-        for index in 0..=MAX_UNFINISHED / 10 {
+        for index in 0..=MAX_RUNS_PER_DAY / 10 {
             let schedule = name(&format!("s{index}"));
             let request = test_request(seconds(1000));
             let created = fixture
                 .service
                 .create(name("acme"), schedule, request, None);
-            let needs_a_count = index == MAX_UNFINISHED / 10;
+            let needs_a_count = index == MAX_RUNS_PER_DAY / 10;
             assert_eq!(created.await.is_err(), needs_a_count, "{index}");
         }
     }

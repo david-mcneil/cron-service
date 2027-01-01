@@ -36,10 +36,12 @@ max_concurrent_requests_per_tenant = 100 # Beyond this, status 429. Must be less
 max_connections = 2000 # Keep this below the process's limit on open files.
 requests_per_second = 50.0 # For each tenant.
 burst = 100
-# Schedules with work left that a tenant can have. This one is for all servers
-# together. A tenant can go over it by about a tenth for each server.
-max_unfinished_schedules = 10000
-# The same with those that have finished and are still stored, see retention_days.
+# Runs in a day that the schedules of a tenant with work left can have. One that
+# runs once counts as 1, and one that runs every minute as 1440. This one is for all
+# servers together. A tenant can go over it by about a tenth for each server.
+max_runs_per_day = 10000
+# Schedules that a tenant can have, with those that have finished and are still
+# stored, see retention_days.
 max_stored_schedules = 100000
 
 [delivery]

@@ -68,8 +68,8 @@ async fn a_tenant_over_its_rate_is_turned_away() {
 }
 
 #[tokio::test]
-async fn a_tenant_learns_that_it_has_too_many_schedules() {
-    let (_server, url) = start("max_unfinished_schedules = 1").await;
+async fn a_tenant_learns_that_its_schedules_have_too_many_runs() {
+    let (_server, url) = start("max_runs_per_day = 1").await;
     let client = Client::builder().no_proxy().build().unwrap();
     let body = serde_json::json!({
         "ScheduleExpression": "rate(1 day)",
@@ -85,6 +85,8 @@ async fn a_tenant_learns_that_it_has_too_many_schedules() {
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     let error: serde_json::Value = refused.json().await.unwrap();
     assert_eq!(error["Reason"], "TOO_MANY_SCHEDULES");
+    let message = error["Message"].as_str().unwrap();
+    assert!(message.contains("about 1 runs a day"), "{message}");
 }
 
 /// A list call costs up to one read for each result.

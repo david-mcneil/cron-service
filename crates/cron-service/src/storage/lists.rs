@@ -1,4 +1,5 @@
-//! Lists the schedules of a tenant, one page at a time, and counts them.
+//! Lists the schedules of a tenant, one page at a time, and adds up how many it has
+//! and how often they run.
 //!
 //! The schedules of a tenant are spread over the table, so the lists come from
 //! indexes. An index can be behind the table, so every schedule is read and
@@ -9,7 +10,9 @@ use kv::{Cursor, IndexEntry, IndexQuery, KvError, MAX_INTEGER};
 
 use super::encoding::{decode_item, failed_order, has_expired, to_list_position};
 use super::keys::schedule_key;
-use super::{CREATED_INDEX, FAILED_INDEX, ScheduleStorage, StorageError, UNFINISHED_INDEX};
+use super::{
+    CREATED_INDEX, FAILED_INDEX, ScheduleStorage, StorageError, UNFINISHED_INDEX, attribute,
+};
 use crate::domain::{ListPosition, Listed, Name, Schedule, SchedulePage, State, Timestamp};
 
 /// How many schedules a list call reads at the same time.
@@ -19,14 +22,22 @@ const READS_AT_ONCE: usize = 10;
 /// store allows.
 const COUNTED_AT_ONCE: usize = 1000;
 
-/// Which schedules of a tenant are counted.
+/// What is counted for a tenant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Counted {
-    /// Those with something to deliver, now or later.
-    Unfinished,
-    /// All that take up room in the store. That includes those that have expired
-    /// and that the store has not deleted yet.
+    /// The runs that its schedules with work left can have in a day.
+    RunsPerDay,
+    /// All of its schedules that take up room in the store. That includes those
+    /// that have expired and that the store has not deleted yet.
     Stored,
+}
+
+/// The result of a count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Count {
+    pub total: usize,
+    /// How many schedules were read for it, which is what it cost.
+    pub schedules: usize,
 }
 
 /// The lists of a tenant's schedules.
@@ -102,38 +113,39 @@ impl ScheduleStorage {
         })
     }
 
-    /// Counts schedules of a tenant, but not beyond `enough`. The service needs
-    /// this to limit how many a tenant has. The index can be behind the table, so
-    /// the latest ones may be missing.
+    /// Counts what a tenant has, and stops once that is `enough`. The service
+    /// needs this to limit it. The index can be behind the table, so the latest
+    /// schedules may be missing.
     pub async fn count(
         &self,
         tenant: &Name,
         counted: Counted,
         enough: usize,
-    ) -> Result<usize, StorageError> {
+    ) -> Result<Count, StorageError> {
         let index = match counted {
-            Counted::Unfinished => UNFINISHED_INDEX,
+            Counted::RunsPerDay => UNFINISHED_INDEX,
             Counted::Stored => CREATED_INDEX,
         };
-        let (mut count, mut cursor) = (0, None);
-        while count < enough {
+        let (mut total, mut schedules, mut cursor) = (0, 0, None);
+        while total < enough {
             let page = self
                 .store
                 .query_index(&IndexQuery {
                     index: index.to_owned(),
                     partition: tenant.as_str().into(),
                     up_to: MAX_INTEGER.into(),
-                    limit: COUNTED_AT_ONCE.min(enough - count),
+                    limit: COUNTED_AT_ONCE.min(enough - total),
                     cursor,
                 })
                 .await?;
-            count += page.entries.len();
+            schedules += page.entries.len();
+            total += page.entries.iter().map(amount_of).sum::<usize>();
             cursor = page.cursor;
             if cursor.is_none() {
                 break;
             }
         }
-        Ok(count)
+        Ok(Count { total, schedules })
     }
 
     /// Reads a schedule that an index listed, without its input. Returns `None`
@@ -173,14 +185,21 @@ fn order_of(listed: &Listed, time: Timestamp) -> i64 {
     }
 }
 
+/// What an index entry adds to a count. Only one index has the number of runs, and
+/// in the other each schedule counts once.
+fn amount_of(entry: &IndexEntry) -> usize {
+    let runs = entry.included.get(attribute::RUNS_PER_DAY);
+    let runs = runs.and_then(|runs| usize::try_from(runs.as_integer()?).ok());
+    runs.unwrap_or(1)
+}
+
 #[cfg(test)]
 mod tests {
     use kv::KvStore;
 
     use super::super::test_support::*;
     use super::*;
-    use crate::domain::{Progress, Transition};
-    use crate::storage::attribute;
+    use crate::domain::{Progress, Recurrence, Timing, Transition};
     use crate::test_support::{seconds, test_schedule};
 
     const FAILED: Listed = Listed::Failed { since: None };
@@ -412,7 +431,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_schedules_of_a_tenant_are_counted() {
+    async fn the_schedules_of_a_tenant_and_their_runs_are_counted() {
         let (store, storage) = new_storage();
         // More than one page of the index.
         for index in 0..1005 {
@@ -426,12 +445,12 @@ mod tests {
         storage.create(&other, seconds(0)).await.unwrap();
         let tenant = test_schedule("a").tenant;
         let count = async |counted, enough| {
-            let count = storage.count(&tenant, counted, enough);
-            count.await.unwrap()
+            let count = storage.count(&tenant, counted, enough).await.unwrap();
+            (count.total, count.schedules)
         };
-        for counted in [Counted::Unfinished, Counted::Stored] {
-            assert_eq!(count(counted, 2000).await, 1005);
-            assert_eq!(count(counted, 1003).await, 1003);
+        for counted in [Counted::RunsPerDay, Counted::Stored] {
+            assert_eq!(count(counted, 2000).await, (1005, 1005));
+            assert_eq!(count(counted, 1003).await, (1003, 1003));
         }
 
         for schedule in ["s1", "s2"] {
@@ -439,13 +458,30 @@ mod tests {
             let ended = canceled(schedule, 1);
             storage.update(&stored, ended).await.unwrap();
         }
-        assert_eq!(count(Counted::Unfinished, 2000).await, 1003);
-        assert_eq!(count(Counted::Stored, 2000).await, 1005);
+        assert_eq!(count(Counted::RunsPerDay, 2000).await, (1003, 1003));
+        assert_eq!(count(Counted::Stored, 2000).await, (1005, 1005));
+
+        // An update makes one of them run every hour.
+        let stored = get(&storage, "s4", 0).await.unwrap();
+        let mut frequent = stored.schedule.clone();
+        frequent.request.timing = Timing::Recurring(Recurrence {
+            rule: "rate(1 hour)".to_owned().try_into().unwrap(),
+            start: None,
+            end: None,
+            window_minutes: 0,
+        });
+        storage
+            .replace(&stored, &frequent, seconds(1))
+            .await
+            .unwrap();
+        assert_eq!(count(Counted::RunsPerDay, 2000).await, (1026, 1003));
+        assert_eq!(count(Counted::Stored, 2000).await, (1005, 1005));
 
         // A run changes nothing that the index holds, so it costs no write to it.
         let in_index = async || {
             let item = store.get(&key(&test_schedule("s3"))).await.unwrap();
-            item.unwrap().attributes[attribute::UNFINISHED_SINCE].clone()
+            let held = [attribute::UNFINISHED_SINCE, attribute::RUNS_PER_DAY];
+            held.map(|name| item.as_ref().unwrap().attributes[name].clone())
         };
         let before = in_index().await;
         let stored = get(&storage, "s3", 0).await.unwrap();

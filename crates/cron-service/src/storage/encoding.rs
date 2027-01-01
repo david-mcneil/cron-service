@@ -78,6 +78,10 @@ pub fn encode(
             schedule.request.target.host().into(),
         ),
         (attribute::DUE_SHARD, i64::from(shard).into()),
+        (
+            attribute::RUNS_PER_DAY,
+            (schedule.request.timing.runs_per_day() as i64).into(),
+        ),
         (attribute::SCHEDULE, to_json(&accepted)?.into()),
     ]);
     if let Some(input_key) = input_key {

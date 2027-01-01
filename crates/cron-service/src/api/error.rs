@@ -96,7 +96,7 @@ impl From<ServiceError> for ApiError {
             }
             ServiceError::Window(_) => Self::Validation(error.to_string()),
             ServiceError::Target(problem) => problem.clone().into(),
-            ServiceError::TooManySchedules | ServiceError::TooManyStored => {
+            ServiceError::TooManyRuns(_) | ServiceError::TooManyStored => {
                 Self::Refused(Reason::TooManySchedules, error.to_string())
             }
             ServiceError::NotFound => Self::NotFound(error.to_string()),
@@ -318,6 +318,7 @@ mod tests {
 
     use super::*;
     use crate::delivery::{DeliveryError, TargetNotAllowed};
+    use crate::service::Exceeded;
 
     #[tokio::test]
     async fn an_error_repeats_little_of_a_request() {
@@ -340,6 +341,11 @@ mod tests {
         let (in_progress, finished) = (Refusal::DeliveryInProgress, Refusal::Finished);
         let not_accepted = TargetError::NotAccepted(DeliveryError::Temporary("503".to_owned()));
         let other_tenant = ApiError::Conflict(Reason::KeyOfOtherTenant, String::new());
+        let too_many_runs = Exceeded {
+            total: 10,
+            more: 1,
+            limit: 10,
+        };
         let cases: [(u16, &str, Vec<ApiError>); 22] = [
             (
                 400,
@@ -385,7 +391,7 @@ mod tests {
                 400,
                 "TOO_MANY_SCHEDULES",
                 vec![
-                    ServiceError::TooManySchedules.into(),
+                    ServiceError::TooManyRuns(too_many_runs).into(),
                     ServiceError::TooManyStored.into(),
                 ],
             ),

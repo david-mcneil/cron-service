@@ -1,8 +1,10 @@
 //! Finds the tenants that have more runs in a day than was agreed with them.
 //!
-//! The service delivers all of their events. The limits on what one tenant can
-//! have in progress keep the events of the others on time, but the work still
-//! costs money, so an operator has to learn who causes it. Each server counts
+//! The service refuses schedules that would have too many. Still, a tenant can go
+//! on creating events that run once, because new ones can follow as soon as others
+//! have finished. All of them are delivered. The limits on what one tenant can have
+//! in progress keep the events of the others on time, but the work still costs
+//! money, so an operator has to learn who causes it. Each server counts
 //! what it starts itself, in memory. It therefore misses a tenant that goes over
 //! the number only on all servers together, and never names one that has not.
 

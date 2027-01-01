@@ -164,10 +164,14 @@ pub async fn seen() -> BTreeMap<String, Seen> {
         calls.call(get, &path, Value::Null).await;
         calls.call(cancel, &path, Value::Null).await;
     }
-    for number in 0..9 {
-        let path = format!("/schedules/more-{number}");
-        calls.call(create, &path, schedule("13:00", HOOK)).await;
+    let mut frequent = schedule("13:00", HOOK);
+    frequent["ScheduleExpression"] = json!("rate(1 minute)");
+    for path in ["/schedules/more", "/schedules/too-many"] {
+        calls.call(create, path, frequent.clone()).await;
     }
+    let seldom = "/schedules/seldom";
+    calls.call(create, seldom, schedule("13:00", HOOK)).await;
+    calls.call(update, seldom, frequent).await;
     calls
         .call("GET /schedules", "/schedules", Value::Null)
         .await;
@@ -607,7 +611,7 @@ async fn the_page_has_the_limits() {
     assert_eq!(
         limits,
         [
-            format!("about {}", with_commas(settings.max_unfinished_schedules)),
+            format!("about {}", with_commas(settings.max_runs_per_day)),
             format!("about {}", with_commas(settings.max_stored_schedules)),
             "64 KB".to_owned(),
             MAX_TARGETS.to_string(),

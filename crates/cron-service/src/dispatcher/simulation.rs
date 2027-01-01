@@ -347,8 +347,8 @@ impl World {
     fn service(&self) -> ScheduleService {
         ScheduleService::new(
             self.storage(),
-            1_000_000,
-            1_000_000,
+            usize::MAX,
+            usize::MAX,
             Arc::new(test_targets(self.store.clone(), false)),
             self.clock.clone(),
             self.random.clone(),

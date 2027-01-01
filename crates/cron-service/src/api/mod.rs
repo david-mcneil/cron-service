@@ -104,10 +104,11 @@ pub struct Settings {
     pub requests_per_second: f64,
     /// How many requests a tenant that has been idle can make at once.
     pub burst: u32,
-    /// How many schedules with work left a tenant can have. This one holds for
-    /// all servers together, although not exactly.
-    pub max_unfinished_schedules: usize,
-    /// How many a tenant can have together with the finished ones that are still
+    /// How many runs the schedules of a tenant that have work left can have in a
+    /// day. One that runs once counts as one. This holds for all servers together,
+    /// although not exactly.
+    pub max_runs_per_day: usize,
+    /// How many schedules a tenant can have, with the finished ones that are still
     /// stored. It holds in the same way.
     pub max_stored_schedules: usize,
 }
@@ -121,7 +122,7 @@ impl Default for Settings {
             max_connections: 2_000,
             requests_per_second: 50.0,
             burst: 100,
-            max_unfinished_schedules: 10_000,
+            max_runs_per_day: 10_000,
             max_stored_schedules: 100_000,
         }
     }
@@ -143,19 +144,11 @@ impl Settings {
             ("api.max_connections", self.max_connections > 0),
             ("api.requests_per_second", rate > 0.0 && rate.is_finite()),
             ("api.burst", self.burst > 0),
-            (
-                "api.max_unfinished_schedules",
-                self.max_unfinished_schedules > 0,
-            ),
+            ("api.max_runs_per_day", self.max_runs_per_day > 0),
+            ("api.max_stored_schedules", self.max_stored_schedules > 0),
         ])?;
         require_at_most("api.max_concurrent_requests", all, MOST_REQUESTS)?;
         require_at_most("api.max_connections", self.max_connections, MOST_REQUESTS)?;
-        let (unfinished, stored) = (self.max_unfinished_schedules, self.max_stored_schedules);
-        require(unfinished <= stored, || {
-            "api.max_stored_schedules must be at least api.max_unfinished_schedules, because \
-             the unfinished schedules are stored too"
-                .to_owned()
-        })?;
         require(tenant < all, || {
             "api.max_concurrent_requests_per_tenant must be less than \
              api.max_concurrent_requests, so that one tenant cannot use all of it"

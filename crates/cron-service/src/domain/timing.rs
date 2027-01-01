@@ -13,6 +13,16 @@ pub enum Timing {
     Recurring(Recurrence),
 }
 
+impl Timing {
+    /// At most how many runs a schedule with this timing has in a day.
+    pub fn runs_per_day(&self) -> usize {
+        match self {
+            Self::Once(_) => 1,
+            Self::Recurring(recurrence) => recurrence.runs_per_day(),
+        }
+    }
+}
+
 /// A timing as a caller writes it, in the forms of EventBridge Scheduler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WrittenTiming {

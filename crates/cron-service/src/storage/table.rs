@@ -7,7 +7,7 @@
 //!
 //! | Item | Partition key | Sort key | Attributes |
 //! |---|---|---|---|
-//! | Schedule | `schedule~<tenant>~<name>` | `schedule` | `tenant`, `createdAt`, `state`, `targetHost`, `dueShard`, `dueAt`, `unfinishedSince`, `failedOrder`, `expiresAt`, `schedule`, `progress`, `inputKey` |
+//! | Schedule | `schedule~<tenant>~<name>` | `schedule` | `tenant`, `createdAt`, `state`, `targetHost`, `dueShard`, `dueAt`, `unfinishedSince`, `runsPerDay`, `failedOrder`, `expiresAt`, `schedule`, `progress`, `inputKey` |
 //! | Large input | `input~<tenant>~<name>` | `input<schedule id>`, and after an update `input<schedule id>t<time>` | `input`, `expiresAt` |
 //! | Shard lease | `servers` | `shard<shard>` | `leaseOwner`, `leaseUntil` |
 //! | Running server | `servers` | `server<server id>` | `runningSince`, `leaseUntil` |
@@ -40,9 +40,10 @@
 //! - **`failed`** lists the failed schedules of a tenant.
 //! - **`created`** lists all schedules of a tenant, and they are counted in it.
 //!   Deliveries do not change what it holds, so they cost no writes to it.
-//! - **`unfinished`** holds the schedules of a tenant that have work left, so that they
-//!   can be counted. A schedule enters it when it is created and leaves it when it
-//!   finishes, and nothing in between costs a write to it.
+//! - **`unfinished`** holds the schedules of a tenant that have work left, with the runs
+//!   that each can have in a day, so that these can be added up. A schedule enters it when
+//!   it is created and leaves it when it finishes. In between, only an update that changes
+//!   how often it runs costs a write to it.
 //!
 //! Times are in milliseconds since 1970, unless an attribute says otherwise. The table
 //! reference in `architecture.html` adds the types and an example with values.
@@ -97,6 +98,8 @@ pub mod attribute {
     pub const DUE_AT: &str = "dueAt";
     /// When the schedule was created, for as long as it has work left.
     pub const UNFINISHED_SINCE: &str = "unfinishedSince";
+    /// At most how many runs the schedule has in a day, which is 1 if it runs only once.
+    pub const RUNS_PER_DAY: &str = "runsPerDay";
     /// When the schedule failed, as a negative number. An index lists its lowest
     /// values first, so this puts the latest failure first.
     pub const FAILED_ORDER: &str = "failedOrder";
@@ -148,6 +151,7 @@ pub fn table_schema(table_name: &str) -> TableSchema {
         (attribute::DUE_SHARD, Integer),
         (attribute::DUE_AT, Integer),
         (attribute::UNFINISHED_SINCE, Integer),
+        (attribute::RUNS_PER_DAY, Integer),
         (attribute::FAILED_ORDER, Integer),
         (attribute::EXPIRES_AT, Integer),
         (attribute::SCHEDULE, String),
@@ -188,7 +192,7 @@ pub fn table_schema(table_name: &str) -> TableSchema {
                 name: UNFINISHED_INDEX.to_owned(),
                 partition_attribute: attribute::TENANT.to_owned(),
                 sort_attribute: attribute::UNFINISHED_SINCE.to_owned(),
-                included_attributes: Vec::new(),
+                included_attributes: vec![attribute::RUNS_PER_DAY.to_owned()],
             },
         ],
         expiry_attribute: Some(attribute::EXPIRES_AT.to_owned()),

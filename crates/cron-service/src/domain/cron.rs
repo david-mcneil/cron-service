@@ -97,6 +97,11 @@ impl Cron {
         next.into_iter().chain(next_earliest).min()
     }
 
+    /// How many times there are on a day that the rule is for.
+    pub fn times_per_day(&self) -> usize {
+        self.hours.count() * self.minutes.count()
+    }
+
     /// Like `next_after`, with `to_time` to choose between two moments at which
     /// clocks show the same.
     fn next_by(
@@ -194,6 +199,13 @@ impl Values {
 
     fn first_from(&self, value: i16) -> Option<i16> {
         self.from(value).next()
+    }
+
+    fn count(&self) -> usize {
+        self.bits
+            .iter()
+            .map(|bits| bits.count_ones() as usize)
+            .sum()
     }
 
     fn is_full(&self) -> bool {
@@ -470,6 +482,7 @@ mod tests {
             prop_assert_eq!(values.contains(value), inserted.contains(&value));
             prop_assert_eq!(values.first_from(value), inserted.range(value..).next().copied());
             prop_assert!(!values.is_full());
+            prop_assert_eq!(values.count(), inserted.len());
         }
 
         /// Compares with trying every minute, near changes of the clocks.

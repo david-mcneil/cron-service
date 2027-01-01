@@ -10,6 +10,7 @@ const MEANS = {
   dueShard: "The part of the due index that lists the schedule.",
   dueAt: "When a server has to look at the schedule next. Only while there is work left.",
   unfinishedSince: "The same as createdAt, but only while there is work left.",
+  runsPerDay: "At most how many runs it has in a day. One that runs once has 1.",
   failedOrder: "When it failed, as a negative number, so that the latest failure comes first.",
   expiresAt: "When the store may delete the item, in seconds.",
   createdAt: "When it was created. No later write changes it.",
@@ -39,7 +40,7 @@ const INDEXES = {
   due: "What a poll reads: for each shard, the schedules that have work left, the earliest first.",
   failed: "The failed schedules of each tenant, the latest first.",
   created: "All schedules of each tenant, the oldest first.",
-  unfinished: "The schedules of each tenant that have work left. A server counts them when the tenant creates another.",
+  unfinished: "The schedules of each tenant that have work left. A server adds up their runs when the tenant creates another.",
 };
 const TIMES = ["createdAt", "dueAt", "unfinishedSince", "failedOrder", "leaseUntil", "runningSince"];
 const MOST_ITEMS = 300, LOOK_AFTER = 250; // Milliseconds of real time.

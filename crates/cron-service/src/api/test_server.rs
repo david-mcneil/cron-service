@@ -21,7 +21,8 @@ use crate::random::Random;
 use crate::storage::{StorageError, table_schema};
 use crate::test_support::name;
 
-/// The settings are the defaults, apart from a few schedules being too many.
+/// The settings are the defaults, apart from two schedules for every minute being
+/// too many.
 const CONFIG: &str = r#"
 listen = "127.0.0.1:0"
 admin_keys = ["8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918"] # Of "admin".
@@ -29,7 +30,7 @@ signing_keys = ["010101010101010101010101010101010101010101010101010101010101010
 [store]
 kind = "memory"
 [api]
-max_unfinished_schedules = 5
+max_runs_per_day = 2000
 "#;
 
 /// When the server starts: Monday, 4 January 2027, 12:00.

@@ -1514,7 +1514,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 </p>
 <figure>
   <div class="scroll">
-    <svg viewBox="0 0 1080 924" style="min-width:860px" role="img" aria-label="The table holds schedule items, shard lease items, running server items and API key items. The due index holds the keys of unfinished schedules, in 256 shards sorted by due time. The failed index holds the keys of failed schedules, by tenant, latest failure first. The created index holds the keys of all schedules, by tenant, oldest first. The unfinished index holds the keys of the schedules of each tenant that have work left.">
+    <svg viewBox="0 0 1080 924" style="min-width:860px" role="img" aria-label="The table holds schedule items, shard lease items, running server items and API key items. The due index holds the keys of unfinished schedules, in 256 shards sorted by due time. The failed index holds the keys of failed schedules, by tenant, latest failure first. The created index holds the keys of all schedules, by tenant, oldest first. The unfinished index holds the keys of the schedules of each tenant that have work left, and how many runs each can have in a day.">
       <defs>
         <marker id="arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--data)"/>
@@ -1652,7 +1652,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <path class="data" style="fill:none" d="M640 803A210.0 11 0 0 0 1060 803"/>
       <text class="t" x="658" y="838">Unfinished index</text>
       <text class="d" x="658" y="859">schedules of each tenant with work left, holding</text>
-      <text class="d" x="658" y="877">only keys, so that they can be counted</text>
+      <text class="d" x="658" y="877">keys and runsPerDay, which can be added up</text>
       <path class="auto" d="M560 714V848H638" marker-end="url(#arrow4)"/>
     </svg>
   </div>
@@ -2141,6 +2141,15 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         </td>
       </tr>
       <tr>
+        <td><code>runsPerDay</code></td>
+        <td>Number</td>
+        <td>
+          At most how many runs the schedule has in a day, which is 1 if it runs only once.
+          The unfinished index includes it, so that a server can add up the runs of a tenant without reading its schedules.
+          Only an update by the caller changes it.
+        </td>
+      </tr>
+      <tr>
         <td><code>failedOrder</code></td>
         <td>Number</td>
         <td>
@@ -2315,7 +2324,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td><code>unfinished</code></td>
         <td><code>tenant</code>, string</td>
         <td><code>unfinishedSince</code>, number</td>
-        <td>A create call, to count the schedules of a tenant that have work left.</td>
+        <td>A create call, or an update that adds runs, to add up the runs that the schedules of a tenant with work left can have in a day.</td>
       </tr>
     </tbody>
   </table>
@@ -2323,8 +2332,8 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 <p>If you create the table yourself, it also needs these settings:</p>
 <ul>
   <li>
-    <strong>Projection</strong> of the indexes: <code>due</code> includes the attribute <code>targetHost</code>, and <code>failed</code>, <code>created</code> and <code>unfinished</code> hold only the keys.
-    A server does not start if <code>due</code> lacks <code>targetHost</code>.
+    <strong>Projection</strong> of the indexes: <code>due</code> includes the attribute <code>targetHost</code>, <code>unfinished</code> includes <code>runsPerDay</code>, and <code>failed</code> and <code>created</code> hold only the keys.
+    A server does not start if an index lacks an attribute that it should include.
     DynamoDB cannot change the projection of an index, so an older index has to be deleted and created again.
   </li>
   <li>
@@ -2427,6 +2436,12 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td><code>1797243127318</code><span class="at">14 December, 10:12:07.318</span></td>
         <td>–</td>
         <td>–</td>
+      </tr>
+      <tr>
+        <td><code>runsPerDay</code></td>
+        <td><code>1</code></td>
+        <td><code>1</code></td>
+        <td><code>1</code></td>
       </tr>
       <tr>
         <td><code>failedOrder</code></td>
@@ -2593,7 +2608,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <th style="width:16%">Partition key</th>
         <th style="width:26%">Sort key</th>
         <th style="width:26%">Item</th>
-        <th style="width:18%">Target host</th>
+        <th style="width:18%">Included attribute</th>
       </tr>
     </thead>
     <tbody>
@@ -2637,7 +2652,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td><code>acme</code></td>
         <td><code>1797243127318</code><span class="at">14 December, 10:12:07.318</span></td>
         <td><code>schedule~acme~daily-report</code></td>
-        <td>–</td>
+        <td><code>1</code></td>
       </tr>
     </tbody>
   </table>
@@ -2819,8 +2834,8 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
           A list call reads up to 100 schedules, and counts as one request for every 10 that it asks for.
         </td>
         <td>
-          A tenant can also have only 10,000 schedules with work left.
-          Finished ones are not limited, and each is kept for 7 days.
+          The schedules of a tenant with work left can also have only 10,000 runs in a day.
+          With those that have finished, 100,000 can be stored.
         </td>
       </tr>
       <tr>

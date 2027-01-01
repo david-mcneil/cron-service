@@ -12,12 +12,12 @@ What was chosen and what was left out. An agent does not reopen these on its own
 | D-ENG-4 | Tenants and API keys are in the table. | Adding one needs no restart. |
 | D-ENG-5 | Recurring schedules are supported, with time zones. | The rules of all zones are part of the program, and need updates. |
 | D-ENG-6 | Schedules are for whole minutes. | Many events are due at the same moment. |
-| D-ENG-7 | The limit of 10,000 runs per tenant and day is not enforced. | L-LOAD-3 is an agreement only. |
+| D-ENG-7 | The limit of 10,000 runs per tenant and day is enforced when a schedule is created or updated. | L-API-7. An event that was accepted is never dropped because of it. |
 | D-ENG-8 | Deliveries to one host are limited over all tenants together, on each server. | L-DEL-5. A host that is down cannot use all slots. |
 | D-ENG-9 | Waiting events are not written to. | P-REL-11, and a backlog in memory. |
 | D-ENG-10 | The public interface of the Rust library may change at any time. | Only the HTTP API and the stored form have to stay compatible. |
 | D-ENG-11 | The license is MIT. | |
-| D-ENG-12 | The number of schedules with work left is limited for each tenant. | L-API-7. A tenant cannot fill the table with schedules for later. |
+| D-ENG-12 | The number of schedules with work left is limited for each tenant. | L-API-7 does this too, because every schedule counts for at least one run. A tenant cannot fill the table with schedules for later. |
 | D-ENG-13 | One process takes calls of the API and sends events, unless it is told to do only one of the two. | B-OPS-10. All that the two have to tell each other goes through the table. |
 | D-AGT-8 | Rules for hosts are in the table and take effect within about a minute. They are not in the configuration, and not read for each attempt. | Blocking a host needs no restart, and no attempt waits for the table. |
 | D-AGT-12 | Hosts that the operator allows need no registration. | Services that show nobody what they receive can be used. Every tenant can use every URL there. |
@@ -38,7 +38,7 @@ These were made while building, and explained in the documents. An engineer shou
 | D-AGT-9 | Every host can be used unless a rule blocks it | Only allowed hosts, which `only_allowed_hosts` turns on | Tenants need no operator to add a target |
 | D-AGT-10 | Signatures use a secret for each tenant and origin, calculated from one key | Stored secrets, or a public key | No reads during a delivery. The key in the configuration is a secret of the whole service. |
 | D-AGT-11 | A tenant returns a code that was sent to its target | The target answers the code itself | Every target works without a change. Somebody has to look at what it received. |
-| D-AGT-13 | A tenant can have about 10,000 schedules with work left, and servers count them only now and then | A number for each tenant in the table, changed with every schedule that is created or finishes | Most tenants cost nothing extra. The limit is not exact. |
+| D-AGT-13 | Servers add up the runs of a tenant only now and then | A number for each tenant in the table, changed with every schedule that is created, updated or finishes | Most tenants cost nothing extra. The limit is not exact. |
 | D-AGT-14 | A server that cannot find out how its table is protected starts, and logs a warning | Refusing to start | Servers can be added while that part of DynamoDB is down. A missing permission shows only in the log. |
 
 ## Accepted gaps

@@ -14,7 +14,7 @@ These are the numbers that the limits were chosen for. They are requirements, an
 |---|---|
 | L-LOAD-1 | About 100,000 tenants with about 500,000 schedules in total |
 | L-LOAD-2 | About 4,000 runs per second at peak times |
-| L-LOAD-3 | At most 10,000 runs for one tenant per day. This is agreed with tenants. The service does not enforce it, and logs who goes far beyond it (L-FIX-44). |
+| L-LOAD-3 | At most 10,000 runs for one tenant per day. This is agreed with tenants. L-API-7 enforces it for what a tenant has planned. One-time events that have finished make room for others, so a tenant can still go beyond it, and the log says who does (L-FIX-44). |
 
 ## Set by the operator
 
@@ -28,7 +28,7 @@ All of these hold for each server, except L-API-7 and L-API-8. The total of a fl
 | L-API-4 | Requests at once after a pause | `burst = 100` | |
 | L-API-5 | Open connections from callers | `max_connections = 2000` | Has to fit into the limit on open files. Strangers can use them up, D-GAP-9. |
 | L-API-6 | Time for one request | `request_timeout_ms = 5000` | |
-| L-API-7 | Schedules with work left that one tenant can have, on all servers together | `max_unfinished_schedules = 10000` | One day of L-LOAD-3 can be planned ahead. Each server counts only after it has let a tenant create a tenth of this, so a tenant can go over it by about a tenth for each server. |
+| L-API-7 | Runs in a day that the schedules of one tenant with work left can have, on all servers together | `max_runs_per_day = 10000` | L-LOAD-3. Each schedule counts for the most runs that it can have in a day, and one that runs once counts as 1, so this also limits how many there are. A server counts only when what it has allowed itself reaches a tenth of this, so a tenant can go over it by about a tenth for each server. With calls to several servers at the same moment, each of them can allow up to the whole limit, because none sees yet what the others allow. |
 | L-API-8 | Schedules that are stored for one tenant, with the finished ones, on all servers together | `max_stored_schedules = 100000` | L-LOAD-3 with one-time events for the time of L-DEL-11, and L-API-7 on top, are 80,000. The rest is for the days that DynamoDB can take to delete what has expired. Each has at most L-FIX-1, so a tenant can fill about 7 GB. A tenant can go over it like L-API-7. |
 | L-STO-1 | Time for one call to the store | `call_timeout_ms = 2000` | |
 | L-DEL-1 | Time for one attempt, with its connection | `timeout_ms = 10000` | A target that needs longer answers 202 and works afterward |
@@ -91,12 +91,13 @@ All of these hold for each server, except L-API-7 and L-API-8. The total of a fl
 | L-FIX-40 | Runs left out by an outage that are counted | `MOST_LEFT_OUT: usize = 7 * 24 * 60` | A week with a run every minute |
 | L-FIX-41 | How much longer an input is kept than its schedule should need it | `INPUT_MARGIN: Duration = Duration::from_secs(30 * 24 * 60 * 60)` | Half of it covers an outage of the service |
 | L-FIX-42 | What a caller can choose as the age at which an event is given up, in seconds | `MAX_AGE_SECONDS: RangeInclusive<u32> = 60..=24 * 60 * 60` | |
-| L-FIX-43 | How long a tenant that has reached L-API-7 is refused before a server counts its schedules again | `RECOUNT_INTERVAL: Duration = Duration::from_secs(10)` | Otherwise every refused call would cost a count |
+| L-FIX-43 | How long a server waits until it counts again what a tenant has, for each schedule that it counted | `PAUSE_PER_SCHEDULE: Duration = Duration::from_millis(1)` | A tenant with many schedules could otherwise cause a long count with every call. With 10,000 schedules it is 10 seconds. |
 | L-FIX-44 | Runs of a tenant in a day that a server starts before it logs the tenant | `AGREED_RUNS_PER_DAY: u32 = 10_000` | L-LOAD-3. Each server counts its own, so it names only tenants that are certainly over it. |
 | L-FIX-45 | Characters of the message of an error | `MAX_MESSAGE: usize = 500` | Some messages repeat a part of the request. The answer could otherwise be three times as long as the request. |
 | L-FIX-46 | Length of a host name, and of its parts between two periods | `MAX_HOST_LENGTH: usize = 253`, `MAX_LABEL_LENGTH: usize = 63` | No longer name can be looked up |
 | L-FIX-47 | Size of the first line and the headers of a request | `MAX_HEAD_BYTES: usize = 32 * 1024` | Nobody needs a key to fill this for each of L-API-5. That is 64 MB. |
 | L-FIX-48 | Refused calls that a server logs for one tenant, at once and then per second. All callers without a valid key count as one tenant. | `LOGGED_REFUSALS_BURST: u32 = 10`, `LOGGED_REFUSALS_PER_SECOND: f64 = 1.0` | L-API-3 does not hold for refused calls, so nothing else limits these lines |
+| L-FIX-50 | How far behind the table an index can be, when a server adds up what a tenant has | `INDEX_DELAY: Duration = Duration::from_secs(2)` | What the server has allowed since then counts as well. Otherwise many calls at the same moment would all be allowed. |
 
 These constants are no limits, or only the code notices them. They can change without an engineer: `ACCEPT_PAUSE`, `CHANGE_ATTEMPTS`, `CLEANUP_INTERVAL`, `COUNTED_AT_ONCE`, `DAY`, `DAY_IN_SECONDS`, `DEFAULT_RESULTS`, `DELETED_PER_CALL`, `HANDOVER_CHECK_INTERVAL`, `KEY_PARTS`, `LARGE_INPUT`, `LEFTOVERS_PER_REFRESH`, `LEFTOVER_AFTER`, `MAX_JOIN_AGE`, `MAX_LAST_WRITE`, `MAX_LOGGED_PATH`, `MAX_WAIT`, `MINUTE`, `MIN_CLEANUP`, `MIN_CLEANUP_PAUSE`, `MOST_REQUESTS`, `OTHER_BLOCKING_THREADS`, `SHARDS_IN_USE`.
 
@@ -118,5 +119,5 @@ L-LOAD-2, spread evenly, is below L-CEIL-1. Schedules are for whole minutes, so 
 
 | ID | What | Consequence |
 |---|---|---|
-| L-NONE-2 | Runs of a tenant per day | See L-LOAD-3. L-DEL-3 keeps the events of other tenants on time, and L-FIX-44 tells operators who it is. |
+| L-NONE-2 | One-time events of a tenant per day | L-API-7 counts only those with work left, and L-API-8 holds a tenant to about 100,000 in the days for which they are stored. L-DEL-3 keeps the events of other tenants on time, and L-FIX-44 tells operators who it is. |
 | L-NONE-3 | Rules for hosts | Every server reads all of them once a minute. Only operators can add them. |

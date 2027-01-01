@@ -13,6 +13,7 @@ use super::cron::Cron;
 use super::{Timestamp, Window, WindowError, Zone};
 
 const MINUTE: Duration = Duration::from_secs(60);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_PERIOD: Duration = Duration::from_secs(366 * 24 * 60 * 60);
 
 /// Bounds the size of a stored expression.
@@ -143,6 +144,17 @@ impl Recurrence {
         self.end.is_none_or(|end| next <= end).then_some(next)
     }
 
+    /// At most how many runs there are within 24 hours. A rule for some days only
+    /// counts as if it was for every day, and one with a start as if it had begun.
+    ///
+    /// Around a clock change there can be more, by what the rule gives in an hour.
+    pub fn runs_per_day(&self) -> usize {
+        match &self.rule.kind {
+            Kind::Cron(cron) => cron.times_per_day(),
+            Kind::Rate(period) => DAY.as_secs().div_ceil(period.as_secs()) as usize,
+        }
+    }
+
     /// Whether `other` gives the same times, except that it may end earlier or
     /// later.
     pub fn differs_only_in_end(&self, other: &Self) -> bool {
@@ -183,6 +195,8 @@ impl Recurrence {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
     use crate::test_support::seconds;
 
@@ -239,6 +253,48 @@ mod tests {
         every_minute.end = Some(seconds(160));
         assert_eq!(next(&every_minute, 159), Some(160));
         assert_eq!(next(&every_minute, 160), None);
+    }
+
+    #[test]
+    fn the_runs_of_a_day_follow_from_the_rule() {
+        for (rule, runs) in [
+            ("rate(1 minute)", 1440),
+            ("rate(7 minutes)", 206),
+            ("rate(1 day)", 1),
+            ("rate(366 days)", 1),
+            ("cron(* * * * ? *)", 1440),
+            ("cron(0/5 9-17 * * ? *)", 108),
+            ("cron(0 9 ? * MON-FRI *)", 1),
+            ("cron(0,30 0 1 1 ? 2030)", 2),
+        ] {
+            assert_eq!(recurrence(rule).runs_per_day(), runs, "{rule}");
+        }
+    }
+
+    proptest! {
+        /// Counts the runs of 24 hours that begin at any moment.
+        #[test]
+        fn no_day_has_more_runs_than_expected(
+            rule in prop_oneof![
+                (1u32..3000).prop_map(|minutes| format!("rate({minutes} minutes)")),
+                (0u32..60, 1u32..60, 0u32..24, 1u32..24, prop::sample::select(vec!["* * ?", "? * MON", "1 * ?"]))
+                    .prop_map(|(minute, minutes, hour, hours, days)| {
+                        format!("cron({minute}/{minutes} {hour}/{hours} {days} *)")
+                    }),
+            ],
+            start in 1_798_000_000i64..1_801_000_000,
+        ) {
+            let recurrence = recurrence(&rule);
+            let (start, zone) = (seconds(start), Zone::UTC);
+            let next = |time: &Timestamp| recurrence.next_after(*time, seconds(0), &zone);
+            let runs = std::iter::successors(next(&start), next);
+            let count = runs.take_while(|time| *time <= start.plus(DAY)).count();
+            prop_assert!(count <= recurrence.runs_per_day(), "{count}");
+            // Nothing is counted that cannot happen, apart from whole days.
+            if rule.contains("* * ?") {
+                prop_assert_eq!(count, recurrence.runs_per_day());
+            }
+        }
     }
 
     #[test]

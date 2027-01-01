@@ -199,6 +199,11 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
   These limits keep a tenant from using up what all share.
   A tenant can go over the first two by about a tenth for each server, because the servers count only now and then.
 </p>
+<p>
+  <strong>Every schedule counts for the most runs that it can have in a day,</strong> also if it has not begun yet or runs on some days only.
+  One that runs every minute counts as 1,440, so a tenant can have 6 of them.
+  One that runs every 5 minutes counts as 288, one that runs every hour as 24, and one that runs once as 1.
+</p>
 <div class="scroll">
   <table>
     <thead>
@@ -210,7 +215,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
     </thead>
     <tbody>
       <tr>
-        <td>Schedules with work left</td>
+        <td>Runs in a day, of all schedules with work left</td>
         <td>about 10,000</td>
         <td><code>TOO_MANY_SCHEDULES</code></td>
       </tr>
@@ -285,7 +290,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
         <td>2</td>
         <td>1</td>
         <td>1, or 1 for every 8 KB of <code>Input</code></td>
-        <td><code>TIME_HAS_PASSED</code>, <code>TARGET_NOT_ALLOWED</code>, <code>TARGET_NOT_REGISTERED</code>, <code>NOT_FOUND</code>, <code>DELIVERY_IN_PROGRESS</code>, <code>SCHEDULE_FINISHED</code></td>
+        <td><code>TIME_HAS_PASSED</code>, <code>TARGET_NOT_ALLOWED</code>, <code>TARGET_NOT_REGISTERED</code>, <code>TOO_MANY_SCHEDULES</code>, <code>NOT_FOUND</code>, <code>DELIVERY_IN_PROGRESS</code>, <code>SCHEDULE_FINISHED</code></td>
       </tr>
       <tr>
         <td><a href="#get-schedules-name"><code>GET /schedules/{name}</code></a></td>

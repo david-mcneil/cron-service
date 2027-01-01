@@ -191,7 +191,7 @@ An answer with an error has this body:
 | `TARGET_DID_NOT_ACCEPT` | 400 | The code was sent, and the target did not answer with 2xx in time | Return the code if it arrived, or correct the target and ask for another |
 | `WRONG_CODE` | 400 | The code is wrong or has run out | Ask for another one |
 | `TOO_MANY_TARGETS` | 400 | The tenant has as many targets as it can have | Remove one |
-| `TOO_MANY_SCHEDULES` | 400 | The tenant has as many schedules with work left as it can have, or as many stored ones together with those that have finished. The message says which | Cancel some with work left, or wait until some have finished. It can take about 10 seconds until that counts. Finished ones are deleted some days after the time for which they can be read |
+| `TOO_MANY_SCHEDULES` | 400 | With this schedule, those of the tenant with work left could have more runs in a day than they can have, or there would be too many stored ones together with those that have finished. The message says which | Cancel some with work left or make them less frequent, or wait until some have finished. It can take about 10 seconds until that counts. Finished ones are deleted some days after the time for which they can be read |
 | `INVALID_API_KEY` | 401 | There is no API key in the request, or it is not valid | Use a valid key |
 | `NOT_FOUND` | 404 | There is no schedule or API key like this | Stop asking for it |
 | `NAME_TAKEN` | 409 | A schedule with this name exists | Choose another name, or [update](#updating-a-schedule) the schedule |
@@ -307,7 +307,7 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 | `crates/kv-dynamodb` | The same interface on DynamoDB |
 | `crates/cron-service/src/domain` | The rules: windows, recurrence, retries and the state machine, without any I/O |
 | `.../storage` | How schedules, API keys, registered targets, rules for hosts and shard leases are stored |
-| `.../service.rs` | Create, update, get, list and cancel; how many schedules a tenant can have |
+| `.../service.rs` | Create, update, get, list and cancel; how many schedules and runs a tenant can have |
 | `.../api_keys.rs` | The keys of tenants, kept in memory |
 | `.../api` | HTTP, JSON, access and limits |
 | `.../dispatcher` | Finds due schedules, claims them and retries |
@@ -446,7 +446,7 @@ Logs go to standard error, as JSON from `serve` and as plain text from `dev`. `R
 - **`handled a request`** for each API request except those with an unknown path or an unsupported method, with the tenant if the key was valid, the method, path, status and duration. Of the calls that a server refuses (status 401, 429, or 503 with the reason `SERVER_BUSY`), it logs about one a second for each tenant, and one for all callers without a valid key. The metrics count all of them.
 - **`attempted delivery`** for each attempt, with the tenant, schedule, event ID, host of the target, attempt number, outcome, duration and error. The event ID is also sent to the target, so one ID finds the event on both sides.
 - **`the shards of this server changed`**, with the shards that it now has.
-- **`a tenant has more runs today than was agreed`**, with the tenant, once a day (in UTC). The agreed number is 10,000. Nothing is refused beyond it. Each server counts only the runs that it starts itself, so it does not notice a tenant that goes over the number on all servers together and on none alone.
+- **`a tenant has more runs today than was agreed`**, with the tenant, once a day (in UTC). The agreed number is 10,000, and `api.max_runs_per_day` keeps the schedules of a tenant to it. A tenant can still go beyond it with one-time events, because new ones can follow as soon as others have finished. Nothing is refused then. Each server counts only the runs that it starts itself, so it does not notice a tenant that goes over the number on all servers together and on none alone.
 - **`an update left out runs that had not started`**, with the tenant, the schedule and how many.
 - **`started`**, **`stopping`**, and **`handed over the shards`** when a server that stops has ended its polls. `not_taken` is the number of shards that no other server has taken. If others are running, it should be 0.
 
@@ -483,7 +483,7 @@ The item of a schedule has two JSON attributes: `schedule`, which holds what was
 - **A new attribute** is ignored and kept by servers that do not know it. This suits data that an older server can safely ignore.
 - **A new field in `schedule` or `progress`** makes an older server refuse the schedule, because it would otherwise deliver something other than what was asked for, or erase the field. Such a change takes two deployments: first a version that can read the new form, and once all servers run it, a version that writes it.
 
-Earlier commits in this repository stored schedules, large inputs or API keys in another form, or had no `failed`, `created` or `unfinished` index, so do not use a table that they created. A server does not start if an index is missing. `SHARD_COUNT` in `storage/mod.rs` describes how to add shards.
+Earlier commits in this repository stored schedules, large inputs or API keys in another form, or had other indexes, so do not use a table that they created. A server does not start if an index is missing or lacks an attribute. `SHARD_COUNT` in `storage/mod.rs` describes how to add shards.
 
 ## Not included yet
 

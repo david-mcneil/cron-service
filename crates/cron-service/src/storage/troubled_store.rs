@@ -18,6 +18,8 @@ pub enum Trouble {
     /// Those of a partition. Queries of an index work.
     QueriesFail,
     IndexQueriesFail,
+    /// They find nothing yet, as if everything was written a moment ago.
+    IndexesAreBehind,
     /// They are stored, and the caller does not hear of it.
     UpdatesLoseTheirAnswers,
     /// They never end.
@@ -64,6 +66,12 @@ impl KvStore for TroubledStore {
     async fn query_index(&self, query: &IndexQuery) -> Result<IndexPage, KvError> {
         if self.has(Trouble::IndexQueriesFail) {
             return Err(KvError::Unavailable("throttled".to_owned()));
+        }
+        if self.has(Trouble::IndexesAreBehind) {
+            return Ok(IndexPage {
+                entries: Vec::new(),
+                cursor: None,
+            });
         }
         self.store.query_index(query).await
     }

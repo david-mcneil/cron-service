@@ -421,12 +421,6 @@ mod tests {
     }
 
     #[test]
-    fn unfinished_schedules_are_stored_too() {
-        let message = error_after(|config| config.api.max_stored_schedules = 9_999);
-        assert!(message.contains("max_stored_schedules"), "{message}");
-    }
-
-    #[test]
     fn a_target_cannot_have_more_than_its_tenant() {
         let message = error_after(|config| config.dispatcher.delivery_slots_per_target = 51);
         assert!(message.contains("delivery_slots_per_target"), "{message}");
@@ -503,6 +497,10 @@ mod tests {
         assert!(message.contains("delivery_slots"), "{message}");
         let message = error_after(|config| config.api.requests_per_second = f64::NAN);
         assert!(message.contains("requests_per_second"), "{message}");
+        let message = error_after(|config| config.api.max_runs_per_day = 0);
+        assert!(message.contains("max_runs_per_day"), "{message}");
+        let message = error_after(|config| config.api.max_stored_schedules = 0);
+        assert!(message.contains("max_stored_schedules"), "{message}");
     }
 
     #[test]
