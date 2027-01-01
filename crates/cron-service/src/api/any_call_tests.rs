@@ -206,7 +206,7 @@ fn check(call: &Call, answer: &Answer) -> Result<(), TestCaseError> {
     let length = answer.body.len();
     prop_assert!(length <= LONGEST_ERROR, "an answer of {length} bytes");
     let error: Value = serde_json::from_slice(&answer.body).unwrap();
-    for field in ["Code", "Reason", "Message"] {
+    for field in ["Reason", "Message"] {
         prop_assert!(error[field].is_string(), "{error}");
     }
     Ok(())

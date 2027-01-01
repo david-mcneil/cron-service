@@ -116,7 +116,7 @@ BORDERS = {
     ),
     "the JSON of the API": (
         r"\b(?:ClientToken|NextToken|MaxResults|ScheduleExpression\w*|FlexibleTimeWindow"
-        r"|StartDate|EndDate|\w+Exception)\b",
+        r"|StartDate|EndDate)\b",
         ("api/",),
     ),
     "the kv crate": (r"\bkv(?:_dynamodb)?::", ("metered_store.rs", "parts.rs", "server.rs", "storage/", "try_it.rs")),

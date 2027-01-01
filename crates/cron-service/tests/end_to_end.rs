@@ -192,7 +192,7 @@ async fn failed_events_can_be_listed() {
     ] {
         let (status, error) = get(bad).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
-        assert_eq!(error["Code"], "ValidationException");
+        assert_eq!(error["Reason"], "INVALID_REQUEST");
     }
 }
 
@@ -238,7 +238,6 @@ async fn a_repeated_create_call_is_recognised() {
     let changed = server.create("a", &body).await;
     assert_eq!(changed.status(), StatusCode::CONFLICT);
     let error: Value = changed.json().await.unwrap();
-    assert_eq!(error["Code"], "ConflictException");
     assert_eq!(error["Reason"], "TOKEN_REUSED");
     body.as_object_mut().unwrap().remove("ClientToken");
     let error: Value = server.create("a", &body).await.json().await.unwrap();
@@ -256,7 +255,7 @@ async fn bad_requests_get_a_clear_answer() {
     let response = server.create("a", &unix_cron).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let error: Value = response.json().await.unwrap();
-    assert_eq!(error["Code"], "ValidationException");
+    assert_eq!(error["Reason"], "INVALID_REQUEST");
     assert!(error["Message"].as_str().unwrap().contains("six fields"));
 
     let bad_name = server.create("a%23b", &valid).await;
@@ -309,10 +308,7 @@ async fn bad_requests_get_a_clear_answer() {
         let response = server.create("a", &body).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let error: Value = response.json().await.unwrap();
-        assert_eq!(
-            error,
-            json!({ "Code": "ValidationException", "Reason": reason, "Message": message })
-        );
+        assert_eq!(error, json!({ "Reason": reason, "Message": message }));
     }
 
     let huge = server

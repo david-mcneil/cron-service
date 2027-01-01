@@ -24,8 +24,7 @@ use crate::targets::{TargetError, TargetProblem};
 /// request.
 const MAX_MESSAGE: usize = 500;
 
-/// Everything the API can answer besides success. The codes follow
-/// EventBridge Scheduler where it has one for the case.
+/// Everything the API can answer besides success.
 #[derive(Debug)]
 pub enum ApiError {
     /// The request itself is wrong, whenever it is sent.
@@ -51,8 +50,8 @@ pub enum ApiError {
 }
 
 /// What went wrong, for programs. There is one for each case in which a client
-/// would do something else, which is finer than the codes of EventBridge
-/// Scheduler. Clients depend on the names, so a name and its meaning stay.
+/// would do something else. Clients depend on the names, so a name and its
+/// meaning stay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Reason {
@@ -80,7 +79,6 @@ pub enum Reason {
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct ErrorBody {
-    code: &'static str,
     reason: Reason,
     message: String,
 }
@@ -210,81 +208,55 @@ impl IntoResponse for ApiError {
             Self::TooManyCodes(_) => "60",
             _ => "1",
         };
-        let (status, code, reason, message) = match self {
-            Self::Validation(message) => (
-                StatusCode::BAD_REQUEST,
-                "ValidationException",
-                Reason::InvalidRequest,
-                message,
-            ),
-            Self::Refused(reason, message) => (
-                StatusCode::BAD_REQUEST,
-                "ValidationException",
-                reason,
-                message,
-            ),
+        let (status, reason, message) = match self {
+            Self::Validation(message) => (StatusCode::BAD_REQUEST, Reason::InvalidRequest, message),
+            Self::Refused(reason, message) => (StatusCode::BAD_REQUEST, reason, message),
             Self::TooLarge => (
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "ValidationException",
                 Reason::InvalidRequest,
                 "the request body is too large".to_owned(),
             ),
             Self::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
-                "UnauthorizedException",
                 Reason::InvalidApiKey,
                 "send a valid API key as \"Authorization: Bearer <key>\"".to_owned(),
             ),
-            Self::NotFound(message) => (
-                StatusCode::NOT_FOUND,
-                "ResourceNotFoundException",
-                Reason::NotFound,
-                message,
-            ),
+            Self::NotFound(message) => (StatusCode::NOT_FOUND, Reason::NotFound, message),
             // The reason tells a client with a wrong URL from one whose schedule
             // is gone.
             Self::NoSuchRoute => (
                 StatusCode::NOT_FOUND,
-                "ResourceNotFoundException",
                 Reason::InvalidRequest,
                 "there is nothing at this path".to_owned(),
             ),
             Self::MethodNotAllowed => (
                 StatusCode::METHOD_NOT_ALLOWED,
-                "ValidationException",
                 Reason::InvalidRequest,
                 "this path does not support the method".to_owned(),
             ),
-            Self::Conflict(reason, message) => {
-                (StatusCode::CONFLICT, "ConflictException", reason, message)
-            }
+            Self::Conflict(reason, message) => (StatusCode::CONFLICT, reason, message),
             Self::RateLimited => (
                 StatusCode::TOO_MANY_REQUESTS,
-                "ThrottlingException",
                 Reason::TooManyRequests,
                 "the tenant's request rate is too high".to_owned(),
             ),
             Self::TooManyAtOnce => (
                 StatusCode::TOO_MANY_REQUESTS,
-                "ThrottlingException",
                 Reason::TooManyRequests,
                 "the tenant has too many requests in progress".to_owned(),
             ),
             Self::TooManyCodes(message) => (
                 StatusCode::TOO_MANY_REQUESTS,
-                "ThrottlingException",
                 Reason::TooManyRequests,
                 message,
             ),
             Self::Overloaded => (
                 StatusCode::SERVICE_UNAVAILABLE,
-                "ServiceUnavailableException",
                 Reason::ServerBusy,
                 "the server is busy; nothing was done".to_owned(),
             ),
             Self::Unavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
-                "ServiceUnavailableException",
                 Reason::OutcomeUnknown,
                 "the request may or may not have taken effect; repeat it, with the same \
                  ClientToken if it has one"
@@ -294,14 +266,12 @@ impl IntoResponse for ApiError {
                 tracing::error!(detail, "internal error");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "InternalServerException",
                     Reason::InternalError,
                     "internal error".to_owned(),
                 )
             }
         };
         let body = ErrorBody {
-            code,
             reason,
             message: shorten(message),
         };
@@ -353,17 +323,16 @@ mod tests {
         }
     }
 
-    /// Clients depend on the status codes and on both names. Changing one here
-    /// breaks them.
+    /// Clients depend on the status codes and on the names. Changing one here breaks
+    /// them.
     #[tokio::test]
     async fn an_error_keeps_its_reason() {
         let (in_progress, finished) = (Refusal::DeliveryInProgress, Refusal::Finished);
         let not_accepted = TargetError::NotAccepted(DeliveryError::Temporary("503".to_owned()));
         let other_tenant = ApiError::Conflict(Reason::KeyOfOtherTenant, String::new());
-        let cases: [(u16, &str, &str, Vec<ApiError>); 22] = [
+        let cases: [(u16, &str, Vec<ApiError>); 22] = [
             (
                 400,
-                "Validation",
                 "INVALID_REQUEST",
                 vec![
                     ApiError::Validation(String::new()),
@@ -377,33 +346,16 @@ mod tests {
                     ServiceError::Window(WindowError::NeverRuns).into(),
                 ],
             ),
-            (
-                413,
-                "Validation",
-                "INVALID_REQUEST",
-                vec![ApiError::TooLarge],
-            ),
-            (
-                405,
-                "Validation",
-                "INVALID_REQUEST",
-                vec![ApiError::MethodNotAllowed],
-            ),
-            (
-                404,
-                "ResourceNotFound",
-                "INVALID_REQUEST",
-                vec![ApiError::NoSuchRoute],
-            ),
+            (413, "INVALID_REQUEST", vec![ApiError::TooLarge]),
+            (405, "INVALID_REQUEST", vec![ApiError::MethodNotAllowed]),
+            (404, "INVALID_REQUEST", vec![ApiError::NoSuchRoute]),
             (
                 400,
-                "Validation",
                 "TIME_HAS_PASSED",
                 vec![ServiceError::Window(WindowError::Closed).into()],
             ),
             (
                 400,
-                "Validation",
                 "TARGET_NOT_ALLOWED",
                 vec![
                     RequestError::UrlTooLong.into(),
@@ -413,64 +365,26 @@ mod tests {
             ),
             (
                 400,
-                "Validation",
                 "TARGET_NOT_REGISTERED",
                 vec![ServiceError::Target(TargetProblem::NotRegistered).into()],
             ),
+            (400, "TARGET_DID_NOT_ACCEPT", vec![not_accepted.into()]),
+            (400, "WRONG_CODE", vec![TargetError::WrongCode.into()]),
+            (400, "TOO_MANY_TARGETS", vec![TargetError::TooMany.into()]),
             (
                 400,
-                "Validation",
-                "TARGET_DID_NOT_ACCEPT",
-                vec![not_accepted.into()],
-            ),
-            (
-                400,
-                "Validation",
-                "WRONG_CODE",
-                vec![TargetError::WrongCode.into()],
-            ),
-            (
-                400,
-                "Validation",
-                "TOO_MANY_TARGETS",
-                vec![TargetError::TooMany.into()],
-            ),
-            (
-                400,
-                "Validation",
                 "TOO_MANY_SCHEDULES",
                 vec![
                     ServiceError::TooManySchedules.into(),
                     ServiceError::TooManyStored.into(),
                 ],
             ),
-            (
-                401,
-                "Unauthorized",
-                "INVALID_API_KEY",
-                vec![ApiError::Unauthorized],
-            ),
-            (
-                404,
-                "ResourceNotFound",
-                "NOT_FOUND",
-                vec![ServiceError::NotFound.into()],
-            ),
+            (401, "INVALID_API_KEY", vec![ApiError::Unauthorized]),
+            (404, "NOT_FOUND", vec![ServiceError::NotFound.into()]),
+            (409, "NAME_TAKEN", vec![ServiceError::NameTaken.into()]),
+            (409, "TOKEN_REUSED", vec![ServiceError::TokenReused.into()]),
             (
                 409,
-                "Conflict",
-                "NAME_TAKEN",
-                vec![ServiceError::NameTaken.into()],
-            ),
-            (
-                409,
-                "Conflict",
-                "TOKEN_REUSED",
-                vec![ServiceError::TokenReused.into()],
-            ),
-            (
-                409,
-                "Conflict",
                 "DELIVERY_IN_PROGRESS",
                 vec![
                     ServiceError::CannotCancel(in_progress).into(),
@@ -479,17 +393,15 @@ mod tests {
             ),
             (
                 409,
-                "Conflict",
                 "SCHEDULE_FINISHED",
                 vec![
                     ServiceError::CannotCancel(finished).into(),
                     ServiceError::CannotUpdate(finished).into(),
                 ],
             ),
-            (409, "Conflict", "KEY_OF_OTHER_TENANT", vec![other_tenant]),
+            (409, "KEY_OF_OTHER_TENANT", vec![other_tenant]),
             (
                 429,
-                "Throttling",
                 "TOO_MANY_REQUESTS",
                 vec![
                     ApiError::RateLimited,
@@ -500,31 +412,23 @@ mod tests {
             ),
             (
                 503,
-                "ServiceUnavailable",
                 "SERVER_BUSY",
                 vec![ApiError::Overloaded, TargetError::ServerBusy.into()],
             ),
-            (
-                503,
-                "ServiceUnavailable",
-                "OUTCOME_UNKNOWN",
-                vec![StorageError::Conflict.into()],
-            ),
+            (503, "OUTCOME_UNKNOWN", vec![StorageError::Conflict.into()]),
             (
                 500,
-                "InternalServer",
                 "INTERNAL_ERROR",
                 vec![ApiError::Internal("a detail".to_owned())],
             ),
         ];
-        for (status, code, reason, errors) in cases {
+        for (status, reason, errors) in cases {
             for error in errors {
                 let case = format!("{error:?}");
                 let response = error.into_response();
                 assert_eq!(response.status(), status, "{case}");
                 let body = to_bytes(response.into_body(), 10_000).await.unwrap();
                 let body: Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(body["Code"], format!("{code}Exception"), "{case}");
                 assert_eq!(body["Reason"], reason, "{case}");
                 assert_ne!(body["Message"], "a detail");
             }

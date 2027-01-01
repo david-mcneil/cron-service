@@ -207,7 +207,7 @@ async fn a_badly_encoded_name_gets_a_json_error() {
     let response = request.send().await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body: serde_json::Value = response.json().await.unwrap();
-    assert_eq!(body["Code"], "ValidationException");
+    assert_eq!(body["Reason"], "INVALID_REQUEST");
 }
 
 /// Starts a request whose body never arrives.

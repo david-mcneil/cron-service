@@ -175,12 +175,11 @@ curl "$server/targets/confirm" -H "Authorization: Bearer $key" -d '{"Url":"https
 An answer with an error has this body:
 
 ```json
-{ "Code": "ConflictException", "Reason": "NAME_TAKEN", "Message": "a schedule with this name already exists" }
+{ "Reason": "NAME_TAKEN", "Message": "a schedule with this name already exists" }
 ```
 
 - **`Reason` is for programs.** A reason keeps its name and its meaning. New ones can be added, so handle one that you do not know by its status.
 - **`Message` is for people.** Its wording can change.
-- **`Code` is one of the names that EventBridge Scheduler uses.** One code can have several reasons.
 
 | Reason | Status | What it means | What the caller can do |
 |---|---|---|---|
