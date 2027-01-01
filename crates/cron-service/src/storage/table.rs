@@ -1,0 +1,196 @@
+//! The table that holds everything the service keeps: what kinds of item are in it,
+//! and what each attribute is for. This file is the place to look that up, and the
+//! place to change it.
+//!
+//! There is one table, in a key-value store, which finds an item by its partition key
+//! and its sort key. The partition key begins with the kind of the item:
+//!
+//! | Item | Partition key | Sort key | Attributes |
+//! |---|---|---|---|
+//! | Schedule | `schedule~<tenant>~<name>` | `schedule` | `tenant`, `createdAt`, `state`, `targetHost`, `dueShard`, `dueAt`, `unfinishedSince`, `failedOrder`, `expiresAt`, `schedule`, `progress`, `inputKey` |
+//! | Large input | `input~<tenant>~<name>` | `input<schedule id>`, and after an update `input<schedule id>t<time>` | `input`, `expiresAt` |
+//! | Shard lease | `servers` | `shard<shard>` | `leaseOwner`, `leaseUntil` |
+//! | Running server | `servers` | `server<server id>` | `runningSince`, `leaseUntil` |
+//! | API key | `api-keys~<first digit>` | the hash of the key | `keyTenant`, `createdAt` |
+//! | Registered target | `targets~<tenant>` | the hash of the URL | `targetUrl`, `createdAt`, `codeHash`, `expiresAt` |
+//! | Rule for a host | `hosts` | the hash of the host | `host`, `hostAccess`, `createdAt` |
+//!
+//! What an item of each kind is for:
+//!
+//! - **Schedule.** What a tenant asked for, and how far its delivery has got. Every
+//!   step of a delivery writes to it. The store deletes it some days after it has
+//!   finished, and nothing else does.
+//! - **Large input.** The input of one schedule, if it is long. Stores charge for the
+//!   size of the whole item with each write, and a schedule is written often.
+//! - **Shard lease.** Says which server polls one shard of the `due` index. It ends by
+//!   itself, so that another server can take over after a crash.
+//! - **Running server.** Lets the servers know of each other, so that they can divide
+//!   the shards evenly.
+//! - **API key.** Says which tenant a key belongs to. The key itself is not stored.
+//! - **Registered target.** A URL that a tenant can send events to, or that waits for
+//!   the tenant to return the code that was sent there.
+//! - **Rule for a host.** What an operator has decided for all tenants: whether events
+//!   can go to a host.
+//!
+//! An index holds the items that have both of the attributes that it is built on, so
+//! an item leaves it when one of them is removed:
+//!
+//! - **`due`** finds the schedules that a server has to look at, in the order of their
+//!   times. Only those with work left have a `dueAt`.
+//! - **`failed`** lists the failed schedules of a tenant.
+//! - **`created`** lists all schedules of a tenant, and they are counted in it.
+//!   Deliveries do not change what it holds, so they cost no writes to it.
+//! - **`unfinished`** holds the schedules of a tenant that have work left, so that they
+//!   can be counted. A schedule enters it when it is created and leaves it when it
+//!   finishes, and nothing in between costs a write to it.
+//!
+//! Times are in milliseconds since 1970, unless an attribute says otherwise. The table
+//! reference in `architecture.html` adds the types and an example with values.
+
+#![warn(clippy::missing_docs_in_private_items)]
+
+use std::collections::BTreeMap;
+
+use kv::{IndexSchema, TableSchema, ValueType};
+
+/// See the top of this file, as for the other three.
+pub const DUE_INDEX: &str = "due";
+/// Failed schedules by tenant.
+pub const FAILED_INDEX: &str = "failed";
+/// All schedules by tenant.
+pub const CREATED_INDEX: &str = "created";
+/// Schedules with work left by tenant.
+pub const UNFINISHED_INDEX: &str = "unfinished";
+
+/// The names of all attributes. One that several kinds of item have means the same in
+/// each of them.
+pub mod attribute {
+    /// What a schedule cannot be delivered or listed without.
+    pub const OF_EVERY_SCHEDULE: [&str; 7] = [
+        TENANT,
+        CREATED_AT,
+        STATE,
+        TARGET_HOST,
+        DUE_SHARD,
+        SCHEDULE,
+        PROGRESS,
+    ];
+
+    /// Whose schedule it is. The `failed`, `created` and `unfinished` indexes are
+    /// divided by it.
+    pub const TENANT: &str = "tenant";
+    /// Whose API key it is. This has a name of its own because an index lists
+    /// what has a `tenant`.
+    pub const KEY_TENANT: &str = "keyTenant";
+    /// The state of a schedule, for people who look at the table. Nothing reads it.
+    pub const STATE: &str = "state";
+    /// When the schedule was created, the key added, the target registered or the
+    /// rule set. An update of a schedule leaves it as it is.
+    pub const CREATED_AT: &str = "createdAt";
+    /// The host that the event goes to. The due index carries it, so that a server
+    /// can apply the limit for each target before it reads the schedule.
+    pub const TARGET_HOST: &str = "targetHost";
+    /// The shard of the due index that the schedule is in.
+    pub const DUE_SHARD: &str = "dueShard";
+    /// When a server has to look at the schedule next: for the next attempt, or
+    /// because the one in progress should have ended. Only while there is work left.
+    pub const DUE_AT: &str = "dueAt";
+    /// When the schedule was created, for as long as it has work left.
+    pub const UNFINISHED_SINCE: &str = "unfinishedSince";
+    /// When the schedule failed, as a negative number. An index lists its lowest
+    /// values first, so this puts the latest failure first.
+    pub const FAILED_ORDER: &str = "failedOrder";
+    /// When the store may delete the item, in seconds. A schedule has it once it has
+    /// finished, a target until it is confirmed, and a large input always.
+    pub const EXPIRES_AT: &str = "expiresAt";
+    /// What was accepted, as JSON. Only an update that the caller asked for changes
+    /// it.
+    pub const SCHEDULE: &str = "schedule";
+    /// How far the delivery has got, as JSON: the state, the attempts, the last error,
+    /// and the current and the last run of a recurring schedule.
+    pub const PROGRESS: &str = "progress";
+    /// The sort key of the large input that belongs to the schedule. A short input is
+    /// in `schedule`.
+    pub const INPUT_KEY: &str = "inputKey";
+    /// The text of a large input.
+    pub const INPUT: &str = "input";
+
+    /// The URL of a registered target.
+    pub const TARGET_URL: &str = "targetUrl";
+    /// The hash of the code that was sent to a target. A confirmed target has none.
+    pub const CODE_HASH: &str = "codeHash";
+
+    /// The host that a rule is for. The key has only its hash.
+    pub const HOST: &str = "host";
+    /// Whether events can go to the host and all names below it: `allowed` or
+    /// `blocked`.
+    pub const HOST_ACCESS: &str = "hostAccess";
+
+    /// The server that polls the shard.
+    pub const LEASE_OWNER: &str = "leaseOwner";
+    /// When a shard lease ends, or when a running server counts as crashed, unless the
+    /// server renews it before.
+    pub const LEASE_UNTIL: &str = "leaseUntil";
+    /// When the server started. Others leave shards to it only after a while, because it
+    /// may be one that crashes soon after each start.
+    pub const RUNNING_SINCE: &str = "runningSince";
+}
+
+/// The table that this service needs.
+pub fn table_schema(table_name: &str) -> TableSchema {
+    use ValueType::{Integer, String};
+    let attributes = [
+        (attribute::TENANT, String),
+        (attribute::KEY_TENANT, String),
+        (attribute::STATE, String),
+        (attribute::CREATED_AT, Integer),
+        (attribute::TARGET_HOST, String),
+        (attribute::DUE_SHARD, Integer),
+        (attribute::DUE_AT, Integer),
+        (attribute::UNFINISHED_SINCE, Integer),
+        (attribute::FAILED_ORDER, Integer),
+        (attribute::EXPIRES_AT, Integer),
+        (attribute::SCHEDULE, String),
+        (attribute::PROGRESS, String),
+        (attribute::INPUT_KEY, String),
+        (attribute::INPUT, String),
+        (attribute::TARGET_URL, String),
+        (attribute::CODE_HASH, String),
+        (attribute::HOST, String),
+        (attribute::HOST_ACCESS, String),
+        (attribute::LEASE_OWNER, String),
+        (attribute::LEASE_UNTIL, Integer),
+        (attribute::RUNNING_SINCE, Integer),
+    ];
+    TableSchema {
+        name: table_name.to_owned(),
+        attributes: BTreeMap::from(attributes.map(|(name, kind)| (name.to_owned(), kind))),
+        indexes: vec![
+            IndexSchema {
+                name: DUE_INDEX.to_owned(),
+                partition_attribute: attribute::DUE_SHARD.to_owned(),
+                sort_attribute: attribute::DUE_AT.to_owned(),
+                included_attributes: vec![attribute::TARGET_HOST.to_owned()],
+            },
+            IndexSchema {
+                name: FAILED_INDEX.to_owned(),
+                partition_attribute: attribute::TENANT.to_owned(),
+                sort_attribute: attribute::FAILED_ORDER.to_owned(),
+                included_attributes: Vec::new(),
+            },
+            IndexSchema {
+                name: CREATED_INDEX.to_owned(),
+                partition_attribute: attribute::TENANT.to_owned(),
+                sort_attribute: attribute::CREATED_AT.to_owned(),
+                included_attributes: Vec::new(),
+            },
+            IndexSchema {
+                name: UNFINISHED_INDEX.to_owned(),
+                partition_attribute: attribute::TENANT.to_owned(),
+                sort_attribute: attribute::UNFINISHED_SINCE.to_owned(),
+                included_attributes: Vec::new(),
+            },
+        ],
+        expiry_attribute: Some(attribute::EXPIRES_AT.to_owned()),
+    }
+}

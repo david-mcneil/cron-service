@@ -103,6 +103,22 @@ impl Sample {
         written.unwrap();
     }
 
+    /// All items except the schedules.
+    async fn the_rest(&self) -> Vec<StoredItem> {
+        let key_part = ApiKeyStorage::part_of(&KeyHash::of("the key of acme"));
+        let mut items = Vec::new();
+        for partition in [
+            "input~acme~invoice-9".to_owned(),
+            "servers".to_owned(),
+            format!("api-keys~{key_part:x}"),
+            "targets~acme".to_owned(),
+            "hosts".to_owned(),
+        ] {
+            items.extend(self.items(partition).await);
+        }
+        items
+    }
+
     async fn items(&self, partition: String) -> Vec<StoredItem> {
         let query = PartitionQuery {
             partition,
@@ -351,16 +367,7 @@ async fn the_architecture_shows_items_as_they_are_stored() {
         let values = values.map(shown);
         expected.push([attribute.clone()].into_iter().chain(values).collect());
     }
-    let key_part = ApiKeyStorage::part_of(&KeyHash::of("the key of acme"));
-    for partition in [
-        "input~acme~invoice-9".to_owned(),
-        "servers".to_owned(),
-        format!("api-keys~{key_part:x}"),
-        "targets~acme".to_owned(),
-        "hosts".to_owned(),
-    ] {
-        expected.extend(sample.items(partition).await.iter().map(row));
-    }
+    expected.extend(sample.the_rest().await.iter().map(row));
     expected.extend(index_rows(&sample, &shards).await);
 
     let page = page("architecture.html");
@@ -382,4 +389,44 @@ async fn the_architecture_shows_items_as_they_are_stored() {
     for (found, stored) in found.iter().zip(stored) {
         assert_eq!(json(found), json(stored));
     }
+}
+
+/// The start of `table.rs` is where people look up what is in the table, so it has to
+/// list every attribute that an item of each kind can have, and no others.
+#[tokio::test]
+async fn the_table_is_described_as_it_is() {
+    let sample = sample().await;
+    store_the_rest(&sample, 0).await;
+    let mut items = sample.the_rest().await;
+    for schedule_name in ["daily-report", "reminder-17", "invoice-9"] {
+        items.extend(sample.items(format!("schedule~acme~{schedule_name}")).await);
+    }
+
+    // The cells of a row are the kind, the partition key, the sort key and the attributes.
+    let rows = texts(include_str!("table.rs"), "//! | ", " |\n").into_iter();
+    let rows = rows.filter(|row| row.contains('`'));
+    let mut described = 0;
+    for row in rows {
+        let [_, partition, sort, attributes] = row.split(" | ").collect::<Vec<_>>()[..] else {
+            panic!("a row has four cells: {row}");
+        };
+        let start_of = |cell: &str| {
+            let text = cell.trim_start_matches('`');
+            text.split(['~', '<', '`']).next().unwrap().to_owned()
+        };
+        // Leases and servers have the same partition key.
+        let sort = (start_of(partition) == "servers").then_some(start_of(sort));
+        let of_kind = items.iter().filter(|item| {
+            start_of(&item.key.partition) == start_of(partition)
+                && sort.iter().all(|start| item.key.sort.starts_with(start))
+        });
+        let stored: BTreeSet<_> = of_kind.flat_map(|item| item.attributes.keys()).collect();
+        let attributes = attributes
+            .split(", ")
+            .map(|name| name.trim_matches('`').to_owned());
+        let attributes: BTreeSet<_> = attributes.collect();
+        assert_eq!(attributes.iter().collect::<BTreeSet<_>>(), stored, "{row}");
+        described += 1;
+    }
+    assert_eq!(described, 7);
 }

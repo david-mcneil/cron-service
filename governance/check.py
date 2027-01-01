@@ -239,7 +239,7 @@ for path, text in (code | scripts).items():
 
 # The access rights in the README let a server delete all kinds of item that the
 # service has, except schedules (P-STR-14).
-kinds = set(re.findall(r"^//! \| [^|]+ \| `([^`~]+)", code[SOURCE / "storage/mod.rs"], re.M)) | {"access-check"}
+kinds = set(re.findall(r"^//! \| [^|]+ \| `([^`~]+)", code[SOURCE / "storage/table.rs"], re.M)) | {"access-check"}
 deletable = re.search(r'"dynamodb:LeadingKeys": \[([^\]]*)\]', (ROOT / "README.md").read_text())
 deletable = set(re.findall(r'"([^"~]+)(?:~\*)?"', deletable[1])) if deletable else set()
 if deletable != kinds - {"schedule"}:

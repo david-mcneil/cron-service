@@ -878,8 +878,12 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     </thead>
     <tbody>
       <tr>
+        <td><a href="crates/cron-service/src/storage/table.rs"><code>table.rs</code></a></td>
+        <td>What the table holds. It says what each kind of item is for, and what each attribute means. Look here first, and change it here.</td>
+      </tr>
+      <tr>
         <td><a href="crates/cron-service/src/storage/mod.rs"><code>mod.rs</code></a></td>
-        <td>The table and its indexes (<code>table_schema</code>), and the names of all attributes.</td>
+        <td>How releases that share a table respect each other’s data, the number of shards, and the test of the access rights when a server starts (<code>check_access</code>).</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/storage/schedules.rs"><code>schedules.rs</code></a></td>

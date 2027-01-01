@@ -1,18 +1,8 @@
 //! Turns everything that the service keeps into items of its table: schedules,
 //! API keys, registered targets, rules for hosts, and the leases of servers.
 //!
-//! The table is in a key-value store, which finds an item by its partition key
-//! and its sort key. This is the only module that knows how items are laid out:
-//!
-//! | Item | Partition key | Sort key |
-//! |---|---|---|
-//! | Schedule | `schedule~<tenant>~<name>` | `schedule` |
-//! | Large input | `input~<tenant>~<name>` | `input<schedule id>`, and after an update `input<schedule id>t<time>` |
-//! | Shard lease | `servers` | `shard<shard>` |
-//! | Running server | `servers` | `server<server id>` |
-//! | API key | `api-keys~<first digit>` | the hash of the key |
-//! | Registered target | `targets~<tenant>` | the hash of the URL |
-//! | Rule for a host | `hosts` | the hash of the host |
+//! What is in the table, and what each attribute is for, is described in `table`.
+//! Only this module knows how items are laid out.
 //!
 //! The item of a schedule keeps what was accepted (`schedule`) apart from how
 //! far its delivery has got (`progress`). A delivery writes `progress` and the
@@ -29,20 +19,6 @@
 //! - A field that it does not know inside `schedule` or `progress` makes it
 //!   refuse the schedule. It would otherwise deliver something other than what
 //!   was accepted, or erase the field with its next change.
-//!
-//! A schedule with work left to do has a `dueAt` attribute, which puts it in
-//! the sparse `due` index. A finished schedule has an `expiresAt` attribute
-//! instead, after which the store may delete it.
-//! One that has failed also has a `failedOrder` attribute, which puts it in the
-//! sparse `failed` index of its tenant.
-//!
-//! The `created` index lists all schedules of a tenant, and they are counted in it.
-//! Deliveries do not change what it holds, so they cost no writes to it. Only
-//! schedules have both of the attributes that it needs.
-//!
-//! The sparse `unfinished` index holds the schedules of a tenant that have work
-//! left, so that they can be counted. A schedule enters it when it is created
-//! and leaves it when it finishes, and nothing in between costs a write to it.
 
 // A new state or kind of item needs a decision wherever they are told apart.
 #![warn(clippy::wildcard_enum_match_arm)]
@@ -60,17 +36,15 @@ mod lists;
 #[cfg(test)]
 mod samples;
 mod schedules;
+mod table;
 mod targets;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod troubled_store;
 
-use std::collections::BTreeMap;
-
 use kv::{
-    Attributes, Changes, Condition, IndexQuery, IndexSchema, Key, KvError, KvStore, PartitionQuery,
-    TableSchema, Value, ValueType,
+    Attributes, Changes, Condition, IndexQuery, Key, KvError, KvStore, PartitionQuery, Value,
 };
 
 pub use api_keys::{AddKeyOutcome, ApiKeyStorage, KEY_PARTS};
@@ -84,9 +58,12 @@ pub use kv::{Cursor, Version};
 pub use leases::{Lease, LeaseStorage, Leases, Presence};
 pub use lists::Counted;
 pub use schedules::{CreateOutcome, ScheduleStorage, StoredSchedule};
+pub use table::table_schema;
 pub use targets::TargetStorage;
 #[cfg(test)]
 pub use troubled_store::{Trouble, TroubledStore};
+
+use table::{CREATED_INDEX, DUE_INDEX, FAILED_INDEX, UNFINISHED_INDEX, attribute};
 
 /// How many parts the due index is split into. Servers divide the shards
 /// between them, and a store's limits on one index key apply to each shard.
@@ -102,119 +79,8 @@ pub const SHARD_COUNT: u32 = 256;
 const SHARDS_IN_USE: u32 = 256;
 const _: () = assert!(SHARDS_IN_USE <= SHARD_COUNT);
 
-const DUE_INDEX: &str = "due";
-const FAILED_INDEX: &str = "failed";
-const CREATED_INDEX: &str = "created";
-const UNFINISHED_INDEX: &str = "unfinished";
-
-mod attribute {
-    /// What a schedule cannot be delivered or listed without.
-    pub const OF_EVERY_SCHEDULE: [&str; 7] = [
-        TENANT,
-        CREATED_AT,
-        STATE,
-        TARGET_HOST,
-        DUE_SHARD,
-        SCHEDULE,
-        PROGRESS,
-    ];
-
-    /// Whose schedule it is.
-    pub const TENANT: &str = "tenant";
-    /// Whose API key it is. This has a name of its own because an index lists
-    /// what has a `tenant`.
-    pub const KEY_TENANT: &str = "keyTenant";
-    pub const STATE: &str = "state";
-    pub const CREATED_AT: &str = "createdAt";
-    /// The host that the event goes to. The due index carries it.
-    pub const TARGET_HOST: &str = "targetHost";
-    pub const DUE_SHARD: &str = "dueShard";
-    pub const DUE_AT: &str = "dueAt";
-    /// When the schedule was created, for as long as it has work left.
-    pub const UNFINISHED_SINCE: &str = "unfinishedSince";
-    /// When the schedule failed, as a negative number. An index lists its lowest
-    /// values first, so this puts the latest failure first.
-    pub const FAILED_ORDER: &str = "failedOrder";
-    pub const EXPIRES_AT: &str = "expiresAt";
-    pub const SCHEDULE: &str = "schedule";
-    pub const PROGRESS: &str = "progress";
-    pub const INPUT_KEY: &str = "inputKey";
-    pub const INPUT: &str = "input";
-
-    /// The URL of a registered target.
-    pub const TARGET_URL: &str = "targetUrl";
-    pub const CODE_HASH: &str = "codeHash";
-
-    pub const HOST: &str = "host";
-    pub const HOST_ACCESS: &str = "hostAccess";
-
-    pub const LEASE_OWNER: &str = "leaseOwner";
-    pub const LEASE_UNTIL: &str = "leaseUntil";
-    pub const RUNNING_SINCE: &str = "runningSince";
-}
-
 fn to_attributes<const N: usize>(pairs: [(&str, Value); N]) -> Attributes {
     pairs.map(|(name, value)| (name.to_owned(), value)).into()
-}
-
-/// The table that this service needs.
-pub fn table_schema(table_name: &str) -> TableSchema {
-    use ValueType::{Integer, String};
-    let attributes = [
-        (attribute::TENANT, String),
-        (attribute::KEY_TENANT, String),
-        // For people who look at the table. Nothing reads it.
-        (attribute::STATE, String),
-        (attribute::CREATED_AT, Integer),
-        (attribute::TARGET_HOST, String),
-        (attribute::DUE_SHARD, Integer),
-        (attribute::DUE_AT, Integer),
-        (attribute::UNFINISHED_SINCE, Integer),
-        (attribute::FAILED_ORDER, Integer),
-        (attribute::EXPIRES_AT, Integer),
-        (attribute::SCHEDULE, String),
-        (attribute::PROGRESS, String),
-        (attribute::INPUT_KEY, String),
-        (attribute::INPUT, String),
-        (attribute::TARGET_URL, String),
-        (attribute::CODE_HASH, String),
-        (attribute::HOST, String),
-        (attribute::HOST_ACCESS, String),
-        (attribute::LEASE_OWNER, String),
-        (attribute::LEASE_UNTIL, Integer),
-        (attribute::RUNNING_SINCE, Integer),
-    ];
-    TableSchema {
-        name: table_name.to_owned(),
-        attributes: BTreeMap::from(attributes.map(|(name, kind)| (name.to_owned(), kind))),
-        indexes: vec![
-            IndexSchema {
-                name: DUE_INDEX.to_owned(),
-                partition_attribute: attribute::DUE_SHARD.to_owned(),
-                sort_attribute: attribute::DUE_AT.to_owned(),
-                included_attributes: vec![attribute::TARGET_HOST.to_owned()],
-            },
-            IndexSchema {
-                name: FAILED_INDEX.to_owned(),
-                partition_attribute: attribute::TENANT.to_owned(),
-                sort_attribute: attribute::FAILED_ORDER.to_owned(),
-                included_attributes: Vec::new(),
-            },
-            IndexSchema {
-                name: CREATED_INDEX.to_owned(),
-                partition_attribute: attribute::TENANT.to_owned(),
-                sort_attribute: attribute::CREATED_AT.to_owned(),
-                included_attributes: Vec::new(),
-            },
-            IndexSchema {
-                name: UNFINISHED_INDEX.to_owned(),
-                partition_attribute: attribute::TENANT.to_owned(),
-                sort_attribute: attribute::UNFINISHED_SINCE.to_owned(),
-                included_attributes: Vec::new(),
-            },
-        ],
-        expiry_attribute: Some(attribute::EXPIRES_AT.to_owned()),
-    }
 }
 
 /// Tries every kind of access that the service needs and changes nothing, so

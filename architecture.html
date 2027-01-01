@@ -1923,6 +1923,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   There is one table.
   Its name is the setting <code>table</code> under <code>[store]</code>, and is <code>cron-service</code> in the example configuration.
   You need this section to look at the table by hand, or to create it with a tool of your own.
+  In the code, <a href="crates/cron-service/src/storage/table.rs"><code>storage/table.rs</code></a> says what each kind of item and each attribute is for.
   <a href="#sample">Sample values</a> come after the general description.
   With <code>create_table = true</code>, a server creates all of it, with deletion protection and point-in-time recovery.
 </p>
