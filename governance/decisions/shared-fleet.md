@@ -36,7 +36,7 @@ The limits keep one tenant from hurting another. They do not help against a faul
 
 ## Evidence
 
-**One cell is large enough.** The load that the service is built for is 4,000 events per second. One server has started 13,600 per second in the [load test](https://david-mcneil.github.io/cron-service/scale.html), and the index allows 10,000 with the first quota, which is calculated. The reason for cells is the reach of a fault, and not the load.
+**One cell is large enough.** The load that the service is built for is 4,000 events per second. One server has started 13,600 per second in the [load test](https://david-mcneil.github.io/cron-service/scale.html), and the index allows 20,000 with the first quota, which is calculated. The reason for cells is the reach of a fault, and not the load.
 
 **What cells would cost,** calculated. Each needs at least three servers, and a table that costs something even while nothing is due. Both grow in step with the number of cells.
 

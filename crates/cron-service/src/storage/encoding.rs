@@ -146,6 +146,11 @@ pub fn encode(
 
 /// The attributes that follow from the progress of a schedule. This names
 /// all of them every time, so none keeps a value from an earlier state.
+///
+/// Only a claim leaves two of them alone. The schedule keeps its due time during the
+/// attempt, because every change of that costs two writes to the due index. The
+/// progress says until when it is claimed, and a schedule with work left does not
+/// expire.
 pub fn encode_progress(
     created_at: Timestamp,
     progress: &Progress,
@@ -174,7 +179,12 @@ pub fn encode_progress(
         (attribute::FAILED_ORDER, failed_order),
         (attribute::EXPIRES_AT, expires_at),
     ];
-    Ok(changes.map(|(name, value)| (name.to_owned(), value)).into())
+    let mut changes = Changes::from(changes.map(|(name, value)| (name.to_owned(), value)));
+    if matches!(progress.state, State::Delivering { .. }) {
+        changes.remove(attribute::DUE_AT);
+        changes.remove(attribute::EXPIRES_AT);
+    }
+    Ok(changes)
 }
 
 /// Rebuilds a schedule from its item alone. The input is empty if it has an
@@ -366,7 +376,9 @@ mod tests {
         let key = schedule_key(&schedule.tenant, &schedule.name);
         let version = "_version".len() + 36;
         let keys = "_pk".len() + key.partition.len() + "_sk".len() + key.sort.len();
-        let attributes = encode(schedule, input_key, Duration::ZERO).unwrap();
+        let mut attributes = encode(schedule, input_key, Duration::ZERO).unwrap();
+        // It has kept this one since before the attempt.
+        attributes.insert(attribute::DUE_AT.to_owned(), (NOW * 1000).into());
         let size = |(name, value): (&String, &Value)| {
             name.len()
                 + match value {

@@ -52,6 +52,9 @@ enum Outcome {
     Settled,
     /// Nothing has changed, so it has to be handled again.
     Unchanged,
+    /// Another attempt is in progress, and can go on until then. The schedule keeps its
+    /// due time meanwhile, so the index still lists it.
+    Claimed(Timestamp),
 }
 
 /// An attempt whose end has to be stored.
@@ -82,6 +85,7 @@ impl Attempts {
         let slots = self.hold(server_slot, &started);
         match self.try_make(&started.due, &slots).await {
             Ok(Outcome::Settled) => started.settled(),
+            Ok(Outcome::Claimed(until)) => started.claimed_for(until.since(self.clock.now())),
             // After a conflict, another server or a caller has changed it. An
             // update by the caller can leave it due at the same time.
             Ok(Outcome::Unchanged) | Err(StorageError::Conflict) => {}
@@ -122,6 +126,11 @@ impl Attempts {
         let Some(found) = self.schedules.load_due(due).await? else {
             return Ok(Outcome::Settled);
         };
+        if let State::Delivering { claimed_until, .. } = found.schedule.progress.state
+            && self.clock.now() < claimed_until
+        {
+            return Ok(Outcome::Claimed(claimed_until));
+        }
         let Some(claimed) = self.claim(due, &found).await? else {
             return Ok(Outcome::Settled);
         };

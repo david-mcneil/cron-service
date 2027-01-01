@@ -33,7 +33,7 @@ A caller who would rather lose an event than get it twice sets `MaximumRetryAtte
 - **Every target has to recognize repeats.** Many will not, and their owners find out when a customer is charged twice.
 - **A slow target gets many repeats.** One that handles every event, and always needs longer than the timeout, looks the same as one that is down.
 - **After a crash, the events in progress are late.** They wait until their claims run out, 30 seconds after they started.
-- **The claim costs a write** to the table and two to the index, half of what a run costs. See [the due index](due-index.md).
+- **The claim costs a write** to the table, a quarter of those for a run. See [the due index](due-index.md).
 
 ## Evidence
 

@@ -8,7 +8,7 @@ const MEANS = {
   tenant: "The tenant. Three of the indexes are divided by it.",
   targetHost: "The host that the event goes to. The due index has it too, for the limit on each target.",
   dueShard: "The part of the due index that lists the schedule.",
-  dueAt: "When a server has to look at the schedule next. Only while there is work left.",
+  dueAt: "When a server has to look at the schedule next. It stays the same during an attempt. Only while there is work left.",
   unfinishedSince: "The same as createdAt, but only while there is work left.",
   runsPerDay: "At most how many runs it has in a day. One that runs once has 1.",
   failedOrder: "When it failed, as a negative number, so that the latest failure comes first.",

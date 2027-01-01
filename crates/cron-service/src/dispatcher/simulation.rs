@@ -86,6 +86,7 @@ struct Counts {
     all: AtomicU64,
     partition_queries: AtomicU64,
     index_queries: AtomicU64,
+    schedule_reads: AtomicU64,
     schedule_writes: AtomicU64,
 }
 
@@ -161,6 +162,9 @@ impl FaultyStore {
 #[async_trait]
 impl KvStore for FaultyStore {
     async fn get(&self, key: &Key) -> Result<Option<StoredItem>, KvError> {
+        if key.partition.starts_with("schedule~") {
+            self.counts.schedule_reads.fetch_add(1, Relaxed);
+        }
         self.call(self.inner.get(key)).await
     }
 
@@ -1122,21 +1126,77 @@ async fn unreadable_schedules_do_not_block_their_shard() {
     let (took, attempted) = progress(&world, "good", seconds(1000));
     assert_eq!(attempted, 100);
     assert!(took < Duration::from_secs(5), "{took:?}");
+    // They have been due since 0, and somebody has to look at them.
+    assert!(oldest_due(&world) >= 1050.0);
     for (key, version) in unreadable {
         let item = world.store.inner.get(&key).await.unwrap().unwrap();
         assert_eq!(item.version, version);
     }
 }
 
+/// The due index lists a schedule during an attempt too. A server that takes over
+/// must neither send its event nor read it over and over before the claim has ended.
+#[tokio::test(start_paused = true)]
+async fn a_claimed_schedule_is_read_once_until_its_claim_ends() {
+    const COUNT: usize = 50;
+    let world = World::with_target(1, true, Duration::ZERO);
+    let slow = (name("slow"), Duration::from_secs(9));
+    world.target.answer_times.lock().unwrap().extend([slow]);
+    create_many(&world, "slow", COUNT, 1000).await;
+    sleep_until(&world, seconds(970)).await;
+    let (first, _) = world.start_server(large_server());
+    sleep_until(&world, seconds(1003)).await;
+    first.abort();
+    let attempts = || world.target.attempts.lock().unwrap().clone();
+    let of_first = attempts();
+    assert_eq!(of_first.len(), COUNT);
+
+    let reads = || world.store.counts.schedule_reads.load(Relaxed);
+    let before = reads();
+    let _second = world.start_server(large_server());
+    sleep_until(&world, seconds(1029)).await;
+    assert_eq!(attempts().len(), COUNT);
+    assert_eq!(reads() - before, COUNT as u64);
+
+    sleep_until(&world, seconds(1060)).await;
+    let again = attempts().split_off(COUNT);
+    assert_eq!(again.len(), COUNT);
+    for attempt in again {
+        let claim = of_first.iter().find(|a| a.schedule == attempt.schedule);
+        let waited = attempt.started.since(claim.unwrap().claimed_until);
+        assert!(attempt.started >= claim.unwrap().claimed_until);
+        assert!(waited <= Duration::from_secs(2), "{waited:?}");
+    }
+}
+
+/// What the metric shows that operators are told to watch.
+fn oldest_due(world: &World) -> f64 {
+    let text = world.metrics.render().unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("cron_oldest_due_seconds "));
+    line.unwrap().rsplit(' ').next().unwrap().parse().unwrap()
+}
+
+/// Otherwise every slow target would look like a server that is behind.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_is_being_delivered_does_not_count_as_waiting() {
+    let world = World::with_target(1, true, Duration::ZERO);
+    let slow = (name("slow"), Duration::from_secs(9));
+    world.target.answer_times.lock().unwrap().extend([slow]);
+    create_many(&world, "slow", 5, 1000).await;
+    sleep_until(&world, seconds(990)).await;
+    let _server = world.start_server(large_server());
+    for second in 1000..1020 {
+        sleep_until(&world, seconds(second)).await;
+        let shown = oldest_due(&world);
+        assert!(shown <= 1.0, "{shown} s at {second}");
+    }
+    assert_eq!(progress(&world, "slow", seconds(1000)).1, 5);
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_metric_shows_how_long_the_oldest_event_has_waited() {
-    let oldest_due = |world: &World| -> f64 {
-        let text = world.metrics.render().unwrap();
-        let line = text
-            .lines()
-            .find(|line| line.starts_with("cron_oldest_due_seconds "));
-        line.unwrap().rsplit(' ').next().unwrap().parse().unwrap()
-    };
     let world = World::with_target(1, true, Duration::from_secs(9));
     create_many(&world, "slow", 3000, 1000).await;
     sleep_until(&world, seconds(1000)).await;

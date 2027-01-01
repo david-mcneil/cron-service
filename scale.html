@@ -68,7 +68,7 @@ label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:1
   <div class="tile"><i class="kind">Measured</i><b>100%</b><span>of 4,000 events per second started within 50 ms of their time, all on one server</span></div>
   <div class="tile"><i class="kind">Measured</i><b>5.9 s</b><span>until the last of 80,000 events that were due at the same moment had started, on one server</span></div>
   <div class="tile"><i class="kind">Measured</i><b>16 → 6 s</b><span>for the same 80,000 when the index is limited as on DynamoDB: before with 64 shards, now with 256</span></div>
-  <div class="tile"><i class="kind">Calculated</i><b>10,000 → 64,000</b><span>events per second for the whole service: first with the quota of a new AWS account, then with a higher one</span></div>
+  <div class="tile"><i class="kind">Calculated</i><b>20,000 → 128,000</b><span>events per second for the whole service: first with the quota of a new AWS account, then with a higher one</span></div>
 </div>
 <nav>
   <a href="#load">The load</a>
@@ -135,9 +135,9 @@ label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:1
   </li>
   <li>
     <strong>The due index.</strong>
-    An event takes four writes to it, two when a server claims it and two when the next run is stored.
+    An event takes two writes to it, when its outcome is stored.
     DynamoDB takes <a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html">1,000 writes per second</a> for each partition, and one shard cannot use more than one.
-    AWS also gives an index <a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html">40,000 writes per second</a> at first, and raises that on request.
+    AWS also gives an index <a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html">40,000 writes per second</a> at first, and as many to the table, which also needs two for each event. It raises both on request.
   </li>
   <li>
     <strong>The processors of the servers.</strong>
@@ -216,6 +216,7 @@ label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:1
     “Limited index” means that the store refused more than 333 writes per second for each shard.
     That is a third of what DynamoDB allows, because the other two servers would use the rest.
     With 64 shards, the last event started after 16 seconds. With 256, it was 6.
+    An event took four writes to the index in these runs, because a claim changed it too. It takes two since 2027-01-01.
   </figcaption>
 </figure>
 <p>
@@ -228,7 +229,7 @@ label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:1
   That is 12,500 per second, compared with 13,600 for 80,000.
 </p>
 <p>
-  On AWS with the first quota, the index sets the pace for all servers together: 240,000 events at 10,000 per second take about 24 seconds.
+  On AWS with the first quota, the index sets the pace for all servers together: 240,000 events at 20,000 per second take about 12 seconds.
   This is calculated.
 </p>
 
@@ -323,7 +324,7 @@ label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:1
       <tr>
         <td>At a full minute with 240,000 events, 99% start within 30 seconds</td>
         <td>
-          Calculated: about 24 seconds with the first quota of AWS, so there is little to spare.
+          Calculated: about 12 seconds with the first quota of AWS.
           A higher quota or a flexible window leaves more.
         </td>
       </tr>
@@ -732,19 +733,19 @@ function calculate() {
   const perServer = Math.min(bySlots, fastest);
   const needed = Math.max(rate, burst / within);
   const servers = Math.max(3, Math.ceil(needed / perServer) + 1);
-  const index = Math.min(quota / 4, 64000);
+  const index = Math.min(quota / 2, 128000);
   const pace = Math.min(index, servers * perServer);
   const lookups = hosts / (500 * servers);
   const last = Math.max(burst / pace, lookups);
   const reason = lookups > burst / pace ? "name lookups" : index < servers * perServer ? "the due index" : "the servers";
   const month = 30.4 * daily;
   const idle = (256 * 0.5 * 86400 * 30.4 / 1e6) * readPrice + (256 / 5 * 86400 * 30.4 / 1e6) * writePrice;
-  const dollars = month * (6 * writePrice + 2 * readPrice) + idle;
+  const dollars = month * (4 * writePrice + 2 * readPrice) + idle;
   const results = [
     ["Servers", number(servers), `Each starts up to ${number(perServer)} events per second: ${bySlots < fastest ? "its slots are the limit" : "as measured"}. One more than needed, and at least three, so that one can fail.`],
-    ["Index writes per second", number(needed * 4), needed * 4 > quota ? "Four for each event. This is more than the quota, so ask AWS to raise it." : "Four for each event. The quota allows it."],
+    ["Index writes per second", number(needed * 2), needed * 2 > quota ? "Two for each event, and as many to the table. This is more than the quota, so ask AWS to raise it for both." : "Two for each event, and as many to the table. The quota allows it."],
     ["Until the last event of the moment has started", `${number(last, 1)} s`, `The limit is ${reason}.${last > within ? " This is later than you asked for." : ""}`],
-    ["DynamoDB per month", `$${number(dollars)}`, `Six writes and two reads for each run, if the schedule has less than 1 KB without its input, and $${number(idle)} for polls and leases. Retries, storage and API calls come on top.`],
+    ["DynamoDB per month", `$${number(dollars)}`, `Four writes and two reads for each run, if the schedule has less than 1 KB without its input, and $${number(idle)} for polls and leases. Retries, storage and API calls come on top.`],
   ];
   const place = document.getElementById("worksheet-results");
   place.replaceChildren();

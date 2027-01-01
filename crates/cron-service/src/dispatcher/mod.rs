@@ -312,7 +312,7 @@ impl Dispatcher {
                         // shards.
                         Err(_) => break,
                     },
-                    Some(found) = polls.next_finished() => backlog.add(found),
+                    Some(found) = polls.next_finished(&backlog) => backlog.add(found),
                     () = sleep_until(wake) => {}
                     // This can be later than the end of the delivery.
                     () = attempts.slots_freed.notified() => {}

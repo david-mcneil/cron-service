@@ -28,7 +28,7 @@ use crate::domain::{Name, Timestamp};
 use crate::slots::{Slot, Slots};
 use crate::storage::{DueSchedule, DueTarget};
 
-use not_now::NotNow;
+use not_now::{NotNow, Reason};
 use tenant_queue::TenantQueue;
 use turns::Turns;
 
@@ -101,8 +101,8 @@ pub type DeliverySlots = (Slot<Name>, Slot<DueTarget>, Slot<String>);
 pub struct Started {
     pub due: DueSchedule,
     not_now: NotNow,
-    /// Until when to leave the entry alone after the work has ended.
-    until: Option<Instant>,
+    /// Why to leave the entry alone after the work has ended.
+    afterwards: Option<Reason>,
     slots: Arc<DeliverySlots>,
 }
 
@@ -136,6 +136,12 @@ impl Backlog {
     /// The number of schedules that have not started.
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    /// Whether the event of a schedule that a poll found waits for an attempt. If not,
+    /// it is being delivered, or was a moment ago.
+    pub fn is_waiting(&self, due: &DueSchedule) -> bool {
+        self.not_now.is_waiting(due, Instant::now())
     }
 
     /// Adds what a poll found.
@@ -298,7 +304,7 @@ impl Backlog {
         Some(Started {
             due,
             not_now: self.not_now.clone(),
-            until: None,
+            afterwards: None,
             slots: Arc::new(slots),
         })
     }
@@ -362,19 +368,29 @@ impl Started {
 
     /// Ends the work on an entry that is out of date from now on.
     pub fn settled(self) {
-        self.leave_alone_for(SETTLED_PAUSE);
+        self.handled_for(SETTLED_PAUSE);
     }
 
-    /// Ends the work and ignores this entry for a while. If the schedule comes
-    /// due at another time, that is another entry, which is not affected.
+    /// Ends the work, because another server has claimed the schedule for this long.
+    pub fn claimed_for(self, time: Duration) {
+        self.handled_for(time);
+    }
+
+    fn handled_for(mut self, time: Duration) {
+        self.afterwards = Some(Reason::Handled(Instant::now() + time));
+    }
+
+    /// Ends the work on an event that still waits, and ignores this entry for a while.
+    /// If the schedule comes due at another time, that is another entry, which is not
+    /// affected.
     pub fn leave_alone_for(mut self, pause: Duration) {
-        self.until = Some(Instant::now() + pause);
+        self.afterwards = Some(Reason::LeftAlone(Instant::now() + pause));
     }
 }
 
 impl Drop for Started {
     fn drop(&mut self) {
-        self.not_now.end(&self.due, self.until);
+        self.not_now.end(&self.due, self.afterwards);
     }
 }
 

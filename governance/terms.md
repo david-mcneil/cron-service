@@ -8,7 +8,7 @@ The words of this service. Code, logs, documents and conversations use them with
 | Attempt | One request to a target, with its outcome | `attempts` |
 | Backlog | The events that a server has found and not started | `Backlog` |
 | Claim | The right of one server to make one attempt, for a limited time | `Transition::Claim`, `ClaimId` |
-| Due time | When a server has to look at a schedule next | `due_at` |
+| Due time | When a server has to look at a schedule next. It stays the same during an attempt. | `due_at` |
 | Event | The message that a target gets | `EventId` |
 | Fire time | When an event should be sent for the first time | `fire_at` |
 | Lateness | How long after its fire time an event is first attempted | `cron_lateness_seconds` |

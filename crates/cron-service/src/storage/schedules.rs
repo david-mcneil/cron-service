@@ -475,6 +475,41 @@ mod tests {
         }
     }
 
+    /// Every change of the due time costs two writes to the index.
+    #[tokio::test]
+    async fn a_claim_leaves_the_due_time_as_it_is() {
+        for schedule in [test_schedule("a"), recurring("a")] {
+            let (store, storage) = new_storage();
+            storage.create(&schedule, seconds(0)).await.unwrap();
+            let due_at = async || {
+                let item = store.get(&key(&schedule)).await.unwrap().unwrap();
+                let due_at = item.attributes.get(attribute::DUE_AT).cloned();
+                due_at.and_then(|time| time.as_integer())
+            };
+            let first = due_at().await.unwrap();
+            let apply = async |transition, now| {
+                let stored = get(&storage, "a", now).await.unwrap();
+                let next = stored.schedule.apply(transition, seconds(now)).unwrap();
+                storage.update(&stored, next).await.unwrap();
+            };
+            // The second one is for when the first has run out.
+            for now in [1010, 1040] {
+                let claim = Transition::Claim {
+                    until: seconds(now + 30),
+                    claim_id: "c".to_owned().into(),
+                };
+                apply(claim, now).await;
+                assert_eq!(due_at().await, Some(first));
+                assert_eq!(find_due_anywhere(&storage, now).await.len(), 1);
+            }
+            apply(Transition::Accept, 1041).await;
+            let next = get(&storage, "a", 1041).await.unwrap().schedule;
+            let next = next.progress.due_at().map(|time| time.as_millis());
+            assert_eq!(due_at().await, next);
+            assert_ne!(next, Some(first));
+        }
+    }
+
     #[tokio::test]
     async fn an_update_moves_a_schedule_only_when_asked_to() {
         let (store, storage) = new_storage();

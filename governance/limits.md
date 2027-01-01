@@ -107,11 +107,11 @@ Limits that depend on each other are checked together when a server starts. `a_c
 
 These were calculated from the limits that AWS documents. They have not been measured on DynamoDB.
 
-L-LOAD-2, spread evenly, is below L-CEIL-1. Schedules are for whole minutes, so without windows it can also mean 240,000 events at one moment. At L-CEIL-1 those take about 24 seconds to start with the first quota, and about 4 seconds with a higher one. L-CEIL-3 depends on how many different hosts the targets have.
+L-LOAD-2, spread evenly, is below L-CEIL-1. Schedules are for whole minutes, so without windows it can also mean 240,000 events at one moment. At L-CEIL-1 those take about 12 seconds to start with the first quota, and about 2 seconds with a higher one. L-CEIL-3 depends on how many different hosts the targets have.
 
 | ID | Ceiling | What happens beyond it |
 |---|---|---|
-| L-CEIL-1 | About 64,000 events per second for the whole service, from the due index, and 10,000 until AWS has raised its quota of 40,000 writes per second for the index | Events start late, and some create calls get 503 |
+| L-CEIL-1 | About 128,000 events per second for the whole service, from the due index, and 20,000 until AWS has raised its quota of 40,000 writes per second, which holds for the index and for the table | Events start late, and some create calls get 503 |
 | L-CEIL-2 | About 1,000 failures per second for one tenant | Some of its events are sent again |
 | L-CEIL-3 | About 500 different target hosts per second for each server on AWS, from name lookups | Attempts fail and are repeated |
 

@@ -8,7 +8,7 @@
 
 A target can be down for minutes or for a night, and so can this service. Afterward there are events whose time has passed. Some are still useful, such as a report for yesterday. Others only do harm, such as 60 runs of the same cleanup at once.
 
-The service cannot tell them apart. Every attempt also uses a delivery slot and six writes, so trying for ever is not free.
+The service cannot tell them apart. Every attempt also uses a delivery slot and four writes, so trying for ever is not free.
 
 ## The decision
 

@@ -272,8 +272,8 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   </figcaption>
 </figure>
 <p>
-  A server that claims a schedule sets its due time to the moment the claim runs out.
-  If the server crashes, the schedule comes due again and the usual poll finds it.
+  A server that claims a schedule leaves its due time as it is, so the due index still lists it.
+  If the server crashes, the claim runs out, and the next poll after that lets another server claim it.
   This is why the code has no recovery job, and why an event can be delivered twice.
 </p>
 

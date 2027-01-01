@@ -58,10 +58,11 @@ pub struct Polls {
 struct Shard {
     /// Where the next poll starts, or `None` for the front.
     next: Option<Cursor>,
-    /// When the schedule at the front was due, as of the last poll there.
-    front: Option<Timestamp>,
+    /// When the first schedule that waits was due, as of the last poll that looked for
+    /// it. Those before it are being delivered.
+    first_waiting: Option<Timestamp>,
     /// How long that schedule had been due at the start of the last poll.
-    front_age: Duration,
+    waited: Duration,
     timing: Timing,
 }
 
@@ -122,8 +123,8 @@ impl Polls {
                 self.starts.insert((now, *shard));
                 Shard {
                     next: None,
-                    front: None,
-                    front_age: Duration::ZERO,
+                    first_waiting: None,
+                    waited: Duration::ZERO,
                     timing: Timing::Waiting {
                         next: now,
                         earliest: now,
@@ -190,8 +191,9 @@ impl Polls {
     }
 
     /// Waits for a poll to finish and returns what it found. Returns `None` if
-    /// no poll is in progress. Nothing is lost if this is dropped early.
-    pub async fn next_finished(&mut self) -> Option<Vec<DueSchedule>> {
+    /// no poll is in progress. Nothing is lost if this is dropped early. `backlog`
+    /// knows which of them wait.
+    pub async fn next_finished(&mut self, backlog: &Backlog) -> Option<Vec<DueSchedule>> {
         let Finished {
             shard,
             started,
@@ -204,8 +206,11 @@ impl Polls {
         let (found, next, earliest) = match result {
             Ok(page) => {
                 self.metrics.poll(PollResult::Ok);
-                if state.next.is_none() {
-                    state.front = page.schedules.first().map(|due| due.due_at);
+                // A page can be full of schedules that are being delivered.
+                if state.next.is_none() || state.first_waiting.is_none() {
+                    let mut found = page.schedules.iter();
+                    let first = found.find(|due| backlog.is_waiting(due));
+                    state.first_waiting = first.map(|due| due.due_at);
                 }
                 state.next = page.next;
                 let next = if state.next.is_some() { sooner } else { usual };
@@ -220,8 +225,8 @@ impl Polls {
         };
         state.timing = Timing::Waiting { next, earliest };
         // If a poll fails, what it found last time keeps getting older.
-        state.front_age = state
-            .front
+        state.waited = state
+            .first_waiting
             .map_or(Duration::ZERO, |due_at| started.since(due_at));
         if self.held.contains(&shard) {
             self.starts.insert((next, shard));
@@ -235,7 +240,7 @@ impl Polls {
     /// Also has to be called when shards leave. Otherwise a server that has
     /// lost them all would show the age of an event for ever.
     fn show_oldest_due(&self) {
-        let oldest = self.shards.values().map(|state| state.front_age).max();
+        let oldest = self.shards.values().map(|state| state.waited).max();
         self.metrics.oldest_due(oldest.unwrap_or_default());
     }
 }
@@ -279,7 +284,7 @@ mod tests {
 
         polls.hold((0..SHARD_COUNT).collect());
         polls.start_due(&mut backlog);
-        while polls.next_finished().await.is_some() {}
+        while polls.next_finished(&backlog).await.is_some() {}
         assert!(shows("60"));
         polls.hold(BTreeSet::new());
         assert!(shows("0"));

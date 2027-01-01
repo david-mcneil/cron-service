@@ -94,8 +94,9 @@ pub mod attribute {
     pub const TARGET_HOST: &str = "targetHost";
     /// The shard of the due index that the schedule is in.
     pub const DUE_SHARD: &str = "dueShard";
-    /// When a server has to look at the schedule next: for the next attempt, or
-    /// because the one in progress should have ended. Only while there is work left.
+    /// When a server has to look at the schedule next. It stays the same during an
+    /// attempt, and `progress` says until when that can go on. Only while there is work
+    /// left.
     pub const DUE_AT: &str = "dueAt";
     /// When the schedule was created, for as long as it has work left.
     pub const UNFINISHED_SINCE: &str = "unfinishedSince";
