@@ -198,6 +198,25 @@ for module in sorted(drawn):
     for other in sorted(allowed.get(module, set()) ^ drawn[module]):
         problems.append(f"code-guide.html: the drawing and the table do not agree on whether {module} uses {other} (P-STR-10)")
 
+# Each kind of shape and line in a drawing is in the legend below it, and the
+# legend has nothing else (P-OPS-5). A kind is a class. `grid` marks the guide lines.
+for page in ("architecture.html", "code-guide.html"):
+    text = (ROOT / page).read_text()
+    for figure in re.findall(r"<figure>.*?</figure>", text, re.S):
+        picture, _, legend = figure.partition("</svg>")
+        title = re.search(r'aria-label(?:ledby)?="([^"]{0,60})', picture)[1]
+        shapes = re.findall(r"<(?:rect|path|circle|ellipse|line|polygon|polyline)\b[^>]*>", re.sub(r"<defs>.*?</defs>", "", picture, flags=re.S))
+        classes = [re.search(r'class="([^"]+)"', shape) for shape in shapes]
+        drawn_kinds = {"-".join(name[1].split()) if name else "a shape without a class" for name in classes} - {"grid"}
+        explained = set(re.findall(r'href="#k-([\w-]+)"', legend))
+        for kind in sorted(drawn_kinds ^ explained):
+            problems.append(f"{page}: the drawing \"{title}\" and its legend do not agree on {kind} (P-OPS-5)")
+        for kind in sorted(explained):
+            if f'<symbol id="k-{kind}"' not in text:
+                problems.append(f"{page}: the legend shows {kind}, and there is no symbol for it (P-OPS-5)")
+        if any("dasharray" in shape or "stroke:" in shape for shape in shapes):
+            problems.append(f"{page}: the drawing \"{title}\" has a line that differs without a class of its own (P-OPS-5)")
+
 # The modules keep to their other borders.
 for path, text in code.items():
     if SOURCE not in path.parents:

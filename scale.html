@@ -146,7 +146,7 @@ label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:1
 </ul>
 <figure>
   <h3>Events per second</h3>
-  <p class="sub">Calculated, except the grey bar, which was measured. The lowest one that applies is the limit.</p>
+  <p class="sub">The lowest one that applies is the limit.</p>
   <div id="chart-ceilings"></div>
   <figcaption>
     The due index has 256 shards since this work, and had 64 before.
@@ -466,11 +466,11 @@ function table(id, head, rows) {
 }
 
 // Horizontal bars. Each row has a label and one bar for each series.
-function bars(id, { label, rows, series, max, ticks, format, axis, reference, left = 330 }) {
+function bars(id, { label, rows, series, max, ticks, format, axis, reference, left = 330, legend }) {
   const thick = 16, step = series.length * (thick + 2) + 18, top = reference ? 34 : 10;
   const bottom = top + rows.length * step, width = 1000 - left - 90;
   const x = (value) => left + (value / max) * width;
-  const svg = frame(id, bottom + 48, label, series.length > 1 && series.map((s) => [s.name, s.color]));
+  const svg = frame(id, bottom + 48, label, legend ?? (series.length > 1 && series.map((s) => [s.name, s.color])));
   for (const tick of ticks) {
     add(svg, "path", { class: "gridline", d: `M${x(tick)} ${top}V${bottom}` });
     add(svg, "text", { class: "tick", x: x(tick), y: bottom + 18, "text-anchor": "middle" }, format(tick));
@@ -593,7 +593,7 @@ const seconds = (value) => `${number(value, 1)} s`;
 const fastest = Math.round(80000 / (runs["peak-80000"].ms_after_the_minute.last / 1000) / 100) * 100;
 const ceilings = [
   ["Due index, quota of a new AWS account", 10000],
-  ["One server with 16 threads (measured)", fastest, "before"],
+  ["One server with 16 threads (measured)", fastest, "now"],
   ["Due index with 64 shards, as before", 16000],
   ["Slots of one server", 20000],
   ["Slots of three servers", 60000],
@@ -602,7 +602,7 @@ const ceilings = [
 bars("chart-ceilings", {
   label: "Ceilings in events per second.",
   rows: ceilings.map(([name, value, color]) => ({ name, values: [value], color, note: "events per second" })),
-  series: [{ name: "Events per second", color: "now" }],
+  series: [{ name: "Events per second", color: "before" }], legend: [["Calculated", "before"], ["Measured", "now"]],
   max: 70000, ticks: [0, 20000, 40000, 60000], format: (value) => number(value),
   axis: "Events per second", reference: { value: 4000, name: "4,000: the load at peak times, spread evenly" },
 });

@@ -92,5 +92,6 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 | P-OPS-2 | Metrics have no label for the tenant. Logs name the tenant. | The number of time series grows with the number of tenants. | Review |
 | P-OPS-3 | A warning is handled by the service. An error needs a person. | Alerts that nobody reads. | Review |
 | P-OPS-4 | A number in a document says whether it was measured, simulated or calculated. | Plans that rest on guesses. | Review |
+| P-OPS-5 | In a drawing, each shape, colour and type of line stands for one kind of thing, and a legend below the drawing explains it. | Readers guess whether a box is a server, a task or data. | `governance/check.py`, review |
 
 The reliability principles are taken from the Reliable Services series. The [architecture](https://david-mcneil.github.io/cron-service/architecture.html#principles) compares the service with all of them.

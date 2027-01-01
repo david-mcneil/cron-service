@@ -38,7 +38,10 @@ ol.steps .where{display:block;font-size:.92rem}
 .b.a{fill:var(--api-bg);stroke:var(--api)}.b.r{fill:var(--run-bg);stroke:var(--run)}.b.s{fill:var(--store-bg);stroke:var(--store)}.b.c{fill:var(--core-bg);stroke:var(--core)}
 .crate{fill:none;stroke:var(--mut);stroke-dasharray:3 4}
 .w{fill:none;stroke-width:2;stroke:var(--mut)}.w.a{stroke:var(--api)}.w.r{stroke:var(--run)}.w.s{stroke:var(--store)}
-.dash{stroke-dasharray:6 4}
+.dash{stroke-dasharray:6 4}.start{stroke-width:4}
+.out{fill:var(--code);stroke:var(--mut);stroke-width:1.5}.task{fill:var(--run-bg);stroke:var(--run);stroke-width:1.5}.loop{fill:var(--card);stroke:var(--run);stroke-width:1.5}
+.state{fill:var(--card);stroke:var(--ink);stroke-width:1.5}.state.r{fill:var(--run-bg);stroke:var(--run)}.state.end{stroke:var(--mut)}
+.key{display:flex;flex-wrap:wrap;gap:.35rem 1.2rem;list-style:none;margin:.7rem 0 0;padding:0;font-size:.88rem;color:var(--mut)}.key li{display:flex;align-items:center;gap:.45rem}.key svg{width:36px;height:20px;flex:none}
 svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration:none}
 .no{display:block;font-size:.84rem;font-weight:650;color:var(--api);letter-spacing:.02em}
 .why{max-width:46rem;margin:1rem 0 1.4rem;padding:.9rem 1.1rem;background:var(--card);border:1px solid var(--rule);border-radius:10px;display:grid;grid-template-columns:7.5rem 1fr;gap:.55rem 1rem}
@@ -48,9 +51,32 @@ svg a:hover .b,svg a:focus-visible .b{stroke-width:3}svg a:hover{text-decoration
 details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 @media(max-width:36rem){.why{grid-template-columns:1fr}}
 pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:.9rem 1.1rem;overflow-x:auto;font:.86rem/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;max-width:46rem}
-.mem{stroke-dasharray:4 3}td p{margin:0 0 .5rem}
+.mem{fill:var(--card);stroke:var(--mut);stroke-width:1.6;stroke-dasharray:4 3}td p{margin:0 0 .5rem}
 </style>
 </head>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true">
+  <symbol id="k-b" viewBox="0 0 44 24"><rect class="b" x="3" y="3" width="38" height="18" rx="4"/></symbol>
+  <symbol id="k-b-a" viewBox="0 0 44 24"><rect class="b a" x="3" y="3" width="38" height="18" rx="4"/></symbol>
+  <symbol id="k-b-r" viewBox="0 0 44 24"><rect class="b r" x="3" y="3" width="38" height="18" rx="4"/></symbol>
+  <symbol id="k-b-s" viewBox="0 0 44 24"><rect class="b s" x="3" y="3" width="38" height="18" rx="4"/></symbol>
+  <symbol id="k-b-c" viewBox="0 0 44 24"><rect class="b c" x="3" y="3" width="38" height="18" rx="4"/></symbol>
+  <symbol id="k-crate" viewBox="0 0 44 24"><rect class="crate" x="3" y="3" width="38" height="18" rx="4"/></symbol>
+  <symbol id="k-out" viewBox="0 0 44 24"><rect class="out" x="3" y="3" width="38" height="18"/></symbol>
+  <symbol id="k-mem" viewBox="0 0 44 24"><rect class="mem" x="3" y="3" width="38" height="18" rx="4"/></symbol>
+  <symbol id="k-w" viewBox="0 0 44 24"><path class="w" d="M2 12H33"/><path d="M32 7L42 12L32 17Z" style="fill:var(--mut)"/></symbol>
+  <symbol id="k-w-a" viewBox="0 0 44 24"><path class="w a" d="M2 12H33"/><path d="M32 7L42 12L32 17Z" style="fill:var(--api)"/></symbol>
+  <symbol id="k-w-r" viewBox="0 0 44 24"><path class="w r" d="M2 12H33"/><path d="M32 7L42 12L32 17Z" style="fill:var(--run)"/></symbol>
+  <symbol id="k-w-s" viewBox="0 0 44 24"><path class="w s" d="M2 12H33"/><path d="M32 7L42 12L32 17Z" style="fill:var(--store)"/></symbol>
+  <symbol id="k-w-a-dash" viewBox="0 0 44 24"><path class="w a dash" d="M2 12H33"/><path d="M32 7L42 12L32 17Z" style="fill:var(--api)"/></symbol>
+  <symbol id="k-w-r-dash" viewBox="0 0 44 24"><path class="w r dash" d="M2 12H33"/><path d="M32 7L42 12L32 17Z" style="fill:var(--run)"/></symbol>
+  <symbol id="k-w-s-dash" viewBox="0 0 44 24"><path class="w s dash" d="M2 12H33"/><path d="M32 7L42 12L32 17Z" style="fill:var(--store)"/></symbol>
+  <symbol id="k-w-r-start" viewBox="0 0 44 24"><path class="w r start" d="M2 12H33"/><path d="M32 5L42 12L32 19Z" style="fill:var(--run)"/></symbol>
+  <symbol id="k-task" viewBox="0 0 44 24"><rect class="task" x="3" y="3" width="38" height="18" rx="9"/></symbol>
+  <symbol id="k-loop" viewBox="0 0 44 24"><rect class="loop" x="3" y="3" width="38" height="18" rx="4"/></symbol>
+  <symbol id="k-state" viewBox="0 0 44 24"><rect class="state" x="3" y="3" width="38" height="18" rx="9"/></symbol>
+  <symbol id="k-state-r" viewBox="0 0 44 24"><rect class="state r" x="3" y="3" width="38" height="18" rx="9"/></symbol>
+  <symbol id="k-state-end" viewBox="0 0 44 24"><rect class="state end" x="2" y="2" width="40" height="20" rx="10"/><rect class="state end" x="5" y="5" width="34" height="14" rx="7"/></symbol>
+</svg>
 <body>
 <main>
 <h1>cron-service: a guide to the source code</h1>
@@ -143,7 +169,15 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <text class="l" x="729" y="222" text-anchor="middle">deliver</text>
     </svg>
   </div>
-  <figcaption>The parts of the code. Blue belongs to the API path, orange to the delivery path, green to storage and purple to the rules. The colours are the same in every drawing on this page.</figcaption>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b-a"/></svg>API path, what callers start</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b-r"/></svg>Delivery path, what happens without a caller</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b-s"/></svg>Storage</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b-c"/></svg>Rules</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-a"/></svg>Call on the API path</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r"/></svg>Call on the delivery path</li>
+  </ul>
+  <figcaption>The parts of the code. The colours are the same in every drawing on this page.</figcaption>
 </figure>
 <p>
   If you read only one file, read <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>.
@@ -169,60 +203,64 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   <div class="scroll">
     <svg viewBox="0 0 1000 300" style="min-width:760px" role="img" aria-label="States of a schedule and the events that move it between them">
       <defs>
-        <marker id="sa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <marker id="sa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--api)"/>
         </marker>
-        <marker id="sr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <marker id="sr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--run)"/>
-        </marker>
-        <marker id="ss" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M0 0L10 5L0 10z" style="fill:var(--store)"/>
-        </marker>
-        <marker id="sn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M0 0L10 5L0 10z" style="fill:var(--mut)"/>
         </marker>
       </defs>
       <g>
-        <rect class="b c" x="30" y="70" width="200" height="76" rx="7"/>
-        <text class="t" x="44" y="96">Scheduled</text>
-        <text class="d" x="44" y="117">due at its fire time or retry</text>
+        <rect class="state" x="30" y="70" width="200" height="76" rx="26"/>
+        <text class="t" x="130" y="96" text-anchor="middle">Scheduled</text>
+        <text class="d" x="130" y="117" text-anchor="middle">due at its fire time or retry</text>
       </g>
       <g>
-        <rect class="b r" x="430" y="70" width="210" height="76" rx="7"/>
-        <text class="t" x="444" y="96">Delivering</text>
-        <text class="d" x="444" y="117">due when its claim runs out</text>
+        <rect class="state r" x="430" y="70" width="210" height="76" rx="26"/>
+        <text class="t" x="535" y="96" text-anchor="middle">Delivering</text>
+        <text class="d" x="535" y="117" text-anchor="middle">due when its claim runs out</text>
       </g>
       <g>
-        <rect class="b " x="810" y="20" width="160" height="60" rx="7"/>
-        <text class="t" x="824" y="46">Delivered</text>
-        <text class="d" x="824" y="67">no due time</text>
+        <rect class="state end" x="810" y="20" width="160" height="60" rx="26"/>
+        <rect class="state end" x="815" y="25" width="150" height="50" rx="21"/>
+        <text class="t" x="890" y="46" text-anchor="middle">Delivered</text>
+        <text class="d" x="890" y="65" text-anchor="middle">target took it</text>
       </g>
       <g>
-        <rect class="b " x="810" y="136" width="160" height="60" rx="7"/>
-        <text class="t" x="824" y="162">Failed</text>
-        <text class="d" x="824" y="183">no due time</text>
+        <rect class="state end" x="810" y="136" width="160" height="60" rx="26"/>
+        <rect class="state end" x="815" y="141" width="150" height="50" rx="21"/>
+        <text class="t" x="890" y="162" text-anchor="middle">Failed</text>
+        <text class="d" x="890" y="181" text-anchor="middle">given up</text>
       </g>
       <g>
-        <rect class="b " x="30" y="226" width="200" height="60" rx="7"/>
-        <text class="t" x="44" y="252">Cancelled</text>
-        <text class="d" x="44" y="273">no due time</text>
+        <rect class="state end" x="30" y="226" width="200" height="60" rx="26"/>
+        <rect class="state end" x="35" y="231" width="190" height="50" rx="21"/>
+        <text class="t" x="130" y="252" text-anchor="middle">Cancelled</text>
+        <text class="d" x="130" y="271" text-anchor="middle">not wanted any more</text>
       </g>
-      <path class="w " d="M230 94H428" marker-end="url(#sn)"/>
+      <path class="w r" d="M230 94H428" marker-end="url(#sr)"/>
       <text class="l" x="329" y="86" text-anchor="middle">Claim</text>
-      <path class="w " d="M430 126H232" marker-end="url(#sn)"/>
+      <path class="w r" d="M430 126H232" marker-end="url(#sr)"/>
       <text class="l" x="331" y="144" text-anchor="middle">Fail, retries left</text>
-      <path class="w " d="M640 90L808 52" marker-end="url(#sn)"/>
+      <path class="w r" d="M640 90L808 52" marker-end="url(#sr)"/>
       <text class="l" x="700" y="56" text-anchor="middle">Accept</text>
-      <path class="w " d="M640 126L808 164" marker-end="url(#sn)"/>
+      <path class="w r" d="M640 126L808 164" marker-end="url(#sr)"/>
       <text class="l" x="716" y="172" text-anchor="middle">Reject, or Fail</text>
       <text class="l" x="716" y="188" text-anchor="middle">with no retries left</text>
-      <path class="w " d="M130 146V224" marker-end="url(#sn)"/>
+      <path class="w a" d="M130 146V224" marker-end="url(#sa)"/>
       <text class="l" x="140" y="190" text-anchor="start">Cancel</text>
-      <path class="w " d="M500 146V186H570V148" marker-end="url(#sn)"/>
+      <path class="w r" d="M500 146V186H570V148" marker-end="url(#sr)"/>
       <text class="l" x="535" y="204" text-anchor="middle">Claim, after the</text>
       <text class="l" x="535" y="220" text-anchor="middle">last claim ran out</text>
     </svg>
   </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-state"/></svg>Waits until it is due</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-state-r"/></svg>A server is delivering it</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-state-end"/></svg>Finished, has no due time</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-a"/></svg>Caused by a caller</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r"/></svg>Caused by a server</li>
+  </ul>
   <figcaption>
     The words on the arrows are the variants of <code>Transition</code> in <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>.
     Not drawn: a <code>Claim</code> on an event that is too old or out of attempts, which leads to <code>Failed</code>.
@@ -336,11 +374,11 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         </marker>
       </defs>
       <g>
-        <rect class="b " x="230" y="12" width="230" height="46" rx="7"/>
+        <rect class="out" x="230" y="12" width="230" height="46"/>
         <text class="t" x="244" y="38">Caller</text>
       </g>
       <g>
-        <rect class="b " x="810" y="12" width="230" height="46" rx="7"/>
+        <rect class="out" x="810" y="12" width="230" height="46"/>
         <text class="t" x="824" y="38">Target URL</text>
       </g>
       <rect class="crate" x="20" y="92" width="1040" height="444" rx="10"/>
@@ -355,13 +393,13 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <text class="d" x="54" y="259">right uses it.</text>
       </a>
       <a href="#support">
-        <rect class="b " x="40" y="306" width="160" height="92" rx="7"/>
+        <rect class="b" x="40" y="306" width="160" height="92" rx="7"/>
         <text class="t" x="54" y="332">shared</text>
         <text class="d" x="54" y="353">clock, random,</text>
         <text class="d" x="54" y="371">metrics</text>
       </a>
       <a href="#support">
-        <rect class="b " x="40" y="414" width="160" height="102" rx="7"/>
+        <rect class="b" x="40" y="414" width="160" height="102" rx="7"/>
         <text class="t" x="54" y="440">startup</text>
         <text class="d" x="54" y="461">main, dev, config.</text>
         <text class="d" x="54" y="479">server builds all</text>
@@ -403,6 +441,8 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <text class="d" x="244" y="467">The item layout: keys, the indexes, expiry, shard leases.</text>
         <text class="d" x="244" y="485">The only module that calls the store.</text>
       </a>
+      <rect class="crate" x="220" y="580" width="530" height="126" rx="10"/>
+      <rect class="crate" x="800" y="580" width="250" height="126" rx="10"/>
       <a href="#kv">
         <rect class="b s" x="230" y="590" width="510" height="106" rx="7"/>
         <text class="t m" x="244" y="616">crates/kv</text>
@@ -426,23 +466,28 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <path class="w r" d="M740 190H808" marker-end="url(#mr)"/>
       <path class="w r" d="M925 140V60" marker-end="url(#mr)"/>
       <text class="l" x="935" y="82" text-anchor="start">HTTP POST</text>
-      <path class="w s" d="M485 516V588" marker-end="url(#ms)"/>
+      <path class="w s" d="M485 516V578" marker-end="url(#ms)"/>
       <text class="l" x="495" y="568" text-anchor="start">get, query, put, update, delete</text>
-      <path class="w s dash" d="M810 643H742" marker-end="url(#ms)"/>
-      <text class="d" x="810" y="318" style="font-weight:650">Key</text>
-      <path class="w a" d="M810 344H846" marker-end="url(#ma)"/>
-      <text class="d" x="858" y="348">API path</text>
-      <path class="w r" d="M810 370H846" marker-end="url(#mr)"/>
-      <text class="d" x="858" y="374">Delivery path</text>
-      <path class="w s dash" d="M810 396H846" marker-end="url(#ms)"/>
-      <text class="d" x="858" y="400">Implements the trait</text>
-      <text class="d" x="810" y="430">Solid arrows are calls.</text>
-      <text class="d" x="810" y="450">Boxes link to the notes below.</text>
+      <path class="w s dash" d="M800 643H752" marker-end="url(#ms)"/>
     </svg>
   </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-out"/></svg>Outside the service</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-crate"/></svg>Crate</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b-a"/></svg>API path</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b-r"/></svg>Delivery path</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b-s"/></svg>Storage</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b-c"/></svg>Rules</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b"/></svg>Other modules</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-a"/></svg>Call on the API path</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r"/></svg>Call on the delivery path</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-s"/></svg>Call to the store</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-s-dash"/></svg>Implements the trait</li>
+  </ul>
   <figcaption>
     Calls go from left to right and from top to bottom, apart from requests to the target.
     No module calls back up a path.
+    Each box links to its notes below.
   </figcaption>
 </figure>
 <h3 id="uses">Which module uses which</h3>
@@ -505,13 +550,13 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <text class="l m" x="634" y="374" data-user="delivery">clock, random, signing</text>
       </a>
       <a href="#support">
-        <rect class="b " x="60" y="460" width="180" height="86" rx="7"/>
+        <rect class="b" x="60" y="460" width="180" height="86" rx="7"/>
         <text class="t m" x="74" y="486">api_keys</text>
         <text class="d" x="74" y="507">Whose key it is.</text>
         <text class="l m" x="74" y="530" data-user="api_keys">clock, random</text>
       </a>
       <a href="#support">
-        <rect class="b " x="550" y="460" width="230" height="86" rx="7"/>
+        <rect class="b" x="550" y="460" width="230" height="86" rx="7"/>
         <text class="t m" x="564" y="486">host_rules</text>
         <text class="d" x="564" y="507">Hosts allowed or blocked.</text>
         <text class="l m" x="564" y="530" data-user="host_rules">clock, random</text>
@@ -543,28 +588,28 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <path class="w s" d="M530 666V710" marker-end="url(#us)" data-user="storage" data-uses="domain"/>
       <text class="d" x="276" y="822">Helpers. The small text in each box above names the ones that it uses.</text>
       <a href="#support">
-        <rect class="b " x="20" y="842" width="112" height="60" rx="7"/>
+        <rect class="b" x="20" y="842" width="112" height="60" rx="7"/>
         <text class="t m" x="30" y="868">clock</text>
         <text class="d" x="30" y="889">the time</text>
-        <rect class="b " x="148" y="842" width="112" height="60" rx="7"/>
+        <rect class="b" x="148" y="842" width="112" height="60" rx="7"/>
         <text class="t m" x="158" y="868">signing</text>
         <text class="d" x="158" y="889">signatures</text>
-        <rect class="b " x="276" y="842" width="112" height="60" rx="7"/>
+        <rect class="b" x="276" y="842" width="112" height="60" rx="7"/>
         <text class="t m" x="286" y="868">random</text>
         <text class="d" x="286" y="889">chance</text>
-        <rect class="b " x="404" y="842" width="112" height="60" rx="7"/>
+        <rect class="b" x="404" y="842" width="112" height="60" rx="7"/>
         <text class="t m" x="414" y="868">rate_limit</text>
         <text class="d" x="414" y="889">how often</text>
-        <rect class="b " x="532" y="842" width="112" height="60" rx="7"/>
+        <rect class="b" x="532" y="842" width="112" height="60" rx="7"/>
         <text class="t m" x="542" y="868">slots</text>
         <text class="d" x="542" y="889">how many</text>
-        <rect class="b " x="660" y="842" width="112" height="60" rx="7"/>
+        <rect class="b" x="660" y="842" width="112" height="60" rx="7"/>
         <text class="t m" x="670" y="868">settings</text>
         <text class="d" x="670" y="889">their checks</text>
-        <rect class="b " x="788" y="842" width="112" height="60" rx="7"/>
+        <rect class="b" x="788" y="842" width="112" height="60" rx="7"/>
         <text class="t m" x="798" y="868">metrics</text>
         <text class="d" x="798" y="889">numbers</text>
-        <rect class="b " x="928" y="842" width="112" height="60" rx="7"/>
+        <rect class="b" x="928" y="842" width="112" height="60" rx="7"/>
         <text class="t m" x="938" y="868">logs</text>
         <text class="d" x="938" y="889">lines of text</text>
       </a>
@@ -573,16 +618,28 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <path class="w" d="M900 872H926" marker-end="url(#un)" data-user="metrics" data-uses="logs"/>
       <text class="d" x="20" y="972">Only the code that builds a server uses these two:</text>
       <a href="#support">
-        <rect class="b " x="532" y="942" width="184" height="60" rx="7"/>
+        <rect class="b" x="532" y="942" width="184" height="60" rx="7"/>
         <text class="t m" x="542" y="968">connections</text>
         <text class="d" x="542" y="989">limits HTTP connections</text>
-        <rect class="b " x="744" y="942" width="184" height="60" rx="7"/>
+        <rect class="b" x="744" y="942" width="184" height="60" rx="7"/>
         <text class="t m" x="754" y="968">metered_store</text>
         <text class="d" x="754" y="989">measures store calls</text>
       </a>
       <path class="w" d="M844 942V904" marker-end="url(#un)" data-user="metered_store" data-uses="metrics"/>
     </svg>
   </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b-a"/></svg>API path</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b-r"/></svg>Delivery path</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b-s"/></svg>Storage</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b-c"/></svg>Rules</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-b"/></svg>Shared by both paths, and helpers</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-a"/></svg>Used by the API path</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r"/></svg>Used by the delivery path</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-s"/></svg>Used by storage</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Used by a shared module</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-a-dash"/></svg>Uses two of its types only</li>
+  </ul>
   <figcaption>
     An arrow goes from a module to one that it uses.
     The dashed one stands for two types only, an error and an outcome of <code>storage</code>.
@@ -717,55 +774,68 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 </p>
 <figure>
   <div class="scroll">
-    <svg viewBox="0 0 1060 420" style="min-width:820px" role="img" aria-label="The dispatcher consists of a main loop, a lease loop, polls and one task for each delivery. They tell the main loop what has happened through a watch channel, finished polls and a Notify.">
+    <svg viewBox="0 0 1060 460" style="min-width:820px" role="img" aria-label="The dispatcher is one task in which the main loop, the renewal of leases and the polls take turns. It starts a task of its own for each delivery. The leases tell the main loop through a watch channel, finished polls hand over what they found, and a delivery that ends wakes it with a Notify.">
       <defs>
         <marker id="k1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--run)"/>
         </marker>
+        <marker id="k2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--run)"/>
+        </marker>
       </defs>
-      <rect class="b r" x="390" y="40" width="270" height="226" rx="7"/>
-      <text class="t" x="404" y="66">Main loop</text>
-      <text class="d" x="404" y="87">Dispatcher::run</text>
-      <text class="d" x="404" y="105">Starts polls when their time comes.</text>
-      <text class="d" x="404" y="123">Starts a delivery when an event is</text>
-      <text class="d" x="404" y="141">due and a slot is free.</text>
-      <text class="d" x="404" y="159"></text>
-      <text class="d" x="404" y="177">Never waits for the store or for a</text>
-      <text class="d" x="404" y="195">target, so that nothing slow can</text>
-      <text class="d" x="404" y="213">hold up an event that is due.</text>
-      <rect class="b r" x="20" y="40" width="230" height="82" rx="7"/>
-      <text class="t" x="34" y="66">Leases</text>
-      <text class="d" x="34" y="87">ShardLeases::run</text>
-      <text class="d" x="34" y="105">renews about every 5 seconds</text>
-      <rect class="b r" x="20" y="184" width="230" height="82" rx="7"/>
-      <text class="t" x="34" y="210">Polls</text>
-      <text class="d" x="34" y="231">Polls::next_finished</text>
-      <text class="d" x="34" y="249">one at most for each shard</text>
-      <rect class="b r" x="800" y="40" width="240" height="118" rx="7"/>
-      <text class="t" x="814" y="66">Deliveries</text>
-      <text class="d" x="814" y="87">Worker::handle</text>
-      <text class="d" x="814" y="105">one task for each event:</text>
-      <text class="d" x="814" y="123">read, claim, send, store</text>
-      <text class="d" x="814" y="141">the outcome</text>
-      <rect class="b  mem" x="390" y="316" width="270" height="82" rx="7"/>
-      <text class="t" x="404" y="342">Backlog</text>
-      <text class="d" x="404" y="363">what was found and has not started,</text>
-      <text class="d" x="404" y="381">with the slots in use</text>
-      <path class="w r" d="M250 81H388" marker-end="url(#k1)"/>
-      <text class="l" x="319" y="72" text-anchor="middle">shards held</text>
-      <text class="l" x="319" y="98" text-anchor="middle">watch channel</text>
-      <path class="w r" d="M250 225H388" marker-end="url(#k1)"/>
-      <text class="l" x="319" y="216" text-anchor="middle">found schedules</text>
-      <path class="w r" d="M660 81H798" marker-end="url(#k1)"/>
-      <text class="l" x="729" y="72" text-anchor="middle">spawn</text>
-      <text class="l" x="729" y="98" text-anchor="middle">JoinSet</text>
-      <path class="w r" d="M920 158V232H662" marker-end="url(#k1)"/>
-      <text class="l" x="790" y="222" text-anchor="middle">slot is free: Notify</text>
-      <path class="w r" d="M525 266V314" marker-end="url(#k1)"/>
-      <text class="l" x="535" y="294" text-anchor="start">add, next_to_deliver</text>
+      <rect class="task" x="10" y="10" width="680" height="440" rx="34"/>
+      <text class="t" x="36" y="42">Dispatcher::run</text>
+      <text class="d" x="196" y="42">one task, in which all of this takes turns</text>
+      <rect class="loop" x="30" y="70" width="220" height="82" rx="7"/>
+      <text class="t" x="44" y="96">Leases</text>
+      <text class="d" x="44" y="117">ShardLeases::run</text>
+      <text class="d" x="44" y="135">renews about every 5 seconds</text>
+      <rect class="loop" x="30" y="214" width="220" height="82" rx="7"/>
+      <text class="t" x="44" y="240">Polls</text>
+      <text class="d" x="44" y="261">Polls::next_finished</text>
+      <text class="d" x="44" y="279">one at most for each shard</text>
+      <rect class="loop" x="390" y="70" width="270" height="226" rx="7"/>
+      <text class="t" x="404" y="96">Main loop</text>
+      <text class="d" x="404" y="117">Starts polls when their time comes.</text>
+      <text class="d" x="404" y="135">Starts a delivery when an event is</text>
+      <text class="d" x="404" y="153">due and a slot is free.</text>
+      <text class="d" x="404" y="189">Never waits for the store or for a</text>
+      <text class="d" x="404" y="207">target, so that nothing slow can</text>
+      <text class="d" x="404" y="225">hold up an event that is due.</text>
+      <rect class="mem" x="390" y="350" width="270" height="78" rx="3"/>
+      <text class="t" x="404" y="376">Backlog</text>
+      <text class="d" x="404" y="397">what was found and has not started,</text>
+      <text class="d" x="404" y="415">with the slots in use</text>
+      <rect class="task" x="826" y="86" width="224" height="118" rx="26"/>
+      <rect class="task" x="818" y="78" width="224" height="118" rx="26"/>
+      <rect class="task" x="810" y="70" width="224" height="118" rx="26"/>
+      <text class="t" x="832" y="98">Deliveries</text>
+      <text class="d" x="832" y="119">Worker::handle</text>
+      <text class="d" x="832" y="137">one task for each event:</text>
+      <text class="d" x="832" y="155">read, claim, send, store</text>
+      <text class="d" x="832" y="173">the outcome</text>
+      <path class="w r" d="M250 111H388" marker-end="url(#k1)"/>
+      <text class="l" x="319" y="102" text-anchor="middle">shards held</text>
+      <text class="l" x="319" y="128" text-anchor="middle">watch channel</text>
+      <path class="w r" d="M250 255H388" marker-end="url(#k1)"/>
+      <text class="l" x="319" y="246" text-anchor="middle">found schedules</text>
+      <path class="w r start" d="M660 111H806" marker-end="url(#k2)"/>
+      <text class="l" x="748" y="98" text-anchor="middle">JoinSet::spawn</text>
+      <path class="w r dash" d="M930 206V262H662" marker-end="url(#k1)"/>
+      <text class="l" x="810" y="252" text-anchor="middle">slot is free: Notify</text>
+      <path class="w r" d="M525 296V348" marker-end="url(#k1)"/>
+      <text class="l" x="535" y="326">add, next_to_deliver</text>
     </svg>
   </div>
-  <figcaption>What runs at the same time in the dispatcher, and how the parts tell each other what has happened. The dashed box is memory.</figcaption>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Task</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-loop"/></svg>Part of a task, takes turns with the others</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-mem"/></svg>Memory, lost in a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r"/></svg>Hands over data</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r-dash"/></svg>Only wakes it</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r-start"/></svg>Starts a task</li>
+  </ul>
+  <figcaption>What goes on at the same time in the dispatcher, and how the parts tell each other what has happened.</figcaption>
 </figure>
 <div class="scroll">
   <table style="min-width:680px">
