@@ -27,23 +27,26 @@ const REQUESTS_PER_CODE: usize = 10;
 const CONFIRM_CALL: &str = "POST /targets/confirm";
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct TargetUrl {
     url: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
-struct ConfirmBody {
+pub struct ConfirmBody {
     url: String,
     code: String,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase")]
 pub struct TargetBody {
     url: String,
-    state: &'static str,
+    state: TargetStateBody,
     creation_time: String,
     /// Until when the code can be returned.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -51,6 +54,15 @@ pub struct TargetBody {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "UPPERCASE")]
+enum TargetStateBody {
+    Pending,
+    Confirmed,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase")]
 pub struct TargetsBody {
     targets: Vec<TargetBody>,
@@ -59,8 +71,10 @@ pub struct TargetsBody {
 impl From<RegisteredTarget> for TargetBody {
     fn from(target: RegisteredTarget) -> Self {
         let (state, expires_at) = match target.state {
-            Registration::Pending { expires_at, .. } => ("PENDING", Some(expires_at)),
-            Registration::Confirmed => ("CONFIRMED", None),
+            Registration::Pending { expires_at, .. } => {
+                (TargetStateBody::Pending, Some(expires_at))
+            }
+            Registration::Confirmed => (TargetStateBody::Confirmed, None),
         };
         Self {
             url: target.url.into(),

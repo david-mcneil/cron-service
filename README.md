@@ -10,6 +10,7 @@ Schedules events and delivers them by HTTP POST, at least once, at some moment w
 | Understand how the running system works, and what happens when parts of it fail | [Architecture](https://david-mcneil.github.io/cron-service/architecture.html), in stages. You can stop after any of them. |
 | Find your way in the code | [Code guide](https://david-mcneil.github.io/cron-service/code-guide.html) |
 | Look up what a call of the API takes, guarantees and costs, and how it can fail | [API](https://david-mcneil.github.io/cron-service/api.html) |
+| Generate a client, or load the API into a tool | [`openapi.json`](openapi.json), which is an OpenAPI 3.1 description. Tools can read it from `https://david-mcneil.github.io/cron-service/openapi.json`. |
 | See how much load it can take, with measurements, and plan a deployment | [Scale](https://david-mcneil.github.io/cron-service/scale.html) |
 | Know what the service promises, its limits, and what a change needs | [`governance/`](governance/README.md) |
 
@@ -323,6 +324,7 @@ To add a store, implement `KvStore` and run `kv::conformance::check_all` against
 cargo test --workspace                               # everything that needs no other service
 DYNAMODB_LOCAL_DIR=<directory> scripts/test-dynamodb.sh   # the DynamoDB tests; needs Java
 SIMULATION_SEED=17 cargo test simulation             # replay one simulated run
+WRITE_OPENAPI=1 cargo test openapi                   # write openapi.json after a change to the API
 ```
 
 To measure how late events start under a load, in real time and over real HTTP:

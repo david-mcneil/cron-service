@@ -17,11 +17,18 @@ use crate::test_support::{name, page, texts};
 
 /// What one call did, for each time that it was made.
 #[derive(Default)]
-struct Seen {
+pub struct Seen {
     /// Reads and writes of the first call that succeeded.
     cost: Option<(u64, u64)>,
     answer: Value,
-    reasons: BTreeSet<String>,
+    /// By status code, the reasons of the errors.
+    pub answers: BTreeMap<u16, BTreeSet<String>>,
+}
+
+impl Seen {
+    fn reasons(&self) -> BTreeSet<String> {
+        self.answers.values().flatten().cloned().collect()
+    }
 }
 
 struct Calls {
@@ -47,9 +54,10 @@ impl Calls {
         // Some answers are texts, and some are empty.
         let body: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
         let seen = self.seen.entry(route.to_owned()).or_default();
+        let reasons = seen.answers.entry(answer.status.as_u16()).or_default();
         if !answer.status.is_success() {
             let reason = body["Reason"].as_str().unwrap().to_owned();
-            seen.reasons.insert(reason);
+            reasons.insert(reason);
         } else if seen.cost.is_none() {
             seen.cost = Some((answer.reads, answer.writes));
             seen.answer = body;
@@ -85,7 +93,7 @@ const HOOK: &str = "https://shop.example/hook";
 const PRIVATE: &str = "https://127.0.0.1/";
 
 /// Makes every call in every way that ends differently for the caller.
-async fn seen() -> BTreeMap<String, Seen> {
+pub async fn seen() -> BTreeMap<String, Seen> {
     let mut calls = Calls {
         server: TestServer::start().await,
         seen: BTreeMap::new(),
@@ -211,7 +219,7 @@ async fn seen() -> BTreeMap<String, Seen> {
 }
 
 /// The rows of the tables in a part of a page, as a reader sees their cells.
-fn rows(html: &str) -> Vec<Vec<String>> {
+pub fn rows(html: &str) -> Vec<Vec<String>> {
     let cells = |row: &String| {
         let cells = texts(row, "<td", "</td>").into_iter();
         cells
@@ -222,7 +230,7 @@ fn rows(html: &str) -> Vec<Vec<String>> {
     rows.into_iter().filter(|row| !row.is_empty()).collect()
 }
 
-fn without_tags(html: &str) -> String {
+pub fn without_tags(html: &str) -> String {
     let parts = html.split('<').skip(1);
     parts.map(|part| part.split_once('>').unwrap().1).collect()
 }
@@ -234,7 +242,7 @@ fn names_in(text: &str) -> BTreeSet<String> {
 }
 
 /// The part of the page from `start` to the next heading of a part.
-fn part(page: &str, start: &str) -> String {
+pub fn part(page: &str, start: &str) -> String {
     let rest = page.split_once(start).unwrap().1;
     rest.split_once("<h2")
         .map_or(rest, |(part, _)| part)
@@ -242,7 +250,7 @@ fn part(page: &str, start: &str) -> String {
 }
 
 /// A table that is marked with what its rows are about.
-fn table_of(page: &str, fields: &str) -> Vec<Vec<String>> {
+pub fn table_of(page: &str, fields: &str) -> Vec<Vec<String>> {
     let rest = page
         .split_once(&format!("data-fields=\"{fields}\""))
         .unwrap()
@@ -308,7 +316,7 @@ async fn the_page_says_what_each_call_costs_and_how_it_can_fail() {
     for (call, seen) in &calls {
         let row = &described[call];
         let own = names_in(&row[5]);
-        assert_eq!(own, &seen.reasons - &any, "{call}");
+        assert_eq!(own, &seen.reasons() - &any, "{call}");
         all.extend(own);
         let results = seen.answer["Schedules"].as_array().map_or(0, Vec::len) as u64;
         let (reads, writes) = seen.cost.unwrap();

@@ -24,12 +24,15 @@ use crate::storage::AddKeyOutcome;
 pub const MAX_BODY_BYTES: usize = 1024;
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
-struct AddKeyBody {
+pub struct AddKeyBody {
+    #[cfg_attr(test, schemars(with = "String"))]
     tenant: Name,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase")]
 pub struct KeyBody {
     sha256: String,
@@ -82,13 +85,15 @@ pub async fn remove_key(State(api): State<Arc<Api>>, hash: Hash) -> Result<Statu
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
-struct SetHostBody {
+pub struct SetHostBody {
     #[serde(deserialize_with = "strict_json::word")]
     access: AccessBody,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "UPPERCASE")]
 enum AccessBody {
     Allowed,
@@ -96,6 +101,7 @@ enum AccessBody {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase")]
 pub struct HostBody {
     host: String,
@@ -104,6 +110,7 @@ pub struct HostBody {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase")]
 pub struct HostsBody {
     hosts: Vec<HostBody>,

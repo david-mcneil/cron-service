@@ -46,6 +46,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
 <p>
   A test compares this page with the code: the calls and their fields, the reasons for errors, most limits, and how many reads and writes a call makes.
   The numbers are those of the default configuration.
+  For tools that generate clients or send requests, <a href="openapi.json"><code>openapi.json</code></a> has the calls and their fields as an OpenAPI description.
 </p>
 <nav>
   <a href="#every-call">Every call</a>
@@ -883,7 +884,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       <tr>
         <td><code>EndDate</code></td>
         <td>none</td>
-        <td>The same form. The schedule needs at least one run before it. Leave it out if the schedule has no end.</td>
+        <td><code>yyyy-mm-ddThh:mm:00</code> in UTC. The schedule needs at least one run before it. Leave it out if the schedule has no end.</td>
       </tr>
       <tr>
         <td><code>FlexibleTimeWindow.Mode</code></td>

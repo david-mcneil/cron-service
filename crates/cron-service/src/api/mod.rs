@@ -15,6 +15,8 @@ mod auth;
 mod contract;
 mod error;
 mod json;
+#[cfg(test)]
+mod openapi;
 mod request_body;
 mod strict_json;
 mod targets;

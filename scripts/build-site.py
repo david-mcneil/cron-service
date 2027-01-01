@@ -24,6 +24,8 @@ output = target / "site"
 pages = {path.relative_to(ROOT).as_posix(): path.read_text()
          for path in sorted([*ROOT.glob("*.html"), *ROOT.glob("governance/*.html")])}
 pages["try-it.html"] = (target / "try-it.html").read_text()
+# Tools read this one from the site.
+files = ["openapi.json"]
 problems = []
 
 
@@ -44,7 +46,7 @@ def published(source, text):
             return match[0]
         name = os.path.normpath(os.path.join(os.path.dirname(source), place)) if place else source
         check(source, name, anchor)
-        if name in pages:
+        if name in pages or name in files:
             return match[0]
         kind = "tree" if (ROOT / name).is_dir() else "blob"
         return f'href="{CODE}/{kind}/main/{name}{"#" + anchor if anchor else ""}"'
@@ -58,6 +60,8 @@ shutil.rmtree(output, ignore_errors=True)
 for name, text in pages.items():
     (output / name).parent.mkdir(parents=True, exist_ok=True)
     (output / name).write_text(text if name == "try-it.html" else published(name, text))
+for name in files:
+    shutil.copy(ROOT / name, output / name)
 
 for path in sorted([*ROOT.glob("*.md"), *ROOT.glob("governance/*.md")]):
     source = path.relative_to(ROOT).as_posix()

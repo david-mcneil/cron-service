@@ -53,6 +53,7 @@ pub enum ApiError {
 /// would do something else. Clients depend on the names, so a name and its
 /// meaning stay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Reason {
     InvalidRequest,
@@ -77,8 +78,9 @@ pub enum Reason {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase")]
-struct ErrorBody {
+pub struct ErrorBody {
     reason: Reason,
     message: String,
 }

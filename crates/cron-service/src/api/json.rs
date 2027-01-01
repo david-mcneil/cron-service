@@ -25,6 +25,7 @@ const MAX_RESULTS: std::ops::RangeInclusive<usize> = 1..=100;
 const DEFAULT_RESULTS: usize = 20;
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct ScheduleRequestBody {
     schedule_expression: String,
@@ -34,11 +35,12 @@ pub struct ScheduleRequestBody {
     #[serde(default, deserialize_with = "strict_json::object")]
     flexible_time_window: FlexibleTimeWindow,
     #[serde(deserialize_with = "strict_json::object")]
-    target: TargetBody,
+    target: RequestTarget,
     client_token: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 struct FlexibleTimeWindow {
     #[serde(deserialize_with = "strict_json::word")]
@@ -48,6 +50,7 @@ struct FlexibleTimeWindow {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "UPPERCASE")]
 enum WindowMode {
     #[default]
@@ -56,8 +59,9 @@ enum WindowMode {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
-struct TargetBody {
+struct RequestTarget {
     url: String,
     #[serde(default, deserialize_with = "strict_json::input")]
     input: String,
@@ -66,6 +70,7 @@ struct TargetBody {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase", default, deny_unknown_fields)]
 struct RetryPolicyBody {
     maximum_retry_attempts: u32,
@@ -159,7 +164,7 @@ impl FlexibleTimeWindow {
     }
 }
 
-impl TargetBody {
+impl RequestTarget {
     fn parse(self) -> Result<Target, ApiError> {
         Ok(Target {
             url: parse_url(&self.url)?,
@@ -169,6 +174,7 @@ impl TargetBody {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct SigningSecretsQuery {
     url: String,
@@ -182,6 +188,7 @@ impl SigningSecretsQuery {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase")]
 pub struct SigningSecretsBody {
     secrets: Vec<String>,
@@ -205,6 +212,7 @@ impl RetryPolicyBody {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct ListSchedulesQuery {
     state: Option<String>,
@@ -275,6 +283,7 @@ fn invalid(message: impl Into<String>) -> ApiError {
 
 /// One page of a list of schedules.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase")]
 pub struct ListSchedulesBody {
     schedules: Vec<ScheduleBody>,
@@ -297,6 +306,7 @@ impl From<SchedulePage> for ListSchedulesBody {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct StopSchedulesQuery {
     next_token: Option<String>,
@@ -312,6 +322,7 @@ impl StopSchedulesQuery {
 
 /// What one call has stopped.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase")]
 pub struct StopSchedulesBody {
     stopped: usize,
@@ -329,6 +340,7 @@ impl From<Stopped> for StopSchedulesBody {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase")]
 struct ScheduleTarget {
     url: String,
@@ -338,12 +350,24 @@ struct ScheduleTarget {
     retry_policy: RetryPolicyBody,
 }
 
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "UPPERCASE")]
+enum StateBody {
+    Scheduled,
+    Delivering,
+    Delivered,
+    Failed,
+    Cancelled,
+}
+
 /// A schedule as the API returns it.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase")]
 pub struct ScheduleBody {
     name: String,
-    state: &'static str,
+    state: StateBody,
     schedule_expression: String,
     schedule_expression_timezone: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -354,6 +378,7 @@ pub struct ScheduleBody {
     target: ScheduleTarget,
     /// Identifies the event of the present run. Its receiver sees it as the
     /// idempotency key.
+    #[cfg_attr(test, schemars(with = "String"))]
     event_id: EventId,
     creation_time: String,
     /// The moment picked within the window, for the present run.
@@ -371,10 +396,19 @@ pub struct ScheduleBody {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "UPPERCASE")]
+enum RunStateBody {
+    Delivered,
+    Failed,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "PascalCase")]
 struct LastRunBody {
     schedule_time: String,
-    state: &'static str,
+    state: RunStateBody,
     attempts: u32,
     finish_time: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -386,9 +420,9 @@ impl From<PastRun> for LastRunBody {
         Self {
             schedule_time: run.time.to_string(),
             state: if run.error.is_none() {
-                "DELIVERED"
+                RunStateBody::Delivered
             } else {
-                "FAILED"
+                RunStateBody::Failed
             },
             attempts: run.attempts,
             finish_time: run.finished_at.to_string(),
@@ -412,11 +446,11 @@ impl From<Schedule> for ScheduleBody {
             _ => None,
         };
         let state = match schedule.progress.state {
-            State::Scheduled { .. } => "SCHEDULED",
-            State::Delivering { .. } => "DELIVERING",
-            State::Delivered { .. } => "DELIVERED",
-            State::Failed { .. } => "FAILED",
-            State::Cancelled { .. } => "CANCELLED",
+            State::Scheduled { .. } => StateBody::Scheduled,
+            State::Delivering { .. } => StateBody::Delivering,
+            State::Delivered { .. } => StateBody::Delivered,
+            State::Failed { .. } => StateBody::Failed,
+            State::Cancelled { .. } => StateBody::Cancelled,
         };
         let finish_time = match schedule.progress.state {
             State::Delivered { at } | State::Failed { at } | State::Cancelled { at } => {

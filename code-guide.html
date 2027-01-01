@@ -1220,6 +1220,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
           Give the stored field a serde default, so that schedules already in the table can still be read.
           The types keep what was accepted (<code>Schedule</code>) apart from how far the delivery has got (<code>Progress</code>), and only an update by the caller writes the first part again.
           Older servers refuse to read a schedule with a new field, so release a version that can read it before one that writes it.
+          Describe the field in <a href="api.html"><code>api.html</code></a>, and write <a href="openapi.json"><code>openapi.json</code></a> again with <code>WRITE_OPENAPI=1 cargo test openapi</code>. Tests fail until both agree with the code.
         </td>
       </tr>
       <tr>

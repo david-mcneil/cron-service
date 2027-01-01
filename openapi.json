@@ -1,0 +1,1391 @@
+{
+  "components": {
+    "schemas": {
+      "AccessBody": {
+        "enum": [
+          "ALLOWED",
+          "BLOCKED"
+        ],
+        "type": "string"
+      },
+      "AddKeyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "Tenant": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "Tenant"
+        ],
+        "type": "object"
+      },
+      "ConfirmBody": {
+        "additionalProperties": false,
+        "properties": {
+          "Code": {
+            "type": "string"
+          },
+          "Url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "Url",
+          "Code"
+        ],
+        "type": "object"
+      },
+      "ErrorBody": {
+        "properties": {
+          "Message": {
+            "type": "string"
+          },
+          "Reason": {
+            "$ref": "#/components/schemas/Reason"
+          }
+        },
+        "required": [
+          "Reason",
+          "Message"
+        ],
+        "type": "object"
+      },
+      "FlexibleTimeWindow": {
+        "additionalProperties": false,
+        "properties": {
+          "MaximumWindowInMinutes": {
+            "description": "A whole number from 1 to 1440.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "Mode": {
+            "$ref": "#/components/schemas/WindowMode",
+            "description": "OFF or FLEXIBLE."
+          }
+        },
+        "required": [
+          "Mode"
+        ],
+        "type": "object"
+      },
+      "HostBody": {
+        "properties": {
+          "Access": {
+            "$ref": "#/components/schemas/AccessBody"
+          },
+          "CreationTime": {
+            "type": "string"
+          },
+          "Host": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "Host",
+          "Access",
+          "CreationTime"
+        ],
+        "type": "object"
+      },
+      "HostsBody": {
+        "properties": {
+          "Hosts": {
+            "items": {
+              "$ref": "#/components/schemas/HostBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "Hosts"
+        ],
+        "type": "object"
+      },
+      "KeyBody": {
+        "properties": {
+          "CreationTime": {
+            "type": "string"
+          },
+          "Sha256": {
+            "type": "string"
+          },
+          "Tenant": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "Sha256",
+          "Tenant",
+          "CreationTime"
+        ],
+        "type": "object"
+      },
+      "LastRunBody": {
+        "properties": {
+          "Attempts": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "FinishTime": {
+            "type": "string"
+          },
+          "LastError": {
+            "type": "string"
+          },
+          "ScheduleTime": {
+            "type": "string"
+          },
+          "State": {
+            "$ref": "#/components/schemas/RunStateBody"
+          }
+        },
+        "required": [
+          "ScheduleTime",
+          "State",
+          "Attempts",
+          "FinishTime"
+        ],
+        "type": "object"
+      },
+      "ListSchedulesBody": {
+        "description": "One page of a list of schedules.",
+        "properties": {
+          "NextToken": {
+            "type": "string"
+          },
+          "Schedules": {
+            "items": {
+              "$ref": "#/components/schemas/ScheduleBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "Schedules"
+        ],
+        "type": "object"
+      },
+      "Reason": {
+        "description": "What went wrong, for programs. There is one for each case in which a client would do something else. Clients depend on the names, so a name and its meaning stay.",
+        "enum": [
+          "INVALID_REQUEST",
+          "TIME_HAS_PASSED",
+          "TARGET_NOT_ALLOWED",
+          "TARGET_NOT_REGISTERED",
+          "TARGET_DID_NOT_ACCEPT",
+          "WRONG_CODE",
+          "TOO_MANY_TARGETS",
+          "TOO_MANY_SCHEDULES",
+          "INVALID_API_KEY",
+          "NOT_FOUND",
+          "NAME_TAKEN",
+          "TOKEN_REUSED",
+          "DELIVERY_IN_PROGRESS",
+          "SCHEDULE_FINISHED",
+          "KEY_OF_OTHER_TENANT",
+          "TOO_MANY_REQUESTS",
+          "SERVER_BUSY",
+          "OUTCOME_UNKNOWN",
+          "INTERNAL_ERROR"
+        ],
+        "type": "string"
+      },
+      "RequestTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "Input": {
+            "description": "Any text of at most 64 KB in UTF-8. It is the body of the request to the target. If left out: empty.",
+            "type": "string"
+          },
+          "RetryPolicy": {
+            "$ref": "#/components/schemas/RetryPolicyBody"
+          },
+          "Url": {
+            "description": "Starts with https:// and has at most 2,048 characters. The host is a public name of at most 253 characters, or a public address. Spaces, control characters and backslashes are errors, and so are a user name and a password. A part after # is never sent.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "Url"
+        ],
+        "type": "object"
+      },
+      "RetryPolicyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "MaximumEventAgeInSeconds": {
+            "description": "A whole number from 60 to 86400. If left out: 3600.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "MaximumRetryAttempts": {
+            "description": "A whole number from 0 to 20. If left out: 10.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "RunStateBody": {
+        "enum": [
+          "DELIVERED",
+          "FAILED"
+        ],
+        "type": "string"
+      },
+      "ScheduleBody": {
+        "description": "A schedule as the API returns it.",
+        "properties": {
+          "Attempts": {
+            "description": "How often the event of the present run has been sent.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "CreationTime": {
+            "description": "When the schedule was created.",
+            "type": "string"
+          },
+          "EndDate": {
+            "description": "As in the request. Left out if there is none.",
+            "type": "string"
+          },
+          "EventId": {
+            "description": "Identifies the event of the present run. The target gets it with every attempt.",
+            "type": "string"
+          },
+          "FinishTime": {
+            "description": "When the schedule ended. Left out until then.",
+            "type": "string"
+          },
+          "FireTime": {
+            "description": "When the present run fires: a moment in its window.",
+            "type": "string"
+          },
+          "FlexibleTimeWindow": {
+            "$ref": "#/components/schemas/FlexibleTimeWindow",
+            "description": "As in the request."
+          },
+          "LastError": {
+            "description": "What went wrong at the last attempt, in at most a sentence. Left out if nothing did.",
+            "type": "string"
+          },
+          "LastRun": {
+            "$ref": "#/components/schemas/LastRunBody",
+            "description": "How the run before this one ended: ScheduleTime, State, Attempts, FinishTime and perhaps LastError. Only for a recurring schedule that has had one."
+          },
+          "Name": {
+            "description": "The name in the path.",
+            "type": "string"
+          },
+          "NextAttemptTime": {
+            "description": "When the event is sent next. Left out while it is being sent, and after the end.",
+            "type": "string"
+          },
+          "ScheduleExpression": {
+            "description": "As in the request.",
+            "type": "string"
+          },
+          "ScheduleExpressionTimezone": {
+            "description": "As in the request, or UTC.",
+            "type": "string"
+          },
+          "StartDate": {
+            "description": "As in the request. Left out if there is none.",
+            "type": "string"
+          },
+          "State": {
+            "$ref": "#/components/schemas/StateBody",
+            "description": "SCHEDULED, DELIVERING, DELIVERED, FAILED or CANCELLED."
+          },
+          "Target": {
+            "$ref": "#/components/schemas/ScheduleTarget",
+            "description": "As in the request, with the values of RetryPolicy that count. Lists leave out Input."
+          }
+        },
+        "required": [
+          "Name",
+          "State",
+          "ScheduleExpression",
+          "ScheduleExpressionTimezone",
+          "FlexibleTimeWindow",
+          "Target",
+          "EventId",
+          "CreationTime",
+          "FireTime",
+          "Attempts"
+        ],
+        "type": "object"
+      },
+      "ScheduleRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "ClientToken": {
+            "description": "1 to 64 letters, digits, hyphens or underscores. Only for creating.",
+            "type": "string"
+          },
+          "EndDate": {
+            "description": "yyyy-mm-ddThh:mm:00 in UTC. The schedule needs at least one run before it. Leave it out if the schedule has no end.",
+            "type": "string"
+          },
+          "FlexibleTimeWindow": {
+            "$ref": "#/components/schemas/FlexibleTimeWindow"
+          },
+          "ScheduleExpression": {
+            "description": "at(yyyy-mm-ddThh:mm:00), rate(5 minutes) or cron(0 9 ? * MON-FRI *). At most 256 characters. The time in at is at most 366 days ahead, and at most two minutes ago. A rate is at least a minute and at most 366 days.",
+            "type": "string"
+          },
+          "ScheduleExpressionTimezone": {
+            "description": "A name from the IANA database, such as Europe/Berlin, with the same capitals. If left out: UTC.",
+            "type": "string"
+          },
+          "StartDate": {
+            "description": "yyyy-mm-ddThh:mm:00 in UTC, at most 366 days ahead. Only for rate and cron.",
+            "type": "string"
+          },
+          "Target": {
+            "$ref": "#/components/schemas/RequestTarget"
+          }
+        },
+        "required": [
+          "ScheduleExpression",
+          "Target"
+        ],
+        "type": "object"
+      },
+      "ScheduleTarget": {
+        "properties": {
+          "Input": {
+            "description": "Left out of lists, because it can be large.",
+            "type": "string"
+          },
+          "RetryPolicy": {
+            "$ref": "#/components/schemas/RetryPolicyBody"
+          },
+          "Url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "Url",
+          "RetryPolicy"
+        ],
+        "type": "object"
+      },
+      "SetHostBody": {
+        "additionalProperties": false,
+        "properties": {
+          "Access": {
+            "$ref": "#/components/schemas/AccessBody"
+          }
+        },
+        "required": [
+          "Access"
+        ],
+        "type": "object"
+      },
+      "SigningSecretsBody": {
+        "properties": {
+          "Secrets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "Secrets"
+        ],
+        "type": "object"
+      },
+      "StateBody": {
+        "enum": [
+          "SCHEDULED",
+          "DELIVERING",
+          "DELIVERED",
+          "FAILED",
+          "CANCELLED"
+        ],
+        "type": "string"
+      },
+      "StopSchedulesBody": {
+        "description": "What one call has stopped.",
+        "properties": {
+          "NextToken": {
+            "type": "string"
+          },
+          "Stopped": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "Stopped"
+        ],
+        "type": "object"
+      },
+      "TargetBody": {
+        "properties": {
+          "CreationTime": {
+            "description": "When the code was sent.",
+            "type": "string"
+          },
+          "ExpirationTime": {
+            "description": "Until when the code can be returned. Only with PENDING.",
+            "type": "string"
+          },
+          "State": {
+            "$ref": "#/components/schemas/TargetStateBody",
+            "description": "PENDING until the code has been returned, and then CONFIRMED."
+          },
+          "Url": {
+            "description": "The URL as it is compared with those of schedules.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "Url",
+          "State",
+          "CreationTime"
+        ],
+        "type": "object"
+      },
+      "TargetStateBody": {
+        "enum": [
+          "PENDING",
+          "CONFIRMED"
+        ],
+        "type": "string"
+      },
+      "TargetUrl": {
+        "additionalProperties": false,
+        "properties": {
+          "Url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "Url"
+        ],
+        "type": "object"
+      },
+      "TargetsBody": {
+        "properties": {
+          "Targets": {
+            "items": {
+              "$ref": "#/components/schemas/TargetBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "Targets"
+        ],
+        "type": "object"
+      },
+      "WindowMode": {
+        "enum": [
+          "OFF",
+          "FLEXIBLE"
+        ],
+        "type": "string"
+      }
+    },
+    "securitySchemes": {
+      "key": {
+        "description": "An API key of a tenant, or of an operator for paths under /admin",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "externalDocs": {
+    "description": "What each call guarantees and costs, and how it can fail",
+    "url": "https://david-mcneil.github.io/cron-service/api.html"
+  },
+  "info": {
+    "title": "cron-service",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/admin/hosts": {
+      "get": {
+        "operationId": "listHosts",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostsBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Lists the rules for hosts"
+      }
+    },
+    "/admin/hosts/{host}": {
+      "delete": {
+        "operationId": "removeHost",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Removes the rule for a host"
+      },
+      "put": {
+        "operationId": "setHost",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetHostBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Allows or blocks a host and all names below it"
+      }
+    },
+    "/admin/keys/{sha256}": {
+      "delete": {
+        "operationId": "removeKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Removes an API key"
+      },
+      "get": {
+        "operationId": "getKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "NOT_FOUND, or what any call can get"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Shows whose key it is"
+      },
+      "put": {
+        "operationId": "addKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddKeyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "KEY_OF_OTHER_TENANT, or what any call can get"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Gives a tenant an API key"
+      }
+    },
+    "/admin/tenants/{tenant}/schedules": {
+      "delete": {
+        "operationId": "stopSchedulesOfTenant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "NextToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopSchedulesBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Stops up to 100 schedules of a tenant"
+      },
+      "get": {
+        "operationId": "listSchedulesOfTenant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "MaxResults",
+            "required": false,
+            "schema": {
+              "description": "A whole number from 1 to 100. If left out: 20.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "NextToken",
+            "required": false,
+            "schema": {
+              "description": "From the answer with the page before.",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "Since",
+            "required": false,
+            "schema": {
+              "description": "With State=FAILED, only those that failed at or after this time: yyyy-mm-ddThh:mm:ss in UTC.",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "State",
+            "required": false,
+            "schema": {
+              "description": "FAILED lists only schedules that ended without their event having arrived. If left out: all.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSchedulesBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Lists the schedules of a tenant"
+      }
+    },
+    "/schedules": {
+      "get": {
+        "operationId": "listSchedules",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "MaxResults",
+            "required": false,
+            "schema": {
+              "description": "A whole number from 1 to 100. If left out: 20.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "NextToken",
+            "required": false,
+            "schema": {
+              "description": "From the answer with the page before.",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "Since",
+            "required": false,
+            "schema": {
+              "description": "With State=FAILED, only those that failed at or after this time: yyyy-mm-ddThh:mm:ss in UTC.",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "State",
+            "required": false,
+            "schema": {
+              "description": "FAILED lists only schedules that ended without their event having arrived. If left out: all.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSchedulesBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Lists schedules, oldest first"
+      }
+    },
+    "/schedules/{name}": {
+      "delete": {
+        "operationId": "cancelSchedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "NOT_FOUND, or what any call can get"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "DELIVERY_IN_PROGRESS, SCHEDULE_FINISHED, or what any call can get"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Cancels a schedule"
+      },
+      "get": {
+        "operationId": "getSchedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "NOT_FOUND, or what any call can get"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Shows a schedule and how far it has got"
+      },
+      "post": {
+        "operationId": "createSchedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "TARGET_NOT_ALLOWED, TARGET_NOT_REGISTERED, TIME_HAS_PASSED, TOO_MANY_SCHEDULES, or what any call can get"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "NAME_TAKEN, TOKEN_REUSED, or what any call can get"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Creates a schedule"
+      },
+      "put": {
+        "operationId": "updateSchedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "TARGET_NOT_ALLOWED, TARGET_NOT_REGISTERED, TIME_HAS_PASSED, or what any call can get"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "NOT_FOUND, or what any call can get"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "DELIVERY_IN_PROGRESS, SCHEDULE_FINISHED, or what any call can get"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Replaces everything about a schedule"
+      }
+    },
+    "/signing-secrets": {
+      "get": {
+        "operationId": "getSigningSecrets",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "Url",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningSecretsBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "TARGET_NOT_ALLOWED, or what any call can get"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Shows the secrets with which a target checks events"
+      }
+    },
+    "/targets": {
+      "delete": {
+        "operationId": "removeTarget",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "Url",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Removes a target"
+      },
+      "get": {
+        "operationId": "listTargets",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetsBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Lists all targets"
+      },
+      "post": {
+        "operationId": "registerTarget",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetUrl"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "TARGET_DID_NOT_ACCEPT, TARGET_NOT_ALLOWED, TOO_MANY_TARGETS, or what any call can get"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Sends a code to a URL that a tenant wants to use"
+      }
+    },
+    "/targets/confirm": {
+      "post": {
+        "operationId": "confirmTarget",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "TARGET_NOT_ALLOWED, WRONG_CODE, or what any call can get"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Returns the code"
+      }
+    }
+  },
+  "security": [
+    {
+      "key": []
+    }
+  ]
+}
