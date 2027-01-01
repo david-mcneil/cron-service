@@ -502,7 +502,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   All running servers have an equal share of the shards, give or take one.
 </p>
 <p>
-  For this, every server keeps an item in the table that says it is running, and renews it together with its leases about every 5 seconds.
+  For this, every server that delivers events keeps an item in the table that says it is running, and renews it together with its leases about every 5 seconds.
   At the same time it reads the leases and the list of running servers, and works out how many shards each server should have, its quota:
   256 divided by the number of servers, where the first ones by ID get one more if the division leaves a remainder.
   No server has to be in charge, because all of them apply the same rules to the same list:
@@ -2962,8 +2962,8 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td><a href="https://david-mcneil.github.io/reliable-services/#040-active-active">Active-active</a></td>
         <td class="st">● In the code</td>
         <td>
-          Every server handles API requests.
-          The shards, and with them the deliveries, are divided evenly between the running servers.
+          Every server handles API requests and delivers events, unless an operator starts some that do only one of the two.
+          The shards, and with them the deliveries, are divided evenly between the running servers that deliver.
         </td>
       </tr>
       <tr>

@@ -13,11 +13,11 @@ use axum::Router;
 use kv::{KvStore, MemoryStore};
 use thiserror::Error;
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::clock::SystemClock;
-use crate::config::{Config, ConfigError, StoreConfig};
+use crate::config::{Config, ConfigError, Role, StoreConfig};
 use crate::connections;
 use crate::delivery::{self, HttpClient, SendRequest};
 use crate::domain::{KeyHash, Name};
@@ -44,6 +44,11 @@ pub enum StartError {
         table: String,
         problem: &'static str,
     },
+    #[error(
+        "a server that does only one of the two, taking calls of the API or sending events, \
+         needs a store that other servers can reach, and not the one in memory"
+    )]
+    StoreNotShared,
     #[error("cannot add the API key for development")]
     DevelopmentKey(#[source] StorageError),
     #[error("this build has no DynamoDB support; build it with --features dynamodb")]
@@ -59,7 +64,7 @@ pub enum StartError {
     Metrics(#[from] prometheus::Error),
 }
 
-/// A server that is accepting requests and delivering events.
+/// A server that is accepting requests and delivering events, or one of the two.
 ///
 /// Dropping it also stops it, in the background. Use [`Server::stop`] to wait
 /// until the work in progress has finished.
@@ -67,10 +72,13 @@ pub struct Server {
     address: SocketAddr,
     /// Tells all parts to stop when it is dropped.
     stop: DropGuard,
-    api: JoinHandle<()>,
-    dispatcher: JoinHandle<()>,
-    /// Keeps the API keys up to date.
-    keys: JoinHandle<()>,
+    /// Takes requests. Every server has an address at which operators see how it
+    /// is, also if it has no API for callers.
+    connections: JoinHandle<()>,
+    /// Only if the server sends events.
+    dispatcher: Option<JoinHandle<()>>,
+    /// Keeps the API keys up to date. Only if the server takes calls of the API.
+    keys: Option<JoinHandle<()>>,
     /// Keeps the rules for hosts up to date.
     host_rules: JoinHandle<()>,
     /// Ends that when it is dropped. The dispatcher goes on sending events for a
@@ -102,6 +110,10 @@ impl Server {
 
     /// Also provides what development mode adds.
     pub(crate) async fn start_with(config: Config, extras: Extras) -> Result<Self, StartError> {
+        // Events that one process accepts would never reach the one that sends them.
+        if config.role != Role::Both && matches!(config.store, StoreConfig::Memory {}) {
+            return Err(StartError::StoreNotShared);
+        }
         let store = open_store(&config.store).await?;
         Self::assemble(config, store, extras).await
     }
@@ -112,7 +124,8 @@ impl Server {
         store: Arc<dyn KvStore>,
         extras: Extras,
     ) -> Result<Self, StartError> {
-        let (listen, max_connections) = (config.listen, config.api.max_connections);
+        let (role, listen) = (config.role, config.listen);
+        let max_connections = config.api.max_connections;
         let drain_timeout = config.dispatcher.drain_timeout;
         let client_settings = delivery::Settings {
             timeout: config.delivery.timeout,
@@ -131,6 +144,7 @@ impl Server {
         });
         let Parts {
             router,
+            router_of_worker,
             dispatcher,
             keys,
             host_rules,
@@ -139,7 +153,10 @@ impl Server {
             let added = keys.add(hash, tenant).await;
             added.map_err(StartError::DevelopmentKey)?;
         }
-        let router = router.merge(extras.routes);
+        let router = match role {
+            Role::Both | Role::Api => router.merge(extras.routes),
+            Role::Worker => router_of_worker,
+        };
         let (stop, stop_host_rules) = (CancellationToken::new(), CancellationToken::new());
 
         let listen_error = |source| StartError::Listen {
@@ -149,8 +166,8 @@ impl Server {
         let listener = TcpListener::bind(listen).await.map_err(listen_error)?;
         let address = listener.local_addr().map_err(listen_error)?;
         let version = env!("CARGO_PKG_VERSION");
-        tracing::info!(%address, version, "started");
-        let api = tokio::spawn(connections::serve(
+        tracing::info!(%address, version, ?role, "started");
+        let connections = tokio::spawn(connections::serve(
             listener,
             router,
             connections::Limits {
@@ -162,9 +179,9 @@ impl Server {
         ));
         Ok(Self {
             address,
-            api,
-            dispatcher: tokio::spawn(dispatcher.run(stop.clone())),
-            keys: tokio::spawn(keys.run(stop.clone())),
+            connections,
+            dispatcher: (role != Role::Api).then(|| tokio::spawn(dispatcher.run(stop.clone()))),
+            keys: (role != Role::Worker).then(|| tokio::spawn(keys.run(stop.clone()))),
             host_rules: tokio::spawn(host_rules.run(stop_host_rules.clone())),
             stop_host_rules: stop_host_rules.drop_guard(),
             stop: stop.drop_guard(),
@@ -182,9 +199,13 @@ impl Server {
     /// should exit and let its supervisor start a new one.
     pub async fn failed(&mut self) {
         tokio::select! {
-            result = &mut self.api => tracing::error!(?result, "the API stopped"),
-            result = &mut self.dispatcher => tracing::error!(?result, "the dispatcher stopped"),
-            result = &mut self.keys => tracing::error!(?result, "reading the API keys stopped"),
+            result = &mut self.connections => tracing::error!(?result, "taking requests stopped"),
+            result = end_of(&mut self.dispatcher) => {
+                tracing::error!(?result, "the dispatcher stopped");
+            }
+            result = end_of(&mut self.keys) => {
+                tracing::error!(?result, "reading the API keys stopped");
+            }
             result = &mut self.host_rules => {
                 tracing::error!(?result, "reading the rules for hosts stopped");
             }
@@ -200,7 +221,7 @@ impl Server {
     pub async fn stop(self) {
         drop(self.stop);
         let close_connections = async {
-            if tokio::time::timeout(self.drain_timeout, self.api)
+            if tokio::time::timeout(self.drain_timeout, self.connections)
                 .await
                 .is_err()
             {
@@ -209,11 +230,23 @@ impl Server {
         };
         // The dispatcher limits its own time: a few store calls, each with a
         // timeout, one lease length at most, and then the drain.
-        let (_, dispatcher) = tokio::join!(close_connections, self.dispatcher);
-        if let Err(error) = dispatcher {
-            tracing::error!(%error, "the dispatcher did not stop in an orderly way");
-        }
+        let finish_events = async {
+            if let Some(dispatcher) = self.dispatcher
+                && let Err(error) = dispatcher.await
+            {
+                tracing::error!(%error, "the dispatcher did not stop in an orderly way");
+            }
+        };
+        tokio::join!(close_connections, finish_events);
         drop(self.stop_host_rules);
+    }
+}
+
+/// Waits until a part ends. A part that the server does not have never does.
+async fn end_of(part: &mut Option<JoinHandle<()>>) -> Result<(), JoinError> {
+    match part {
+        Some(part) => part.await,
+        None => std::future::pending().await,
     }
 }
 

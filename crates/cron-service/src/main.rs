@@ -7,8 +7,8 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
-use cron_service::{Config, Server, dev, logs};
+use clap::{Parser, Subcommand, ValueEnum};
+use cron_service::{Config, Role, Server, dev, logs};
 use tokio::signal::unix::{SignalKind, signal};
 
 type Error = Box<dyn std::error::Error>;
@@ -25,10 +25,15 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run a server with a configuration file.
+    /// Run a server with a configuration file. It takes calls of the API and sends
+    /// events.
     Serve {
         #[arg(long)]
         config: PathBuf,
+        /// Do only one of the two. Other servers with the same table have to do the
+        /// other.
+        #[arg(long, value_enum)]
+        only: Option<Only>,
     },
     /// Run a server for development: in memory, with the API key "dev" and an
     /// inbox at /dev/inbox that shows what was delivered.
@@ -37,6 +42,22 @@ enum Command {
         #[arg(long, default_value_t = 8080)]
         port: u16,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Only {
+    /// Take calls of the API.
+    Api,
+    /// Send events.
+    Worker,
+}
+
+fn role(only: Option<Only>) -> Role {
+    match only {
+        None => Role::Both,
+        Some(Only::Api) => Role::Api,
+        Some(Only::Worker) => Role::Worker,
+    }
 }
 
 fn main() -> ExitCode {
@@ -64,10 +85,10 @@ fn with_causes(error: &dyn std::error::Error) -> String {
 
 fn run(command: Command) -> Result<(), Error> {
     let config = match &command {
-        Command::Serve { config } => {
+        Command::Serve { config, only } => {
             let text = std::fs::read_to_string(config)
                 .map_err(|error| format!("cannot read {}: {error}", config.display()))?;
-            Config::parse(&text)?
+            Config::parse(&text)?.with_role(role(*only))
         }
         Command::Dev { port } => dev::config(*port)?,
     };

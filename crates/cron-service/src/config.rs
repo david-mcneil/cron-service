@@ -29,9 +29,28 @@ use crate::targets::CODES_AT_ONCE;
 /// lookups when a target is registered.
 const OTHER_BLOCKING_THREADS: usize = 50 + CODES_AT_ONCE;
 
+/// What a server does. Servers that do different things share the work through the
+/// table, and need nothing else from each other.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Role {
+    /// Takes calls of the API and sends events.
+    #[default]
+    Both,
+    /// Takes calls of the API. It sends no events, except for the codes with which
+    /// tenants register targets.
+    Api,
+    /// Sends events.
+    Worker,
+}
+
 /// The settings of a server. A value of this type has passed all checks.
 #[derive(Debug, Clone)]
 pub struct Config {
+    #[cfg_attr(
+        not(feature = "server"),
+        expect(dead_code, reason = "only `server` can leave out a part")
+    )]
+    pub(crate) role: Role,
     #[cfg_attr(
         not(feature = "server"),
         expect(dead_code, reason = "only `server` listens")
@@ -193,6 +212,12 @@ impl Config {
         file.try_into()
     }
 
+    /// The same settings for a server that does this.
+    #[must_use]
+    pub fn with_role(self, role: Role) -> Self {
+        Self { role, ..self }
+    }
+
     /// How many threads the Tokio runtime needs for blocking calls.
     pub fn blocking_threads(&self) -> usize {
         self.dispatcher
@@ -209,6 +234,7 @@ impl TryFrom<ConfigFile> for Config {
         let admin_keys = parse_admin_keys(&file.admin_keys).map_err(ConfigError::Invalid)?;
         let signing_keys = parse_signing_keys(&file.signing_keys).map_err(ConfigError::Invalid)?;
         Ok(Self {
+            role: Role::default(),
             listen: file.listen,
             store: file.store,
             admin_keys,

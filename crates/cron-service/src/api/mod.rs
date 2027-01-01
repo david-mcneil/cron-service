@@ -212,7 +212,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         slots: Arc::new(Semaphore::new(settings.max_concurrent_requests)),
         tenant_slots: Slots::new(settings.max_concurrent_requests_per_tenant),
         logged_refusals: RateLimits::new(LOGGED_REFUSALS_PER_SECOND, LOGGED_REFUSALS_BURST),
-        metrics,
+        metrics: metrics.clone(),
     });
     let admit = |access| middleware::from_fn_with_state((api.clone(), access), admit);
     let no_query = || middleware::from_fn(refuse_query);
@@ -260,14 +260,30 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(admit(Access::Tenant))
         .merge(admin)
-        // The health check has no limits of its own. A busy server that fails
-        // it would be taken away, which leaves more work for the others.
-        .route("/health", get(health))
-        .route("/metrics", get(render_metrics))
+        .with_state(api)
+        .merge(for_operators(metrics))
         .fallback(async || ApiError::NoSuchRoute)
         .method_not_allowed_fallback(async || ApiError::MethodNotAllowed)
         .layer(middleware::from_fn(request_body::finish))
-        .with_state(api)
+}
+
+/// The routes of a server that only sends events.
+pub fn router_of_worker(metrics: Metrics) -> Router {
+    for_operators(metrics)
+        .fallback(async || ApiError::NoApiHere)
+        .method_not_allowed_fallback(async || ApiError::MethodNotAllowed)
+        .layer(middleware::from_fn(request_body::finish))
+}
+
+/// What every server answers, without a key.
+///
+/// The health check has no limits of its own. A busy server that fails it would be
+/// taken away, which leaves more work for the others.
+fn for_operators(metrics: Metrics) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/metrics", get(render_metrics))
+        .with_state(metrics)
 }
 
 impl Api {
@@ -502,8 +518,8 @@ async fn health() -> &'static str {
     "ok\n"
 }
 
-async fn render_metrics(State(api): State<Arc<Api>>) -> Result<String, ApiError> {
-    api.metrics
+async fn render_metrics(State(metrics): State<Metrics>) -> Result<String, ApiError> {
+    metrics
         .render()
         .map_err(|error| ApiError::Internal(error.to_string()))
 }

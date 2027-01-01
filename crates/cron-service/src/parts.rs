@@ -37,9 +37,16 @@ pub struct Outside {
 }
 
 /// The parts of a server that has not started yet. Whoever starts it answers
-/// requests with the router, and runs the others until the server stops.
+/// requests with the router, and runs the others until the server stops. A server
+/// that does only one thing leaves out the parts for the other.
 pub struct Parts {
     pub router: Router,
+    /// Takes the place of the router in a server that only sends events.
+    #[cfg_attr(
+        not(feature = "server"),
+        expect(dead_code, reason = "only `server` can leave out a part")
+    )]
+    pub router_of_worker: Router,
     pub dispatcher: Dispatcher,
     pub keys: Arc<ApiKeys>,
     pub host_rules: Arc<HostRules>,
@@ -108,6 +115,7 @@ impl Parts {
                 metrics: metrics.clone(),
             },
         );
+        let router_of_worker = api::router_of_worker(metrics.clone());
         let router = api::router(
             &config.api,
             api::Dependencies {
@@ -121,6 +129,7 @@ impl Parts {
         );
         Ok(Self {
             router,
+            router_of_worker,
             dispatcher,
             keys,
             host_rules,

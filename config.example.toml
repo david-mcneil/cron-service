@@ -1,4 +1,5 @@
-# Settings for `cron-service serve --config <file>`.
+# Settings for `cron-service serve --config <file>`. They are the same for servers
+# that do only one thing, with `--only api` or `--only worker`.
 #
 # Everything under [api], [delivery] and [dispatcher] is optional, and is shown
 # with its default. Each server applies these limits by itself, so the totals

@@ -200,7 +200,7 @@ An answer with an error has this body:
 | `SCHEDULE_FINISHED` | 409 | The schedule has ended, so it cannot be changed | Create another one |
 | `KEY_OF_OTHER_TENANT` | 409 | The API key belongs to another tenant. Only operators get this | Remove the key first, or make another |
 | `TOO_MANY_REQUESTS` | 429 | The tenant sends too much, or a host has been sent enough codes | Wait as long as `Retry-After` says |
-| `SERVER_BUSY` | 503 | The server is busy, and did nothing | Wait as long as `Retry-After` says, then repeat the call |
+| `SERVER_BUSY` | 503 | The server is busy or has no API, and did nothing | Wait as long as `Retry-After` says, then repeat the call |
 | `OUTCOME_UNKNOWN` | 503 | The call may or may not have taken effect | Repeat it, with the same `ClientToken` if it has one |
 | `INTERNAL_ERROR` | 500 | The service has a defect, or an item in its table cannot be read | Tell the operator |
 
@@ -353,7 +353,7 @@ target/release/cron-service serve --config config.toml
 
 `config.example.toml` explains every setting. The [capacity worksheet](https://david-mcneil.github.io/cron-service/scale.html#worksheet) calculates how many servers a load needs, which quota to ask AWS for, and what DynamoDB costs.
 
-- **Run at least three servers** in different availability zones, all with the same configuration. Each serves the API and delivers events. The servers divide the deliveries evenly between them, and do so again whenever one is added, stops or crashes. An added server gets its share after about 20 seconds. The ones left after losing a zone have to be able to carry the whole load. More than 256 servers add no delivery capacity, because there are 256 shards to divide.
+- **Run at least three servers** in different availability zones, all with the same configuration. Each takes calls of the API and delivers events, unless you [split the two](#separate-servers). The servers divide the deliveries evenly between them, and do so again whenever one is added, stops or crashes. An added server gets its share after about 20 seconds. The ones left after losing a zone have to be able to carry the whole load. More than 256 servers add no delivery capacity, because there are 256 shards to divide.
 - **Use the DynamoDB store.** The in-memory store loses every schedule when the process stops.
 - **Give a server only the access that it needs,** which is what the policy below allows. It can delete every kind of item except schedules, and cannot delete the table. With `create_table`, it also needs `CreateTable`, `UpdateTimeToLive` and `UpdateContinuousBackups`. A server tests its access to the items when it starts, and exits if something is missing.
 
@@ -402,6 +402,22 @@ target/release/cron-service serve --config config.toml
 - **Prepare the table for a high load.** A new on-demand table takes about 4,000 writes per second, and grows to twice its previous peak within 30 minutes. A run takes two writes to the table and four to the due index. If you expect thousands of runs per second from the start, raise the warm throughput of the table and of its `due` index beforehand.
 - **Limit of name lookups:** a server remembers the addresses of a host for up to 30 seconds, and events that are due at the same moment share one lookup. Every other host costs a question to the name server, or two if it asks for IPv4 and IPv6 addresses separately. A host that cannot be looked up or reached is looked up again after half a second at the earliest, however many attempts fail. On AWS, a network interface can send [1,024 packets per second](https://docs.aws.amazon.com/AmazonVPC/latest/UserGuide/AmazonDNS-concepts.html) to the name server, and this cannot be raised. That is about 500 different hosts per second for each server. If your events go to more, run a caching name server on each machine, or more servers. This is calculated and not measured.
 - **Limit of failures:** about 1,000 per second for one tenant, by the same calculation, because the index of failed schedules has one partition for each tenant. Beyond that, some outcomes of this tenant are not stored, and those events may be sent again.
+
+### Separate servers
+
+A server does both: it takes calls of the API, and it delivers events. With `--only`, it does one of the two:
+
+```sh
+cron-service serve --config config.toml --only api
+cron-service serve --config config.toml --only worker
+```
+
+Each kind can then have as many servers as it needs, and a flood of calls takes no processor time from the deliveries. All of them use the same configuration file and the same table, and need nothing else from each other. Both kinds can also run beside servers that do both.
+
+- **Run at least three of each kind.** Without workers, the API goes on accepting events and nobody delivers them. The alert on `cron_shards_held` shows this, because only servers that deliver events hold shards.
+- **Send calls only to servers with the API.** A worker answers `/health` and `/metrics`, and every other call with status 503 and the reason `SERVER_BUSY`.
+- **Both kinds have to reach the targets.** An API server sends the codes with which tenants register targets, and a worker sends the events.
+- The in-memory store belongs to one process, so a server with `--only` does not start with it.
 
 ### Metrics
 

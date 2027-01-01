@@ -35,6 +35,8 @@ pub enum ApiError {
     Unauthorized,
     NotFound(String),
     NoSuchRoute,
+    /// A call reached a server that only sends events.
+    NoApiHere,
     MethodNotAllowed,
     Conflict(Reason, String),
     RateLimited,
@@ -231,6 +233,12 @@ impl IntoResponse for ApiError {
                 Reason::InvalidRequest,
                 "there is nothing at this path".to_owned(),
             ),
+            // Another server may have the API, so the caller should try again.
+            Self::NoApiHere => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Reason::ServerBusy,
+                "this server only sends events; the API is on other servers".to_owned(),
+            ),
             Self::MethodNotAllowed => (
                 StatusCode::METHOD_NOT_ALLOWED,
                 Reason::InvalidRequest,
@@ -415,7 +423,11 @@ mod tests {
             (
                 503,
                 "SERVER_BUSY",
-                vec![ApiError::Overloaded, TargetError::ServerBusy.into()],
+                vec![
+                    ApiError::Overloaded,
+                    ApiError::NoApiHere,
+                    TargetError::ServerBusy.into(),
+                ],
             ),
             (503, "OUTCOME_UNKNOWN", vec![StorageError::Conflict.into()]),
             (

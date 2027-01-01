@@ -54,7 +54,7 @@ mod test_support;
 #[cfg(feature = "try-it")]
 pub mod try_it;
 
-pub use config::{Config, ConfigError};
+pub use config::{Config, ConfigError, Role};
 #[cfg(feature = "server")]
 pub use server::{Server, StartError};
 pub use storage::table_schema;
