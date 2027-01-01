@@ -9,6 +9,11 @@ The tables below have one line for each decision. One that is hard to change, or
 | Record | Status | Decisions |
 |---|---|---|
 | [Delivery slots](decisions/delivery-slots.md) | Proposed | D-ENG-8, D-ENG-9, D-AGT-4 |
+| [The due index is the queue](decisions/due-index.md) | Proposed | D-AGT-2 |
+| [Missed runs, retries and giving up](decisions/giving-up.md) | Proposed | D-AGT-3, D-GAP-4 |
+| [At least once](decisions/at-least-once.md) | Proposed | D-AGT-1 |
+| [One fleet and one table](decisions/shared-fleet.md) | Proposed | D-GAP-5, D-GAP-6 |
+| [Signing secrets](decisions/signing-secrets.md) | Proposed | D-AGT-10, D-GAP-3 |
 
 ## Decided by an engineer
 
