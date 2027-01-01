@@ -48,7 +48,7 @@ svg{display:block;width:100%;height:auto;overflow:visible}svg text{font-family:i
   What the commits of this repository were for, how much each kind of work took, and how that changed on the way.
 </p>
 <p>
-  This page covers every commit up to <code>c03fd1d</code>.
+  This page covers every commit up to <code>e1f1f34</code>.
   It describes the work and governs nothing: the other files in this folder do that.
 </p>
 <div class="tiles" id="tiles"></div>
@@ -62,7 +62,7 @@ svg{display:block;width:100%;height:auto;overflow:visible}svg text{font-family:i
       <tr><td><i class="swatch F"></i> Features</td><td>What callers and operators can do: schedule once or repeatedly, update, list, stop, read a reason for each error.</td></tr>
       <tr><td><i class="swatch N"></i> Non-functional characteristics</td><td>How well the service does it: on time under load, through failures, safe from abuse, and visible to its operators.</td></tr>
       <tr><td><i class="swatch T"></i> Structure</td><td>Work after which the service does the same: borders between modules, less duplication, names, types.</td></tr>
-      <tr><td><i class="swatch D"></i> Explanation</td><td>The README, the HTML pages, and the comments that were added to every file and function.</td></tr>
+      <tr><td><i class="swatch D"></i> Explanation</td><td>The README, the HTML pages with the one to try the service, and the comments that were added to every file and function.</td></tr>
       <tr><td><i class="swatch G"></i> Governance</td><td>The files in this folder, and the checks that compare them with the code.</td></tr>
     </tbody>
   </table>
@@ -119,7 +119,7 @@ svg{display:block;width:100%;height:auto;overflow:visible}svg text{font-family:i
   <li><strong>The purpose of a commit is a judgment,</strong> made by the agent that wrote the code, from the message of the commit. Where a commit had several, its lines are divided by estimate. The first commit is the largest: it counts as 60% features and 40% handling of failures.</li>
   <li><strong>"Corrects a defect"</strong> means that the message says what was wrong before. Defects that were found and fixed before a commit do not show.</li>
   <li><strong>The division of tokens is an estimate.</strong> The transcripts have the time and the size of each answer, and the files that it named. An answer counts for the commits that came next. If it named files that these commits changed, it counts for the purpose of those files. This holds for 54% of the tokens. The other answers are divided like the changed lines of these commits.</li>
-  <li><strong>Left out:</strong> <code>Cargo.lock</code>, and one commit that only changed the line breaks of the HTML pages.</li>
+  <li><strong>Left out:</strong> <code>Cargo.lock</code> and <code>openapi.json</code>, which programs write, and one commit that only changed the line breaks of the HTML pages.</li>
 </ul>
 <details>
   <summary>All commits</summary>
@@ -223,10 +223,53 @@ svg{display:block;width:100%;height:auto;overflow:visible}svg text{font-family:i
 ["485a516","12-31 16:54","Refuse to start with a table that could be lost","R",0,{"R":269,"D":27,"G":2}],
 ["da94394","12-31 16:54","Run the DynamoDB tests only against this machine","R",0,{"R":31,"G":8}],
 ["346afa5","12-31 16:54","Describe access rights that cannot delete schedules","D",0,{"D":35,"G":9}],
-["c03fd1d","12-31 16:54","Correct why no total of schedules is stored","D",0,{"D":14}]
+["c03fd1d","12-31 16:54","Correct why no total of schedules is stored","D",0,{"D":14}],
+["74266e2","12-31 18:27","Separate what a request says from how it is sent","T",0,{"T":712,"D":16,"G":10}],
+["4f20dca","12-31 18:35","Add a page that runs the service in a browser","D",0,{"D":2394,"T":559,"G":12}],
+["da6580b","12-31 18:35","Show what the work on the service went into","G",0,{"G":459}],
+["ef1e36f","12-31 18:37","Publish the HTML pages, and link to them there","D",0,{"D":178,"G":12}],
+["eec910b","12-31 18:55","Rule out panics outside tests, not only from unwrap","R",0,{"R":148,"D":4,"G":2}],
+["498872e","12-31 19:04","Require a reason for every result that is ignored","R",1,{"R":45,"G":1}],
+["1d9023f","12-31 19:04","Write down that no lock is held across an await","G",0,{"G":1}],
+["a8176dd","12-31 19:10","Name every case of our own types in domain and storage","T",0,{"T":46,"G":1}],
+["1d53218","12-31 19:10","Put the terms in alphabetical order","D",0,{"D":78,"G":54}],
+["4a62835","12-31 20:36","Show the table with sample values in the architecture","D",0,{"D":705}],
+["b998388","12-31 20:36","Let the page to try it show everything that is stored","D",0,{"D":549}],
+["d24648f","12-31 20:47","Refuse writes under a key of no known kind","R",1,{"R":182,"D":2,"G":2}],
+["4a9bb61","12-31 22:47","Repeat little of a request in an error message","S",1,{"S":29,"G":1}],
+["9b9f637","12-31 22:47","Accept JSON in a body only as the API describes it","F",1,{"F":177,"D":4,"G":2}],
+["ad11c03","12-31 22:47","Refuse URLs that would have to be repaired","S",1,{"S":96,"D":1,"G":2}],
+["aae4f9d","12-31 22:47","Limit the headers of a request to 32 KB","S",1,{"S":32,"G":1}],
+["23c3de6","12-31 22:47","Log only some of the calls that are refused","S",1,{"S":65,"D":2,"G":1}],
+["e202f8a","12-31 22:47","Limit how many schedules are stored for a tenant","S",1,{"S":159,"D":10,"G":9}],
+["f4cd262","12-31 22:47","Count a call with a large input as several requests","P",1,{"P":25,"S":25,"D":1,"G":1}],
+["32863ac","12-31 22:47","Refuse a query or a second API key that would be ignored","F",1,{"F":38,"S":38,"D":2,"G":2}],
+["aa66e88","12-31 22:47","Explain why a time at the end of the year 9999 is refused","F",1,{"F":21}],
+["4d5fb76","12-31 22:47","Test that no request makes a call fail or cost much","S",0,{"S":373,"G":1}],
+["a107097","12-31 22:47","Describe what each API call takes, guarantees and costs","D",0,{"D":1752,"G":3}],
+["b5e9c55","12-31 22:47","Leave out two features of axum that nothing uses","T",0,{"T":2}],
+["dd4dfdc","12-31 22:47","Move the default retry policy out of the API","T",0,{"T":38}],
+["589ad9d","12-31 22:47","Move the rule for URLs out of the API","T",0,{"T":162,"D":4}],
+["42a659d","12-31 22:47","Move the reading of times out of the API","T",0,{"T":335,"D":4}],
+["2f8d26d","01-01 04:56","Say in one place what is in the table and what each attribute is for","D",0,{"D":418,"G":2}],
+["4dcf602","01-01 04:56","Explain every shape, colour and line of a drawing in a legend below it","D",0,{"D":633,"G":20}],
+["24c2a2b","01-01 04:56","Make the smallest call smaller, and help with common mistakes","F",1,{"F":82,"D":5}],
+["7f45bfa","01-01 04:56","Leave the names of EventBridge Scheduler out of errors","F",0,{"F":158,"D":3,"G":2}],
+["ceaa148","01-01 04:56","Read a cron rule without building sets","P",0,{"P":118}],
+["29ac878","01-01 05:01","Say when the service is to be profiled","G",0,{"G":13}],
+["e32af5b","01-01 05:15","Describe the API in openapi.json, for tools","D",0,{"D":414}],
+["1039bfa","01-01 05:30","Let a server do only the API or only the deliveries","O",0,{"O":360,"D":26}],
+["ea899fa","01-01 05:37","Make the page to try the service easier to use","D",0,{"D":1222}],
+["f3e8f6a","01-01 14:32","Use American spelling everywhere","D",0,{"D":174,"G":40}],
+["32a4d49","01-01 14:32","Name the part that makes attempts after what it does","T",0,{"T":41,"D":18,"G":4}],
+["c16846d","01-01 14:32","Add separate servers and openapi.json to the rules","G",0,{"G":8}],
+["1222a1a","01-01 14:32","Keep the keyboard out of the picture during a guide","D",1,{"D":13}],
+["2434487","01-01 14:32","Send the length of an event that has no input","F",1,{"F":28}],
+["d622471","01-01 14:32","Say on the page when an answer is still missing","D",1,{"D":24}],
+["e1f1f34","01-01 14:48","Spell the state CANCELED in the API and in stored items","F",0,{"F":72,"D":16}]
 ]
 </script>
-<script type="application/json" id="usage">{"kinds":{"input":3136,"cache_write":11300618,"cache_read":311163076,"output":3039787},"answers":1377,"rest":182603,"doing":{"change":2312352,"review":519881,"question":207554},"shares":{"F":17.5,"N":41.0,"T":10.1,"D":25.0,"G":6.5},"range":{"F":[14.0,18.2],"N":[33.1,44.5],"T":[9.0,10.4],"D":[21.0,35.4],"G":[5.9,8.7]},"phases":[{"F":144684,"N":413703,"T":35672,"D":172324,"G":0},{"F":0,"N":130960,"T":0,"D":38294,"G":0},{"F":263159,"N":123161,"T":0,"D":103520,"G":0},{"F":60027,"N":324138,"T":158877,"D":149954,"G":46046},{"F":0,"N":55331,"T":38124,"D":92529,"G":47090},{"F":30941,"N":123034,"T":54745,"D":158897,"G":91972}]}</script>
+<script type="application/json" id="usage">{"kinds":{"input":4404,"cache_write":14629631,"cache_read":431878388,"output":3846522},"answers":1937,"doing":{"change":2919639,"review":719329,"question":207554},"shares":{"F":14.2,"N":36.1,"T":13.2,"D":29.2,"G":7.3},"range":{"F":[11.4,15.0],"N":[28.6,39.4],"T":[9.0,14.0],"D":[25.0,39.4],"G":[6.6,11.7]},"phases":[{"F":144684,"N":413703,"T":35672,"D":172324,"G":0},{"F":0,"N":130960,"T":0,"D":38294,"G":0},{"F":263159,"N":123161,"T":0,"D":103520,"G":0},{"F":60027,"N":324138,"T":158877,"D":149954,"G":46046},{"F":0,"N":55331,"T":38124,"D":92529,"G":47090},{"F":30941,"N":123034,"T":54745,"D":158897,"G":91972},{"F":18560,"N":164399,"T":216027,"D":287874,"G":65853},{"F":27678,"N":54157,"T":3585,"D":121330,"G":29563}]}</script>
 <script>
 // Each commit: hash, time, title, main purpose, whether it corrects a defect, and
 // its changed lines by purpose. P, R, S and O are the parts of the non-functional
@@ -242,6 +285,8 @@ const phases = [
   [32, "Evening of 30 December", "Module borders, new pages, governance, security of targets"],
   [13, "Night to 31 December", "Scale page, a stop without gaps, checked borders"],
   [24, "31 December", "Reasons for errors, limits, protection of tenant data"],
+  [27, "Evening of 31 December", "A page to try the service, limits on what a call can cost"],
+  [16, "1 January", "Drawings, a description of the API for tools, separate servers"],
 ];
 const number = (value) => Math.round(value).toLocaleString("en");
 const percent = (value, all) => `${Math.round((100 * value) / all)}%`;
@@ -335,7 +380,7 @@ for (const [value, text] of [
 }
 
 { // The stream
-  const svg = frame("stream", 430, "Purpose and size of every commit in order", [...legend, ["Corrects a defect", "", "ring"]]);
+  const svg = frame("stream", 448, "Purpose and size of every commit in order", [...legend, ["Corrects a defect", "", "ring"]]);
   const left = 62, step = (1000 - left - 6) / commits.length, high = 170, low = 366, tall = 150;
   const y = (lines) => low - (tall * Math.log10(Math.max(1, lines))) / 4;
   for (const share of [0, 0.5, 1]) {
@@ -355,16 +400,18 @@ for (const [value, text] of [
       from -= height;
     }
     const main = groups.find(([, , keys]) => keys.includes(commit.main))[0];
-    add(svg, "circle", { class: `dot ${main}`, cx: x + step / 2, cy: y(size), r: 4 });
-    if (commit.fixes) add(svg, "circle", { class: "mark", cx: x + step / 2, cy: y(size), r: 6.5 });
+    add(svg, "circle", { class: `dot ${main}`, cx: x + step / 2, cy: y(size), r: 3 });
+    if (commit.fixes) add(svg, "circle", { class: "mark", cx: x + step / 2, cy: y(size), r: 5 });
     const shares = groups.filter(([, , keys]) => linesOf(commit, keys)).map(([key, name, keys]) => [number(linesOf(commit, keys)), name.toLowerCase(), key]);
     onHover(add(svg, "rect", { class: "hit", x, width: step, y: 8, height: low - 4 }), `${commit.time} · ${commit.title}`, shares.length ? shares : [["0", "lines, only line breaks"]]);
   });
   let first = 0;
+  // A name is below the lines of the phases that it reaches into.
+  const rows = [3, 2, 1, 0, 1, 0, 0, 0];
   phases.forEach(([count, name], n) => {
     const x = left + first * step;
-    add(svg, "line", { class: "axis", x1: x, x2: x, y1: 10, y2: 382 + (n % 3) * 18 });
-    add(svg, "text", { x: x + 5, y: 384 + (n % 3) * 18, class: "tick" }, name);
+    add(svg, "line", { class: "axis", x1: x, x2: x, y1: 10, y2: 382 + rows[n] * 18 });
+    add(svg, "text", { x: x + 5, y: 384 + rows[n] * 18, class: "tick" }, name);
     first += count;
   });
 }
@@ -416,7 +463,7 @@ for (const [value, text] of [
   });
   const both = (key) => `${Math.round(range[key][0])}% to ${Math.round(range[key][1])}%`;
   document.getElementById("reading").textContent =
-    `Explanation and governance took more tokens than their lines suggest, and features took fewer. Whatever rule is used, features are ${both("F")} of the tokens, non-functional work is ${both("N")}, and explanation is ${both("D")}. Which of the last two is larger depends on the rule.`;
+    `Whatever rule is used, governance took more tokens than its lines suggest, and features took fewer. Features are ${both("F")} of the tokens, non-functional work is ${both("N")}, and explanation is ${both("D")}. Which of the last two is larger depends on the rule.`;
 
   const drawn = frame("tokenPhases", phases.length * 48, "Written tokens in each phase, by purpose", legend);
   const sums = usage.phases.map((phase) => Object.values(phase).reduce((a, b) => a + b, 0)), largest = Math.max(...sums);
@@ -434,7 +481,7 @@ for (const [value, text] of [
   });
   const { change, review, question } = usage.doing, written = kinds.output;
   document.getElementById("doing").textContent =
-    `Of all written tokens, ${share(review, written)} followed a request to look for problems, ${share(question, written)} a question, and ${share(change, written)} a request to change something. Many of those changes were the fixes that a review had proposed. After the last commit on this page came another ${number(usage.rest / 1000)},000 tokens, which are in none of the charts.`;
+    `Of all written tokens, ${share(review, written)} followed a request to look for problems, ${share(question, written)} a question, and ${share(change, written)} a request to change something. Many of those changes were the fixes that a review had proposed. This division is rough: a request that came while the agent was still working is not in the data, so what followed it counts for the request before.`;
 }
 
 { // The table of all commits
