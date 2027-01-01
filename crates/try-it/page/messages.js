@@ -1,6 +1,6 @@
 // Lists every request with its answer, and shows one of them in full.
 
-const FILTERS = { all: "All", call: "To the service", event: "To targets" };
+const FILTERS = { all: "all messages", call: "requests to the service", event: "events to targets" };
 const STATUS = { 200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 409: "Conflict", 429: "Too Many Requests", 500: "Internal Server Error", 503: "Service Unavailable" };
 const MOST_ROWS = 150;
 
@@ -28,7 +28,7 @@ function ending(exchange) {
 }
 
 function drawMessages(time) {
-  if (time - messages.drawnAt < 180) return;
+  if (time - messages.drawnAt < 180 || $("#messages").hidden) return;
   messages.drawnAt = time;
   const wanted = session.exchanges.filter(e => messages.filter === "all" || e.kind === messages.filter).slice(-MOST_ROWS);
   const list = $("#list"), kept = new Set();
@@ -48,6 +48,7 @@ function drawMessages(time) {
   }
   for (const [key, row] of messages.rows) if (!kept.has(key)) { row.remove(); messages.rows.delete(key); }
   if (messages.shown) drawExchange(messages.shown);
+  else setHtml($("#detail"), `<p class="note">Choose a message to read the request and its answer.</p>`);
 }
 
 function showExchange(exchange) {

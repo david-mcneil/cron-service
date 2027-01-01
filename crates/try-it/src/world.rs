@@ -20,8 +20,8 @@ use tower::ServiceExt;
 
 use crate::contents::Contents;
 use crate::happenings::{Happening, Happenings, TimedHappening};
-use crate::store::{Connection, SharedStore, StoreBehaviour};
-use crate::targets::{Client, TargetBehaviour, Targets};
+use crate::store::{Connection, SharedStore, StoreBehavior};
+use crate::targets::{Client, TargetBehavior, Targets};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -64,10 +64,10 @@ pub enum Command {
     },
     SetTarget {
         host: String,
-        behaviour: TargetBehaviour,
+        behavior: TargetBehavior,
     },
     SetStore {
-        behaviour: StoreBehaviour,
+        behavior: StoreBehavior,
     },
     /// Changes nothing. The view after it has everything that is stored.
     Look,
@@ -81,7 +81,7 @@ pub struct View {
     /// For each shard, the number of the server that polls it.
     pub shards: Vec<Option<usize>>,
     pub schedules: Vec<StoredSchedule>,
-    pub store: StoreBehaviour,
+    pub store: StoreBehavior,
     pub happenings: Vec<TimedHappening>,
     /// Only after [`Command::Look`], because it can be large.
     pub contents: Option<Contents>,
@@ -190,8 +190,8 @@ impl World {
                 server.killed.cancel();
                 server.state = ServerState::Killed;
             }
-            Command::SetTarget { host, behaviour } => self.targets.set_behaviour(host, behaviour),
-            Command::SetStore { behaviour } => self.store.set_behaviour(behaviour),
+            Command::SetTarget { host, behavior } => self.targets.set_behavior(host, behavior),
+            Command::SetStore { behavior } => self.store.set_behavior(behavior),
         }
         self.settle();
         Ok(())
@@ -301,7 +301,7 @@ impl World {
                 .map(|owner| owner.and_then(number_of))
                 .collect(),
             schedules: table.schedules,
-            store: self.store.behaviour(),
+            store: self.store.behavior(),
             happenings: self.happenings.take(),
             contents,
         })

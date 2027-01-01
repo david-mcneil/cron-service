@@ -160,7 +160,7 @@ pub struct StoredSchedule {
     /// The part of the due index that lists it, if it has work left. A retry moves
     /// it to another one.
     pub shard: Option<u32>,
-    /// `scheduled`, `delivering`, `delivered`, `failed` or `cancelled`.
+    /// `scheduled`, `delivering`, `delivered`, `failed` or `canceled`.
     pub state: &'static str,
     /// When a server has to look at it next, or when it finished.
     pub at: i64,
@@ -240,7 +240,7 @@ impl From<&Schedule> for StoredSchedule {
             State::Delivering { claimed_until, .. } => ("delivering", claimed_until),
             State::Delivered { at } => ("delivered", at),
             State::Failed { at } => ("failed", at),
-            State::Cancelled { at } => ("cancelled", at),
+            State::Cancelled { at } => ("canceled", at),
         };
         Self {
             tenant: schedule.tenant.to_string(),

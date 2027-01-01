@@ -105,11 +105,8 @@ function chooseItem(partition, sort) {
 
 function goToItem(partition, sort) {
   chooseItem(partition, sort);
-  const isCalm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  $("#items").scrollIntoView({ behavior: isCalm ? "auto" : "smooth" });
+  openTab("items", true);
 }
-
-const goToSchedule = ({ tenant, name }) => goToItem(`schedule~${tenant}~${name}`, "schedule");
 
 // The rows of the list: an item each, with what stands before and after its key.
 function listed() {
@@ -180,7 +177,7 @@ function drawAttribute(item, name, before) {
   const text = readable(name, value), to = leadsTo(item, name, value);
   if (text) html += ` <span class="readable">${escape(text)}</span>`;
   if (hasChanged && !isJson) html += old === undefined ? " (new)" : ` (was ${escape(TIMES.includes(name) ? exactClock(Math.abs(old)) : readable(name, old) || shorten(String(old)))})`;
-  if (to) html += ` <button type="button" data-partition="${escape(to[0])}" data-sort="${escape(to[1])}">${name === "dueShard" ? "see its lease" : "see it"}</button>`;
+  if (to) html += ` <button type="button" class="link" data-partition="${escape(to[0])}" data-sort="${escape(to[1])}">${name === "dueShard" ? "see its lease" : "see it"}</button>`;
   return `<tr><th><code>${name}</code></th><td>${html}<span class="note">${MEANS[name] ?? ""}</span></td></tr>`;
 }
 
@@ -194,7 +191,7 @@ function drawItem() {
   let text = isStored ? "" : `<p class="no">This item is no longer in the table. This is what it had at the end.</p>`;
   if (item.partition.startsWith("schedule~")) {
     const indexes = contents.indexes.filter(index => index.entries.some(entry => idOf(...entry.item) === chosen));
-    text += `<p>Indexes that list it: ${indexes.map(({ name }) => `<button type="button" data-index="${name}">${name}</button>`).join(" ") || "none"}</p>`;
+    text += `<p>Indexes that list it: ${indexes.map(({ name }) => `<button type="button" class="link" data-index="${name}">${name}</button>`).join(" ") || "none"}</p>`;
   }
   if (before) text += `<p class="note">Marked is what has changed since version ${escape(before.version)}.</p>`;
   setHtml($("#item"), `${text}<table>
@@ -207,19 +204,16 @@ function drawItem() {
 function drawKinds() {
   const { contents, kind } = explorer;
   const counts = { ...Object.fromEntries(Object.entries(KINDS).map(([kind, { has }]) => [kind, contents.items.filter(has).length])), ...Object.fromEntries(contents.indexes.map(index => [index.name, index.entries.length])) };
-  for (const button of document.querySelectorAll("#kinds button")) {
-    setHtml(button.querySelector("small"), String(counts[button.dataset.kind]));
-    button.setAttribute("aria-pressed", button.dataset.kind === kind);
-  }
+  for (const option of $("#kind").options) setHtml(option, `${option.dataset.name} (${counts[option.value]})`);
+  $("#kind").value = kind;
   setHtml($("#about"), escape(KINDS[kind]?.about ?? INDEXES[kind]));
 }
 
-// Looks at the table a few times a second, if somebody can see it and something
-// can have changed.
+// Looks at the table a few times a second, if its tab is open and something can have
+// changed.
 function drawItems(time) {
   if (time - explorer.drawnAt < LOOK_AFTER || explorer.commands === session.commands) return;
-  const { top, bottom } = $("#items").getBoundingClientRect();
-  if (top > innerHeight || bottom < 0) return;
+  if ($("#items").hidden) return;
   explorer.drawnAt = time;
   explorer.commands = session.commands;
   explorer.contents = command({ do: "look" }).contents;
@@ -231,19 +225,15 @@ function drawItems(time) {
 }
 
 function buildItems() {
-  const chip = ([kind, name]) => `<button type="button" data-kind="${kind}">${name} <small></small></button>`;
-  $("#kinds").innerHTML = `<div class="row"><span>Items</span><div class="chips">${Object.entries(KINDS).map(([kind, { name }]) => chip([kind, name])).join("")}</div></div>
-    <div class="row"><span>Indexes</span><div class="chips">${Object.keys(INDEXES).map(name => chip([name, name])).join("")}</div></div>`;
-  $("#kinds").addEventListener("click", event => {
-    const kind = event.target.closest("button")?.dataset.kind;
-    if (kind) showKind(kind);
-  });
+  const option = ([kind, name]) => `<option value="${kind}" data-name="${name}">${name}</option>`;
+  $("#kind").innerHTML = `<optgroup label="Items">${Object.entries(KINDS).map(([kind, { name }]) => option([kind, name])).join("")}</optgroup>
+    <optgroup label="Lists of an index">${Object.keys(INDEXES).map(name => option([name, `${name} index`])).join("")}</optgroup>`;
+  $("#kind").addEventListener("change", event => showKind(event.target.value));
   $("#item").addEventListener("click", event => {
     const { index, partition, sort } = event.target.closest("button")?.dataset ?? {};
     if (partition) chooseItem(partition, sort);
     if (index) { explorer.kind = index; drawAgain(); }
   });
-  $("#look").onclick = () => $("#items").scrollIntoView({ behavior: "smooth" });
   $("#shards").addEventListener("click", event => {
     const shard = [...$("#shards").children].indexOf(event.target);
     if (shard >= 0) goToItem("servers", `shard${pad(shard)}`);

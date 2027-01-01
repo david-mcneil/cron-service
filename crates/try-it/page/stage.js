@@ -2,8 +2,8 @@
 
 const $ = selector => document.querySelector(selector);
 const escape = text => String(text).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const colour = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const serverColour = server => `--s${server % 6}`;
+const color = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const serverColor = server => `--s${server % 6}`;
 const MOST_SERVERS = 6;
 
 function make(tag, attributes = {}, html = "") {
@@ -32,33 +32,37 @@ function say(text) {
 const card = (kind, id) => $(`#${kind}-${id}`);
 const hostId = host => host.replace(".", "-");
 
+function thingCard(kind, id, shown) {
+  return make("button", { type: "button", class: "card", id: `${kind}-${kind === "target" ? hostId(id) : id}`, onclick: () => pick(kind, id) }, shown);
+}
+
 function buildStage() {
-  $("#tenants .cards").replaceChildren(...TENANTS.map(tenant =>
-    make("div", { class: "card", id: `tenant-${tenant}` }, `<div class="name">${tenant}</div><div class="state"></div>`)));
+  $("#tenants .cards").replaceChildren(...TENANTS.map(tenant => thingCard("tenant", tenant, `<span class="name">${tenant}</span><span class="state"></span>`)));
   $("#servers .cards").replaceChildren();
-  $("#targets .cards").replaceChildren(...session.targets.map(({ host }) => {
-    const options = Object.entries(BEHAVIOURS).map(([key, { name }]) => `<option value="${key}">${name}</option>`);
-    const element = make("div", { class: "card", id: `target-${hostId(host)}` },
-      `<div class="name">${host}</div><div class="state"></div><select aria-label="How ${host} behaves">${options.join("")}</select>`);
-    element.querySelector("select").addEventListener("change", event => setTarget(host, event.target.value));
-    element.querySelector(".state").addEventListener("click", async ({ target }) => {
-      const { step, tenant } = target.dataset, { url } = session.targets.find(target => target.host === host);
-      if (step === "send") report([await sendCode(tenant, url)]);
-      if (step === "return") report([await confirmCode(tenant, url)]);
-    });
-    return element;
-  }));
+  $("#targets .cards").replaceChildren(...session.targets.map(({ host }) => thingCard("target", host, `<span class="name">${host}</span><span class="state"></span>`)));
   $("#shards").replaceChildren(...session.view.shards.map(() => make("i")));
   packets.length = 0;
+  drawStage();
 }
 
 function serverCard(number) {
-  const element = make("div", { class: "card", id: `server-${number}`, style: `border-left-color:var(${serverColour(number)})` },
-    `<div class="name">Server ${number + 1}<span class="buttons"><button type="button" title="Ask it to stop. It hands its shards over first.">Stop</button><button type="button" title="End it at once, as in a crash">Kill</button></span></div><div class="state"></div>`);
-  const [stop, kill] = element.querySelectorAll("button");
-  stop.addEventListener("click", () => command({ do: "stop_server", server: number }));
-  kill.addEventListener("click", () => command({ do: "kill_server", server: number }));
-  return element;
+  const colors = `background:var(${serverColor(number)});color:var(--on${number % 6})`;
+  return thingCard("server", number, `<span class="number" style="${colors}">${number + 1}</span><span class="name">Server ${number + 1}</span><span class="state"></span>`);
+}
+
+function serverText(number) {
+  const { view } = session, { state, load } = view.servers[number], polled = view.shards.filter(s => s === number).length;
+  return {
+    runs: load.delivering ? `sends ${load.delivering}${load.waiting ? `, ${load.waiting} wait` : ""}` : `polls ${polled} of ${view.shards.length} shards`,
+    stops: `hands over its shards, ${polled} left`,
+    stopped: "has stopped",
+    killed: polled ? `killed, still has ${polled} leases` : "was killed",
+  }[state];
+}
+
+function targetText({ host, url, behavior }) {
+  if (session.blocked.has(host)) return "blocked by the operator";
+  return TENANTS.some(tenant => isRegistered(tenant, url)) ? BEHAVIORS[behavior].state : "not registered yet";
 }
 
 let sample = { at: 0, reads: 0, writes: 0, text: "" };
@@ -67,50 +71,32 @@ function drawStage() {
   const withWork = view.schedules.filter(s => s.state === "scheduled" || s.state === "delivering");
   for (const tenant of TENANTS) {
     const count = withWork.filter(s => s.tenant === tenant).length;
-    const text = count === 1 ? "1 schedule with work left" : `${count || "no"} schedules with work left`;
-    setHtml(card("tenant", tenant).querySelector(".state"), text);
+    setHtml(card("tenant", tenant).querySelector(".state"), count === 1 ? "1 schedule" : `${count || "no"} schedules`);
   }
   view.servers.forEach((server, number) => {
     if (!card("server", number)) $("#servers .cards").append(serverCard(number));
-    const element = card("server", number), polled = view.shards.filter(s => s === number).length;
-    const { waiting, delivering } = server.load;
-    const texts = {
-      runs: `polls ${polled} of ${view.shards.length} shards<br>${delivering} in delivery, ${waiting} waiting`,
-      stops: `hands over its shards, ${polled} left<br>${delivering} in delivery`,
-      stopped: "has stopped",
-      killed: polled ? `was killed, and still has the leases on ${polled} shards` : "was killed",
-    };
-    setHtml(element.querySelector(".state"), texts[server.state]);
-    element.classList.toggle("gone", server.state === "killed" || server.state === "stopped");
-    const [stop, kill] = element.querySelectorAll("button");
-    stop.disabled = server.state !== "runs";
-    kill.disabled = server.state !== "runs" && server.state !== "stops";
+    setHtml(card("server", number).querySelector(".state"), serverText(number));
+    card("server", number).classList.toggle("gone", server.state === "killed" || server.state === "stopped");
   });
-  $("#add").disabled = view.servers.length >= MOST_SERVERS;
-  for (const { host, url, behaviour } of session.targets) {
-    const element = card("target", hostId(host));
-    const tenants = TENANTS.filter(tenant => isRegistered(tenant, url));
-    let text = tenants.length === TENANTS.length ? "registered by all tenants" : tenants.length ? `registered by ${tenants.join(" and ")}` : "not registered";
-    const { tenant } = chosen, code = codeFor(tenant, url);
-    if (!tenants.includes(tenant)) {
-      text += code ? `<br>It got the code <code>${escape(code.slice(0, 8))}…</code> <button type="button" data-step="return" data-tenant="${tenant}">Return it as ${tenant}</button>`
-        : `<br><button type="button" data-step="send" data-tenant="${tenant}">Register it for ${tenant}</button>`;
-    }
-    setHtml(element.querySelector(".state"), text);
-    element.querySelector("select").value = behaviour;
+  $("#add").hidden = view.servers.length >= MOST_SERVERS;
+  for (const target of session.targets) {
+    const state = card("target", hostId(target.host)).querySelector(".state");
+    setHtml(state, targetText(target));
+    state.classList.toggle("no", target.behavior !== "ok" && target.behavior !== "slow");
   }
+  setHtml($("#store .state"), { works: "what all servers share", slow: "is slow", fails: "fails" }[view.store]);
+  $("#store .state").classList.toggle("no", view.store === "fails");
   const cells = $("#shards").children, byShard = new Map();
   for (const { shard, name } of withWork) byShard.set(shard, [...(byShard.get(shard) ?? []), name]);
   view.shards.forEach((server, shard) => {
     const names = byShard.get(shard) ?? [], key = `${server}|${names}`;
     if (cells[shard].key === key) return;
     cells[shard].key = key;
-    cells[shard].style.background = server === null ? "" : `var(${serverColour(server)})`;
+    cells[shard].style.background = server === null ? "" : `var(${serverColor(server)})`;
     cells[shard].className = names.length ? "has" : "";
     const polled = server === null ? "nobody polls it" : `polled by server ${server + 1}`;
     cells[shard].title = `Shard ${shard}: ${polled}${names.length ? `; lists ${names.slice(0, 5).join(", ")}${names.length > 5 ? " and more" : ""}` : ""}`;
   });
-  $("#store").value = view.store;
   if (view.now - sample.at >= 1000 || view.now < sample.at) {
     const reads = view.servers.reduce((sum, s) => sum + s.reads, 0), writes = view.servers.reduce((sum, s) => sum + s.writes, 0);
     const seconds = (view.now - sample.at) / 1000;
@@ -124,9 +110,9 @@ function drawStage() {
 const packets = [];
 const MOST_PACKETS = 70, TRAVEL = 480;
 
-function travel(from, to, colourName, delay = 0, shape = "dot") {
+function travel(from, to, colorName, delay = 0, shape = "dot") {
   if (packets.length < MOST_PACKETS && from && to) {
-    packets.push({ from, to, colourName, shape, start: performance.now() + delay });
+    packets.push({ from, to, colorName, shape, start: performance.now() + delay });
   }
 }
 
@@ -142,8 +128,8 @@ function animate(exchange, hasEnded) {
   const target = card("target", hostId(new URL(exchange.url).host));
   if (!hasEnded) {
     clock.lastEvent = exchange.at;
-    if (exchange.schedule) travel(table, server, serverColour(exchange.server));
-    return travel(server, target, serverColour(exchange.server), exchange.schedule ? TRAVEL * 0.8 : TRAVEL);
+    if (exchange.schedule) travel(table, server, serverColor(exchange.server));
+    return travel(server, target, serverColor(exchange.server), exchange.schedule ? TRAVEL * 0.8 : TRAVEL);
   }
   clock.lastEvent = exchange.endedAt;
   if (exchange.outcome === "cut_off") return;
@@ -173,7 +159,7 @@ function fit(canvas, height) {
 // Says what goes from one column to the next.
 function drawWays(drawing, frame) {
   const columns = ["#tenants", "#servers", "#targets"].map(name => $(name).getBoundingClientRect());
-  drawing.strokeStyle = drawing.fillStyle = colour("--mut");
+  drawing.strokeStyle = drawing.fillStyle = color("--mut");
   drawing.lineWidth = 1.3; drawing.font = "11px -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif"; drawing.textAlign = "center";
   ["requests", "events"].forEach((name, n) => {
     const left = columns[n].right - frame.left + 6, right = columns[n + 1].left - frame.left - 6, y = 24;
@@ -190,13 +176,13 @@ function drawPackets(time) {
   const drawing = fit(canvas, frame.height);
   drawWays(drawing, frame);
   for (let n = packets.length - 1; n >= 0; n--) {
-    const { from, to, colourName, shape, start } = packets[n], part = (time - start) / TRAVEL;
+    const { from, to, colorName, shape, start } = packets[n], part = (time - start) / TRAVEL;
     if (part >= 1 || !from.isConnected) { packets.splice(n, 1); continue; }
     if (part < 0) continue;
     const a = edge(from, to, frame), b = edge(to, from, frame), smooth = part * part * (3 - 2 * part);
     const at = p => ({ x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p });
     const tail = at(Math.max(0, smooth - 0.16)), head = at(smooth);
-    drawing.strokeStyle = drawing.fillStyle = colour(colourName);
+    drawing.strokeStyle = drawing.fillStyle = color(colorName);
     drawing.lineWidth = 3; drawing.lineCap = "round"; drawing.globalAlpha = 0.45;
     drawing.beginPath(); drawing.moveTo(tail.x, tail.y); drawing.lineTo(head.x, head.y); drawing.stroke();
     drawing.globalAlpha = 1;

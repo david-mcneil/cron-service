@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 /// How the store answers the servers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum StoreBehaviour {
+pub enum StoreBehavior {
     #[default]
     Works,
     /// Every call takes much longer than usual.
@@ -35,29 +35,23 @@ const FAILED_CALL: Duration = Duration::from_millis(500);
 
 pub struct SharedStore {
     store: Arc<MemoryStore>,
-    behaviour: Mutex<StoreBehaviour>,
+    behavior: Mutex<StoreBehavior>,
 }
 
 impl SharedStore {
     pub fn new(store: MemoryStore) -> Self {
         Self {
             store: Arc::new(store),
-            behaviour: Mutex::default(),
+            behavior: Mutex::default(),
         }
     }
 
-    pub fn set_behaviour(&self, behaviour: StoreBehaviour) {
-        *self
-            .behaviour
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = behaviour;
+    pub fn set_behavior(&self, behavior: StoreBehavior) {
+        *self.behavior.lock().unwrap_or_else(PoisonError::into_inner) = behavior;
     }
 
-    pub fn behaviour(&self) -> StoreBehaviour {
-        *self
-            .behaviour
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    pub fn behavior(&self) -> StoreBehavior {
+        *self.behavior.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// For the page itself, which can always see what is stored.
@@ -90,10 +84,10 @@ impl Connection {
     /// Counts a call and returns the store, once the call may go on.
     async fn call(&self, counter: &AtomicU64) -> Result<&MemoryStore, KvError> {
         counter.fetch_add(1, Relaxed);
-        match self.store.behaviour() {
-            StoreBehaviour::Works => {}
-            StoreBehaviour::Slow => tokio::time::sleep(SLOW_CALL).await,
-            StoreBehaviour::Fails => {
+        match self.store.behavior() {
+            StoreBehavior::Works => {}
+            StoreBehavior::Slow => tokio::time::sleep(SLOW_CALL).await,
+            StoreBehavior::Fails => {
                 tokio::time::sleep(FAILED_CALL).await;
                 return Err(KvError::Unavailable("the page makes it fail".to_owned()));
             }

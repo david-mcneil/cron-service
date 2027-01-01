@@ -143,7 +143,7 @@ fn the_view_shows_which_server_makes_the_next_attempt() {
     let mut page = Page::open();
     page.run(json!({
         "do": "set_target", "host": "shop.example",
-        "behaviour": { "answers": { "status": 503, "after_ms": 100 } },
+        "behavior": { "answers": { "status": 503, "after_ms": 100 } },
     }));
     let due = page.create("a");
     let mut view = page.pass(due - 1000 - page.now());
@@ -178,7 +178,7 @@ fn the_others_take_over_from_a_killed_server() {
     let mut page = Page::open();
     page.run(json!({
         "do": "set_target", "host": "shop.example",
-        "behaviour": { "answers": { "status": 200, "after_ms": 3000 } },
+        "behavior": { "answers": { "status": 200, "after_ms": 3000 } },
     }));
     let due = page.create("a");
     page.pass(due + 1000 - page.now());
@@ -214,26 +214,26 @@ fn a_server_that_stops_hands_its_shards_over() {
 fn nothing_is_lost_while_the_store_fails() {
     let mut page = Page::open();
     let due = page.create("a");
-    page.run(json!({ "do": "set_store", "behaviour": "fails" }));
+    page.run(json!({ "do": "set_store", "behavior": "fails" }));
     let refused = page.call("GET", "/schedules/a", Value::Null);
     let view = page.pass(due + 30_000 - page.now());
     assert_eq!((refused, view.schedules[0].state), (None, "scheduled"));
     assert!(view.shards.iter().all(Option::is_none));
     assert_eq!(page.sent().count(), 0);
 
-    page.run(json!({ "do": "set_store", "behaviour": "works" }));
+    page.run(json!({ "do": "set_store", "behavior": "works" }));
     let view = page.pass(MINUTE);
     assert_eq!(view.schedules[0].state, "delivered");
 }
 
 #[test]
 fn a_target_that_is_silent_or_down_gets_more_attempts() {
-    for (behaviour, outcome) in [
+    for (behavior, outcome) in [
         ("is_silent", Outcome::TimedOut),
         ("is_down", Outcome::Refused),
     ] {
         let mut page = Page::open();
-        page.run(json!({ "do": "set_target", "host": "shop.example", "behaviour": behaviour }));
+        page.run(json!({ "do": "set_target", "host": "shop.example", "behavior": behavior }));
         let due = page.create("a");
         page.pass(due + MINUTE - page.now());
         let outcomes = page.outcomes();

@@ -16,6 +16,7 @@ const session = {
   planned: new Map(), // By schedule: its latest times to be looked at.
   registered: new Set(), // "tenant url", for those that are confirmed.
   codes: new Map(),   // The codes that targets got, by "tenant url".
+  blocked: new Set(), // The hosts that the operator has blocked.
   targets: [],
   listeners: [],      // Called with every new or ended exchange.
   lastId: 0,
@@ -130,30 +131,36 @@ async function confirmCode(tenant, url) {
 }
 
 const NEW_TARGETS = () => [
-  { host: "shop.example", url: "https://shop.example/hook", behaviour: "ok" },
-  { host: "mail.example", url: "https://mail.example/hook", behaviour: "ok" },
-  { host: "new.example", url: "https://new.example/hook", behaviour: "ok" },
+  { host: "shop.example", url: "https://shop.example/hook", behavior: "ok" },
+  { host: "mail.example", url: "https://mail.example/hook", behavior: "ok" },
+  { host: "new.example", url: "https://new.example/hook", behavior: "ok" },
 ];
 
-const BEHAVIOURS = {
-  ok: { name: "accepts events", command: { answers: { status: 200, after_ms: 150 } } },
-  slow: { name: "accepts after 3 seconds", command: { answers: { status: 200, after_ms: 3000 } } },
-  failing: { name: "fails, status 503", command: { answers: { status: 503, after_ms: 150 } } },
-  refusing: { name: "refuses, status 400", command: { answers: { status: 400, after_ms: 150 } } },
-  silent: { name: "never answers", command: "is_silent" },
-  down: { name: "is down", command: "is_down" },
+const BEHAVIORS = {
+  ok: { name: "accepts it", about: "with status 200", state: "accepts events", command: { answers: { status: 200, after_ms: 150 } } },
+  slow: { name: "accepts it slowly", about: "after 3 seconds", state: "accepts them slowly", command: { answers: { status: 200, after_ms: 3000 } } },
+  failing: { name: "fails", about: "with status 503, and the service tries again", state: "fails with status 503", command: { answers: { status: 503, after_ms: 150 } } },
+  refusing: { name: "refuses it", about: "with status 400, and the service gives up", state: "refuses with status 400", command: { answers: { status: 400, after_ms: 150 } } },
+  silent: { name: "never answers", about: "and keeps the server waiting", state: "never answers", command: "is_silent" },
+  down: { name: "is down", about: "and takes no connection", state: "is down", command: "is_down" },
 };
 
-function setTarget(host, behaviour) {
-  session.targets.find(target => target.host === host).behaviour = behaviour;
-  command({ do: "set_target", host, behaviour: BEHAVIOURS[behaviour].command });
+const STORES = {
+  works: { name: "works", about: "without a delay" },
+  slow: { name: "is slow", about: "and takes 0.4 seconds for each call" },
+  fails: { name: "fails", about: "with an error for every call" },
+};
+
+function setTarget(host, behavior) {
+  session.targets.find(target => target.host === host).behavior = behavior;
+  command({ do: "set_target", host, behavior: BEHAVIORS[behavior].command });
 }
 
 // Begins again: servers that have divided the shards, and every tenant with two
 // registered targets.
 async function startAgain(servers = 3) {
   Object.assign(session, {
-    exchanges: [], open: new Map(), requests: new Map(), planned: new Map(), registered: new Set(), codes: new Map(),
+    exchanges: [], open: new Map(), requests: new Map(), planned: new Map(), registered: new Set(), codes: new Map(), blocked: new Set(),
     targets: NEW_TARGETS(), names: 0,
   });
   turn = 0;

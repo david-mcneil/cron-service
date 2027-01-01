@@ -12,83 +12,60 @@
 <header>
   <h1>cron-service, running in this page</h1>
   <p>
-    This service stores schedules and sends their events over HTTP, at least once and on time.
-    The servers below run its real code, compiled for the browser: the API, polls, claims, leases and retries.
-    <strong>Simulated are the clock, the store, the targets and the network between them.</strong>
-    Nothing leaves this page.
+    Customers ask for events at certain times, and the service sends them over HTTP.
+    The servers here run its real code. The clock, the store, the targets and the network are simulated, and nothing leaves this page.
   </p>
 </header>
 
-<div id="bar" role="toolbar" aria-label="Clock">
-  <div id="time"><b id="now">--:--:--</b><span id="day"></span></div>
-  <button id="run" class="main" type="button">Run</button>
-  <button id="step" type="button" title="Let one second pass">+1 s</button>
-  <button id="next" type="button" title="Go to the moment before the next event, and show it">Next event</button>
-  <div class="choice" id="speeds" role="group" aria-label="Speed"></div>
-  <label><input type="checkbox" id="slows" checked> slow down for events (up to 10×)</label>
-  <button id="again" type="button">Start over</button>
-</div>
-
 <div id="columns">
-  <aside>
-    <section id="guides"></section>
-    <section id="own">
-      <h2>Try it yourself</h2>
-      <h3>Create a schedule</h3>
-      <div id="create"></div>
-      <h3>Send a request that is refused</h3>
-      <div class="chips" id="refused"></div>
-      <h3>Act as the operator</h3>
-      <div class="chips" id="operator"></div>
-    </section>
-  </aside>
+  <section id="panel" aria-label="What to do"></section>
 
   <main>
+    <div id="bar">
+      <b id="now">--:--:--</b><span id="day"></span>
+      <span class="free">
+        <button id="run" type="button">Run</button>
+        <button id="next" type="button" title="Goes to the moment before the next event, and shows it">Skip to the next event</button>
+        <label>Speed <select id="speed"></select></label>
+      </span>
+      <button id="again" class="link free" type="button" title="Starts three new servers with an empty table">Start over</button>
+    </div>
+
     <section id="stage" aria-label="Tenants, servers, targets and the table">
-      <div class="column" id="tenants"><h2>Tenants <small>customers</small></h2><div class="cards"></div></div>
-      <div class="column" id="servers"><h2>Servers <small>all do the same</small></h2><div class="cards"></div><button type="button" id="add">Add a server</button></div>
-      <div class="column" id="targets"><h2>Targets <small>get the events</small></h2><div class="cards"></div></div>
-      <div id="table" class="card">
-        <div class="head">
-          <h2>Table <small>the store that all servers share</small></h2>
-          <span id="calls"></span>
-          <button type="button" id="look">See what it holds</button>
-          <label>The store <select id="store"><option value="works">works</option><option value="slow">is slow</option><option value="fails">fails</option></select></label>
+      <div class="column" id="tenants"><h2>Tenants <small>ask for events</small></h2><div class="cards"></div></div>
+      <div class="column" id="servers"><h2>Servers <small>store and send them</small></h2><div class="cards"></div><button type="button" id="add" class="free">Add a server</button></div>
+      <div class="column" id="targets"><h2>Targets <small>receive them</small></h2><div class="cards"></div></div>
+      <div id="table">
+        <div class="card" id="table-card">
+          <button type="button" id="store"><span class="name">Table</span><span class="state"></span><span id="calls"></span></button>
+          <div id="shards" role="img" aria-label="Which server polls which shard"></div>
         </div>
-        <div id="shards" role="img" aria-label="Which server polls which shard"></div>
-        <p class="note">Each cell is a shard, one part of the index of due schedules. Its colour is the server that polls it. A dot marks a shard with a schedule that has work left. Click a cell to see the lease.</p>
+        <p>Each cell is a shard, one part of the index of due schedules, in the color of the server that polls it. A dot marks a schedule that has work left.</p>
       </div>
       <canvas id="packets" aria-hidden="true"></canvas>
     </section>
 
-    <section id="times" class="card">
-      <div class="head">
-        <h2>Schedules over time</h2>
-        <div class="choice" id="spans" role="group" aria-label="Time shown"></div>
+    <section id="details">
+      <div id="tabs" role="tablist" aria-label="Details"></div>
+      <div id="times" role="tabpanel" aria-labelledby="tab-times">
+        <label class="shown">Show <select id="span"></select></label>
+        <canvas id="lanes" role="img" aria-label="A row for each schedule with its attempts. The list of messages has the same as text."></canvas>
+        <ul id="legend"></ul>
       </div>
-      <canvas id="lanes" role="img" aria-label="A row for each schedule with its attempts. The list of messages below has the same as text."></canvas>
-      <ul id="legend"></ul>
-      <div id="chosen"></div>
-    </section>
-
-    <section id="messages" class="card">
-      <div class="head">
-        <h2>Messages</h2>
-        <div class="choice" id="filter" role="group" aria-label="Messages shown"></div>
+      <div id="messages" role="tabpanel" aria-labelledby="tab-messages" hidden>
+        <label class="shown">Show <select id="filter"></select></label>
+        <div class="split">
+          <ol id="list"></ol>
+          <div id="detail"></div>
+        </div>
       </div>
-      <div class="split">
-        <ol id="list"></ol>
-        <div id="detail"><p class="note">Choose a message to read the request and its answer.</p></div>
-      </div>
-    </section>
-
-    <section id="items" class="card">
-      <div class="head"><h2>What the table holds <small>every item, as the servers have written it</small></h2></div>
-      <div id="kinds"></div>
-      <p class="note" id="about"></p>
-      <div class="split">
-        <div><ul id="entries"></ul><p class="note" id="more"></p></div>
-        <div id="item"></div>
+      <div id="items" role="tabpanel" aria-labelledby="tab-items" hidden>
+        <label class="shown">Show <select id="kind"></select></label>
+        <p class="note" id="about"></p>
+        <div class="split">
+          <div><ul id="entries"></ul><p class="note" id="more"></p></div>
+          <div id="item"></div>
+        </div>
       </div>
     </section>
   </main>

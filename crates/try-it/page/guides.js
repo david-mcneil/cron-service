@@ -1,7 +1,8 @@
-// Guides: each shows one behaviour of the service, step by step.
+// Guides: each shows one behavior of the service, step by step.
 //
 // A step runs something and then says what has happened. `say` is shown while it
-// runs, `then` afterwards. Both can use what the steps before have kept in `kept`.
+// runs, `then` afterward. Both can use what the steps before have kept in `kept`.
+// `mark` has what the text is about, and can name a tab, which is then opened.
 
 const p = (...texts) => texts.map(text => `<p>${text}</p>`).join("");
 const at = time => `<b>${clockTime(time)}</b>`;
@@ -18,33 +19,32 @@ const GUIDES = [
   {
     name: "From a request to an event",
     span: "1 min",
-    about: "How a schedule gets into the table, and who sends its event",
     steps: [
       {
-        mark: ["#tenant-acme", "#server-0", "#table"],
+        mark: ["#tenant-acme", "#server-0", "#table", "#messages"],
         run: async kept => {
           Object.assign(kept, once());
           kept.call = await createSchedule({ tenant: "acme", name: "first", when: kept.when, url: urlOf("shop.example"), server: 0 });
           showExchange(kept.call); chooseItem("schedule~acme~first", "schedule");
         },
         then: kept => p(
-          `The tenant acme asked ${server(0)} for one event at ${at(kept.due)}. The request and its answer are under <b>Messages</b>.`,
-          `Server 1 stored the <b>schedule</b> in the table before it answered with status 200. You can read what it wrote under <b>What the table holds</b>. No server has to remember it, so any of them could stop now and the event would still be sent.`),
+          `The tenant acme asked ${server(0)} for one event at ${at(kept.due)}. The request and its answer are under ${toTab("messages")}.`,
+          `Server 1 stored the <b>schedule</b> in the table before it answered with status 200. You can read what it wrote under ${toTab("items")}. No server has to remember it, so any of them could stop now and the event would still be sent.`),
       },
       {
-        mark: ["#table"],
+        mark: ["#table", "#times"],
         run: async kept => { kept.shard = stored("first").shard; kept.poller = session.view.shards[kept.shard]; },
         then: kept => p(
-          `The table has an index of the times at which schedules are due. It is split into ${session.view.shards.length} parts, called <b>shards</b>. This schedule is in shard ${kept.shard}, which has a dot below.`,
+          `The table has an index of the times at which schedules are due. It is split into ${session.view.shards.length} parts, called <b>shards</b>. This schedule is in shard ${kept.shard}, the cell with a dot.`,
           `Every shard has one server that asks it about once a second what is due. This is a <b>poll</b>. The server has a <b>lease</b> on the shard, which is the right to poll it for some seconds, and renews it as long as it runs. Shard ${kept.shard} belongs to ${server(kept.poller)}.`),
       },
       {
-        mark: ["#servers", "#target-shop-example"],
+        mark: ["#servers", "#target-shop-example", "#times"],
         say: kept => p(`The clock runs until ${at(kept.due)}. It slows down shortly before the event.`),
         run: async kept => { await runUntil(() => eventsOf("first").length, 10); setRunning(false); kept.sent = eventsOf("first")[0]; showExchange(kept.sent); },
         then: kept => p(
           `${server(kept.sent.server).replace("s", "S")} sent the event ${lateness(kept.sent.at - kept.due)}. It had found the schedule with a poll before, and waited for the moment.`,
-          `Before it sent anything, it wrote to the table that it makes this attempt. This is a <b>claim</b>. It keeps the other servers from sending the same event. Under <b>What the table holds</b>, the claim is in <code>progress</code>.`,
+          `Before it sent anything, it wrote to the table that it makes this attempt. This is a <b>claim</b>. It keeps the other servers from sending the same event. Under ${toTab("items")}, the claim is in <code>progress</code>.`,
           `The store in this page answers without any delay. A real one needs some milliseconds for the claim, and the event is late by that much.`),
       },
       {
@@ -52,14 +52,13 @@ const GUIDES = [
         run: async () => { await runUntil(() => stored("first").state === "delivered", 1); setRunning(false); },
         then: () => p(
           `The target answered with status 200, so the event is <b>delivered</b>. The server wrote that to the table. The schedule has no work left, so its <code>dueAt</code> is gone, and the due index no longer lists it.`,
-          `The row under <b>Schedules over time</b> shows the attempt in the colour of the server, with a tick for its outcome. Point at it to see its times.`),
+          `The row below the picture shows the attempt in the color of the server, with a tick for its outcome. Point at it to see its times.`),
       },
     ],
   },
   {
-    name: "Registering a target",
+    when: "a tenant uses a new target",
     span: "3 min",
-    about: "Why a tenant cannot send events to just any URL",
     steps: [
       {
         mark: ["#target-new-example", "#messages"],
@@ -88,9 +87,8 @@ const GUIDES = [
     ],
   },
   {
-    name: "A target that fails for a while",
+    when: "a target fails for a while",
     span: "1 min",
-    about: "How the service repeats an event until it is accepted",
     steps: [
       {
         mark: ["#target-shop-example"],
@@ -116,14 +114,13 @@ const GUIDES = [
         then: kept => p(
           `shop.example works again, and attempt ${kept.all.length} was accepted ${seconds(kept.all.at(-1).endedAt - kept.due)} after the time of the event.`,
           `All ${kept.all.length} requests had the same <code>Idempotency-Key</code>, so a target can tell that they are one event.`,
-          `Status 400 would have ended it at once, because another attempt could not help. You can try that with <b>refuses, status 400</b>.`),
+          `Status 400 would have ended it at once, because another attempt could not help. To see that, click shop.example and choose <b>refuses it</b>.`),
       },
     ],
   },
   {
-    name: "A server crashes while it sends",
+    when: "a server crashes while it sends",
     span: "1 min",
-    about: "Who takes over, and why an event can arrive twice",
     steps: [
       {
         mark: ["#servers", "#target-shop-example"],
@@ -146,16 +143,16 @@ const GUIDES = [
           `The table still has two things from it: the leases on ${kept.held} shards, and the claim on this schedule until ${at(kept.until)}. The others leave both alone until they run out. From their side, a crashed server looks the same as a slow one.`),
       },
       {
-        mark: ["#table", "#servers"],
+        mark: ["#table", "#servers", "#times"],
         say: () => p("The clock runs until the leases have run out."),
         run: async kept => {
           const from = session.view.now; clock.slowsDown = false;
           await runUntil(() => session.view.shards.every(s => s !== null && s !== kept.sender), 1); setRunning(false);
-          clock.slowsDown = $("#slows").checked; kept.pause = session.view.now - from;
+          clock.slowsDown = true; kept.pause = session.view.now - from;
         },
         then: kept => p(
           `After ${seconds(kept.pause)}, the other servers had all its shards. A lease lasts 15 seconds, so events in these shards can be late by about that much after a crash.`,
-          `A server that is stopped in a planned way hands its shards over first, and no event is late. You can compare with <b>Stop</b>.`),
+          `A server that is stopped in a planned way hands its shards over first, and no event is late. To compare, you can click a server after this guide and choose <b>Stop it</b>.`),
       },
       {
         mark: ["#times", "#target-shop-example"],
@@ -167,9 +164,8 @@ const GUIDES = [
     ],
   },
   {
-    name: "A slow target beside a healthy one",
+    when: "a target never answers",
     span: "1 min",
-    about: "How a target that never answers is kept from delaying others",
     steps: [
       {
         mark: ["#target-mail-example", "#times"],
@@ -198,14 +194,13 @@ const GUIDES = [
         run: async kept => { await runUntil(hasPassed(kept.due + 45000), 10); setRunning(false); kept.waits = session.view.schedules.filter(s => s.name.startsWith("mail-") && s.state === "scheduled").length; },
         then: () => p(
           `A target has 10 seconds to answer. Then the server gives up the attempt, and its slot goes to the next event. Those that failed are tried again later, with growing pauses.`,
-          `Set mail.example to <b>accepts events</b> and let the clock run, and all of them arrive.`),
+          `Click mail.example and choose <b>accepts it</b>, and all of them arrive.`),
       },
     ],
   },
   {
-    name: "A tenant that floods the service",
+    when: "a tenant sends far too much",
     span: "30 s",
-    about: "What keeps one tenant from taking everything",
     steps: [
       {
         mark: ["#tenant-initech", "#messages"],
@@ -218,7 +213,7 @@ const GUIDES = [
         },
         then: kept => p(
           `initech sent 250 requests to server 1 at the same moment. The first ${250 - kept.refused.length} were accepted, and the other ${kept.refused.length} got status 429.`,
-          `Each server accepts 50 requests a second from a tenant, and up to 100 at once after a quiet time. The requests of other tenants do not count towards that. globex has asked for one event at the same minute.`),
+          `Each server accepts 50 requests a second from a tenant, and up to 100 at once after a quiet time. The requests of other tenants do not count toward that. globex has asked for one event at the same minute.`),
       },
       {
         mark: ["#times", "#servers"],
@@ -238,13 +233,12 @@ const GUIDES = [
     ],
   },
   {
-    name: "The store fails for a while",
+    when: "the store fails for a while",
     span: "3 min",
-    about: "What happens when no server can read or write the table",
     steps: [
       {
         mark: ["#table"],
-        run: async kept => { Object.assign(kept, once()); await createSchedule({ tenant: "acme", name: "report", when: { ScheduleExpression: "cron(* * * * ? *)" }, url: urlOf("shop.example") }); await runUntil(() => eventsOf("report").some(e => e.endedAt), 10); await runUntil(hasPassed(kept.due + 20000), 10); command({ do: "set_store", behaviour: "fails" }); setRunning(false); kept.failed = session.view.now; },
+        run: async kept => { Object.assign(kept, once()); await createSchedule({ tenant: "acme", name: "report", when: { ScheduleExpression: "cron(* * * * ? *)" }, url: urlOf("shop.example") }); await runUntil(() => eventsOf("report").some(e => e.endedAt), 10); await runUntil(hasPassed(kept.due + 20000), 10); command({ do: "set_store", behavior: "fails" }); setRunning(false); kept.failed = session.view.now; },
         then: kept => p(`acme gets an event every minute, and the first has arrived. At ${at(kept.failed)} the store began to fail: every call to it ends with an error.`),
       },
       {
@@ -256,11 +250,11 @@ const GUIDES = [
         },
         then: kept => p(
           `A new schedule got status 503. The service only says that it has accepted a schedule once it is stored, so here the caller knows that it has to ask again.`,
-          `No event has been sent since then. A server that cannot write its claim does not send, because another one could be sending the same event. The leases have run out too, so the shards have lost their colours.`),
+          `No event has been sent since then. A server that cannot write its claim does not send, because another one could be sending the same event. The leases have run out too, so the shards have lost their colors.`),
       },
       {
         mark: ["#table", "#times"],
-        run: async kept => { command({ do: "set_store", behaviour: "works" }); kept.back = session.view.now; const known = eventsOf("report").length; clock.slowsDown = false; await runUntil(() => eventsOf("report").filter(e => e.endedAt).length > known && session.view.shards.every(s => s !== null), 1); setRunning(false); clock.slowsDown = $("#slows").checked; kept.all = eventsOf("report").slice(known); showExchange(kept.all[0]); },
+        run: async kept => { command({ do: "set_store", behavior: "works" }); kept.back = session.view.now; const known = eventsOf("report").length; clock.slowsDown = false; await runUntil(() => eventsOf("report").filter(e => e.endedAt).length > known && session.view.shards.every(s => s !== null), 1); setRunning(false); clock.slowsDown = true; kept.all = eventsOf("report").slice(known); showExchange(kept.all[0]); },
         then: kept => p(
           `The store works again since ${at(kept.back)}. The servers took their shards, found what was due, and sent the event of <b>${kept.all[0].headers["x-schedule-time"].slice(11, 19)}</b>.`,
           `Nothing was lost, because everything that matters is in the table. If a schedule has missed several runs, the service makes up the latest one and leaves out the others.`),
@@ -269,52 +263,68 @@ const GUIDES = [
   },
 ];
 
-const guide = { current: null, step: 0, kept: null, turn: 0 };
+const guide = { current: null, step: 0, kept: null, turn: 0, seen: new Set() };
+const titleOf = ({ name, when }) => name ?? `When ${when}`;
 
-function drawGuides() {
-  const box = $("#guides");
-  box.innerHTML = `<h2>Guides</h2><p class="note">Each shows one behaviour, step by step, and begins with a new set of servers.</p><ul></ul>`;
-  box.querySelector("ul").append(...GUIDES.map(one => {
-    const item = make("li", {}, `<button type="button"><b>${one.name}</b><span>${one.about}</span></button>`);
-    item.firstChild.addEventListener("click", () => startGuide(one));
-    return item;
-  }));
-}
+// From the first step until the last one has run.
+const isGuided = () => document.body.classList.contains("guided");
 
 function mark(selectors) {
   document.querySelectorAll(".is-marked").forEach(element => element.classList.remove("is-marked"));
-  for (const selector of selectors) $(selector)?.classList.add("is-marked");
+  for (const selector of selectors) {
+    if (selector.slice(1) in TABS) openTab(selector.slice(1));
+    else $(selector).classList.add("is-marked");
+  }
 }
 
+// The servers go on from where they are.
 function leaveGuide() {
-  guide.current = null; guide.turn++;
-  clock.until = null; clock.slowsDown = $("#slows").checked;
-  setRunning(false); mark([]); drawGuides();
+  unpick();
+  if (!guide.current) return;
+  Object.assign(guide, { current: null, turn: guide.turn + 1 });
+  Object.assign(clock, { until: null, slowsDown: true });
+  document.body.classList.remove("guided");
+  mark([]);
+  setRunning(true);
 }
 
 async function startGuide(one) {
   leaveGuide();
-  Object.assign(timeline, { chosen: null, isChosen: true, span: one.span, lanes: new Map() });
+  setRunning(false);
+  Object.assign(timeline, { isChosen: true, span: one.span, lanes: new Map() });
   messages.shown = null;
-  setHtml($("#detail"), "");
-  await startAgain(); buildStage(); buildCreate();
+  forgetItems();
+  await startAgain(); buildStage();
   Object.assign(guide, { current: one, step: 0, kept: {} });
+  document.body.classList.add("guided");
   await runStep();
 }
 
 async function runStep() {
-  const { current, step, kept } = guide, turn = ++guide.turn, { steps, name } = current, { say: before, run, then, mark: marked } = steps[step];
-  const box = $("#guides"), isLast = step === steps.length - 1;
-  box.innerHTML = `<h2>${name}</h2><p class="step">Step ${step + 1} of ${steps.length}</p><div class="text busy" aria-live="polite"></div><div class="buttons"><button type="button" class="main" disabled>${isLast ? "Finish" : "Next"}</button><button type="button">Leave the guide</button></div>`;
-  const text = box.querySelector(".text"), [next, leave] = box.querySelectorAll("button");
-  text.innerHTML = before?.(kept) ?? p("The clock runs.");
-  leave.addEventListener("click", leaveGuide);
+  const { current, step, kept } = guide, turn = ++guide.turn, { say: before, run, then, mark: marked } = current.steps[step];
+  const isLast = step === current.steps.length - 1;
+  showPanel(`${BACK}<h2>${titleOf(current)}</h2><p class="step">Step ${step + 1} of ${current.steps.length}</p>
+    <div class="text busy" aria-live="polite">${before?.(kept) ?? p("The clock runs.")}</div><button type="button" class="main" disabled>Wait…</button>`);
+  const text = $("#panel .text"), button = $("#panel .main");
   mark(marked);
   await run(kept);
   if (turn !== guide.turn) return;
   text.innerHTML = then(kept);
   text.classList.remove("busy");
-  next.disabled = false;
-  next.addEventListener("click", () => { if (isLast) return leaveGuide(); guide.step++; runStep(); });
-  next.focus({ preventScroll: true });
+  button.disabled = false;
+  button.textContent = "Next step";
+  if (isLast) endGuide(button);
+  else button.addEventListener("click", () => { guide.step++; runStep(); });
+  button.focus({ preventScroll: true });
+}
+
+// The picture can be clicked again, and the text stays until something is.
+function endGuide(button) {
+  guide.seen.add(guide.current);
+  document.body.classList.remove("guided");
+  const next = GUIDES[GUIDES.indexOf(guide.current) + 1];
+  button.textContent = next ? "Next guide" : "Back to all guides";
+  button.dataset[next ? "guide" : "home"] = next ? GUIDES.indexOf(next) : "";
+  button.before(make("p", {}, next ? `This guide ends here. The next one shows what happens when ${next.when}.` : "This was the last guide."));
+  button.after(make("p", { class: "note" }, "Or click something in the picture, and go on from here yourself."));
 }

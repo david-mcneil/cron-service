@@ -21,7 +21,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// What the requests to one host lead to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TargetBehaviour {
+pub enum TargetBehavior {
     /// Answers with this status after so many milliseconds.
     Answers { status: u16, after_ms: u64 },
     /// Takes the request and never answers.
@@ -30,7 +30,7 @@ pub enum TargetBehaviour {
     IsDown,
 }
 
-impl Default for TargetBehaviour {
+impl Default for TargetBehavior {
     fn default() -> Self {
         Self::Answers {
             status: 200,
@@ -42,32 +42,32 @@ impl Default for TargetBehaviour {
 /// All the hosts that events can go to.
 pub struct Targets {
     /// The others behave as by default.
-    behaviours: Mutex<HashMap<String, TargetBehaviour>>,
+    behaviors: Mutex<HashMap<String, TargetBehavior>>,
     happenings: Arc<Happenings>,
 }
 
 impl Targets {
     pub fn new(happenings: Arc<Happenings>) -> Self {
         Self {
-            behaviours: Mutex::default(),
+            behaviors: Mutex::default(),
             happenings,
         }
     }
 
-    pub fn set_behaviour(&self, host: String, behaviour: TargetBehaviour) {
-        let mut behaviours = self
-            .behaviours
+    pub fn set_behavior(&self, host: String, behavior: TargetBehavior) {
+        let mut behaviors = self
+            .behaviors
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        behaviours.insert(host, behaviour);
+        behaviors.insert(host, behavior);
     }
 
-    fn behaviour_of(&self, host: &str) -> TargetBehaviour {
-        let behaviours = self
-            .behaviours
+    fn behavior_of(&self, host: &str) -> TargetBehavior {
+        let behaviors = self
+            .behaviors
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        behaviours.get(host).copied().unwrap_or_default()
+        behaviors.get(host).copied().unwrap_or_default()
     }
 }
 
@@ -104,20 +104,20 @@ impl SendRequest for Client {
         });
         // The texts are the ones that a server in production has for this.
         let unanswered = |message: &str| Err(DeliveryError::Temporary(message.to_owned()));
-        let (outcome, result) = match self.targets.behaviour_of(&host) {
-            TargetBehaviour::Answers { status, after_ms }
+        let (outcome, result) = match self.targets.behavior_of(&host) {
+            TargetBehavior::Answers { status, after_ms }
                 if Duration::from_millis(after_ms) < TIMEOUT =>
             {
                 tokio::time::sleep(Duration::from_millis(after_ms)).await;
                 let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
                 (Outcome::Status(code.as_u16()), Ok(code))
             }
-            TargetBehaviour::Answers { .. } | TargetBehaviour::IsSilent => {
+            TargetBehavior::Answers { .. } | TargetBehavior::IsSilent => {
                 tokio::time::sleep(TIMEOUT).await;
                 let result = unanswered("the target did not answer in time");
                 (Outcome::TimedOut, result)
             }
-            TargetBehaviour::IsDown => {
+            TargetBehavior::IsDown => {
                 let result = unanswered("the target refused the connection");
                 (Outcome::Refused, result)
             }
