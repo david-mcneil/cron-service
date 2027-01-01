@@ -666,7 +666,7 @@ impl Search {
         }
         let is_once = schedule.progress.run.is_none();
         let state = &self.schedule(world.stored).progress.state;
-        if is_once && matches!(state, State::Cancelled { .. }) {
+        if is_once && matches!(state, State::Canceled { .. }) {
             self.fail(index, "an attempt after its event was canceled");
         }
         let other = &world.servers[1 - server];
@@ -742,7 +742,7 @@ impl Search {
     fn check_dropped_end(&self, index: u32, now: u8, claimed: Stored, stored: Stored) {
         let claimed_until = self.schedule(claimed).progress.due_at().unwrap();
         let state = &self.schedule(stored).progress.state;
-        if !matches!(state, State::Cancelled { .. }) && at(now) < claimed_until {
+        if !matches!(state, State::Canceled { .. }) && at(now) < claimed_until {
             self.fail(index, "the outcome of an attempt is lost");
         }
     }

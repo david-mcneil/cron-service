@@ -218,7 +218,7 @@ async fn a_canceled_event_is_not_delivered() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let canceled: Value = cancel().await.json().await.unwrap();
-    assert_eq!(canceled["State"], "CANCELLED");
+    assert_eq!(canceled["State"], "CANCELED");
 
     // Longer than the wait for any of the first retries.
     let attempts = server.inbox().await.len();
@@ -478,7 +478,7 @@ async fn a_recurring_schedule_goes_on_until_it_is_canceled() {
 
     let request = server.request(Method::DELETE, "/schedules/a");
     let canceled: Value = request.send().await.unwrap().json().await.unwrap();
-    assert_eq!(canceled["State"], "CANCELLED");
+    assert_eq!(canceled["State"], "CANCELED");
 }
 
 #[tokio::test]
@@ -552,7 +552,7 @@ async fn an_operator_can_list_and_stop_the_schedules_of_a_tenant() {
     let (status, stopped) = send(Method::DELETE, path, dev::ADMIN_KEY).await;
     assert_eq!((status, stopped), (StatusCode::OK, json!({ "Stopped": 3 })));
     for name in ["a", "b", "c"] {
-        assert_eq!(server.get(name).await["State"], "CANCELLED");
+        assert_eq!(server.get(name).await["State"], "CANCELED");
     }
     for (method, path) in [
         (Method::GET, "/admin/tenants/a%20b/schedules"),

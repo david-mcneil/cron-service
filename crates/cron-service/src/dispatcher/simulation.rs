@@ -571,7 +571,7 @@ fn check(outcome: &Outcome) {
                 refused || schedule.progress.attempts == request.retry.max_attempts(),
                 "gave up early: {context}"
             ),
-            State::Cancelled { at } => assert!(
+            State::Canceled { at } => assert!(
                 attempts
                     .iter()
                     .all(|attempt| attempt.ended.unwrap_or(attempt.started) <= at),

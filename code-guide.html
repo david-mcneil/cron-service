@@ -235,7 +235,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <g>
         <rect class="state end" x="30" y="226" width="200" height="60" rx="26"/>
         <rect class="state end" x="35" y="231" width="190" height="50" rx="21"/>
-        <text class="t" x="130" y="252" text-anchor="middle">Cancelled</text>
+        <text class="t" x="130" y="252" text-anchor="middle">Canceled</text>
         <text class="d" x="130" y="271" text-anchor="middle">not wanted any more</text>
       </g>
       <path class="w r" d="M230 94H428" marker-end="url(#sr)"/>
@@ -266,7 +266,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     Not drawn: a <code>Claim</code> on an event that is too old or out of attempts, which leads to <code>Failed</code>.
     A recurring schedule goes back to <code>Scheduled</code> for its next run where the drawing shows <code>Delivered</code> or <code>Failed</code>, as long as there is a next run.
     It can also be canceled while it is <code>Delivering</code>.
-    <code>Stop</code>, by an operator, leads to <code>Cancelled</code> from <code>Scheduled</code> and <code>Delivering</code>.
+    <code>Stop</code>, by an operator, leads to <code>Canceled</code> from <code>Scheduled</code> and <code>Delivering</code>.
     An update by the caller is not one of them.
     It replaces the request, and also starts the schedule again if the times have changed.
   </figcaption>

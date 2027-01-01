@@ -581,7 +581,7 @@ mod tests {
             r#"{"Delivering":{"claimed_until":1,"claim_id":"c"}}"#,
             r#"{"Delivered":{"at":1}}"#,
             r#"{"Failed":{"at":1}}"#,
-            r#"{"Cancelled":{"at":1}}"#,
+            r#"{"Canceled":{"at":1}}"#,
         ];
         for json in states {
             let state: State = serde_json::from_str(json).unwrap();

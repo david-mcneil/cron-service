@@ -293,9 +293,9 @@ Each schedule is one item in a key-value table. While it has work left to do, it
 
 | State | `dueAt` | Next states |
 |---|---|---|
-| Scheduled | the fire time, or the next retry | Delivering, Cancelled |
-| Delivering | when the server's claim runs out | Delivered, Scheduled, Failed, and Cancelled if it recurs |
-| Delivered, Failed, Cancelled | none | deleted after the retention time |
+| Scheduled | the fire time, or the next retry | Delivering, Canceled |
+| Delivering | when the server's claim runs out | Delivered, Scheduled, Failed, and Canceled if it recurs |
+| Delivered, Failed, Canceled | none | deleted after the retention time |
 
 A recurring schedule stays one item. When a run ends, the schedule becomes Scheduled again for the next one.
 

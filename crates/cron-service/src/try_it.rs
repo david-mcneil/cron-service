@@ -240,7 +240,7 @@ impl From<&Schedule> for StoredSchedule {
             State::Delivering { claimed_until, .. } => ("delivering", claimed_until),
             State::Delivered { at } => ("delivered", at),
             State::Failed { at } => ("failed", at),
-            State::Cancelled { at } => ("canceled", at),
+            State::Canceled { at } => ("canceled", at),
         };
         Self {
             tenant: schedule.tenant.to_string(),

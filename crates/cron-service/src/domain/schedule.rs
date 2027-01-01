@@ -246,7 +246,7 @@ pub enum State {
     Failed {
         at: Timestamp,
     },
-    Cancelled {
+    Canceled {
         at: Timestamp,
     },
 }
@@ -348,22 +348,20 @@ impl Schedule {
 
             (State::Scheduled { .. }, Transition::Cancel | Transition::Stop)
             | (State::Delivering { .. }, Transition::Stop) => {
-                Ok(progress.with_state(State::Cancelled { at: now }))
+                Ok(progress.with_state(State::Canceled { at: now }))
             }
             // Ends all later runs. The present one may still arrive. Waiting for
             // it could take many tries if the schedule runs often.
             (State::Delivering { .. }, Transition::Cancel) if progress.run.is_some() => {
-                Ok(progress.with_state(State::Cancelled { at: now }))
+                Ok(progress.with_state(State::Canceled { at: now }))
             }
             // The target may have the event already, so it would be wrong to
             // tell the caller that it was canceled.
             (State::Delivering { .. }, Transition::Cancel) => Err(Refusal::DeliveryInProgress),
             // The caller repeated a cancellation that had worked.
-            (State::Cancelled { .. }, Transition::Cancel | Transition::Stop) => {
-                Ok(progress.clone())
-            }
+            (State::Canceled { .. }, Transition::Cancel | Transition::Stop) => Ok(progress.clone()),
 
-            (State::Delivered { .. } | State::Failed { .. } | State::Cancelled { .. }, _) => {
+            (State::Delivered { .. } | State::Failed { .. } | State::Canceled { .. }, _) => {
                 Err(Refusal::Finished)
             }
         }
@@ -407,7 +405,7 @@ impl Schedule {
             // An update still counts for the runs that follow.
             State::Delivering { .. } if self.progress.run.is_some() => Ok(()),
             State::Delivering { .. } => Err(Refusal::DeliveryInProgress),
-            State::Delivered { .. } | State::Failed { .. } | State::Cancelled { .. } => {
+            State::Delivered { .. } | State::Failed { .. } | State::Canceled { .. } => {
                 Err(Refusal::Finished)
             }
         }
@@ -506,7 +504,7 @@ impl Schedule {
             | State::Delivering { .. }
             | State::Delivered { .. }
             | State::Failed { .. }
-            | State::Cancelled { .. } => start,
+            | State::Canceled { .. } => start,
         }
     }
 
@@ -653,7 +651,7 @@ impl Schedule {
                 State::Scheduled { .. }
                 | State::Delivered { .. }
                 | State::Failed { .. }
-                | State::Cancelled { .. } => "an update left no attempts",
+                | State::Canceled { .. } => "an update left no attempts",
             }
         } else if now > self.deadline() {
             match progress.state {
@@ -663,7 +661,7 @@ impl Schedule {
                 State::Scheduled { .. }
                 | State::Delivered { .. }
                 | State::Failed { .. }
-                | State::Cancelled { .. } => "the event expired before it could be delivered",
+                | State::Canceled { .. } => "the event expired before it could be delivered",
             }
         } else {
             return Progress {
@@ -687,7 +685,7 @@ impl Schedule {
             | State::Delivering { .. }
             | State::Delivered { .. }
             | State::Failed { .. }
-            | State::Cancelled { .. } => ended,
+            | State::Canceled { .. } => ended,
         }
     }
 }
@@ -784,7 +782,7 @@ impl Progress {
         match self.state {
             State::Scheduled { due_at } => Some(due_at),
             State::Delivering { claimed_until, .. } => Some(claimed_until),
-            State::Delivered { .. } | State::Failed { .. } | State::Cancelled { .. } => None,
+            State::Delivered { .. } | State::Failed { .. } | State::Canceled { .. } => None,
         }
     }
 
@@ -793,7 +791,7 @@ impl Progress {
     /// at it.
     pub fn finished_at(&self) -> Option<Timestamp> {
         match self.state {
-            State::Delivered { at } | State::Failed { at } | State::Cancelled { at } => Some(at),
+            State::Delivered { at } | State::Failed { at } | State::Canceled { at } => Some(at),
             State::Scheduled { .. } | State::Delivering { .. } => None,
         }
     }
@@ -899,7 +897,7 @@ mod tests {
         };
         let delivered = State::Delivered { at: now };
         let failed = State::Failed { at: now };
-        let canceled = State::Cancelled { at: now };
+        let canceled = State::Canceled { at: now };
 
         use Refusal::*;
         let table = [
@@ -953,14 +951,14 @@ mod tests {
             ),
             (in_state(State::Failed { at }), [const { Err(Finished) }; 6]),
             (
-                in_state(State::Cancelled { at }),
+                in_state(State::Canceled { at }),
                 [
                     Err(Finished),
                     Err(Finished),
                     Err(Finished),
                     Err(Finished),
-                    Ok(State::Cancelled { at }),
-                    Ok(State::Cancelled { at }),
+                    Ok(State::Canceled { at }),
+                    Ok(State::Canceled { at }),
                 ],
             ),
         ];
@@ -1262,7 +1260,7 @@ mod tests {
         let running = after(&recurring(), claim(), NOW + 5);
         let canceled = after(&running, Transition::Cancel, NOW + 6);
         let at = seconds(NOW + 6);
-        assert_eq!(canceled.progress.state, State::Cancelled { at });
+        assert_eq!(canceled.progress.state, State::Canceled { at });
         assert_eq!(
             canceled.apply(Transition::Accept, at),
             Err(Refusal::Finished)
@@ -1292,7 +1290,7 @@ mod tests {
             (delivering(NOW), Err(Refusal::DeliveryInProgress)),
             (in_state(State::Delivered { at }), Err(Refusal::Finished)),
             (in_state(State::Failed { at }), Err(Refusal::Finished)),
-            (in_state(State::Cancelled { at }), Err(Refusal::Finished)),
+            (in_state(State::Canceled { at }), Err(Refusal::Finished)),
             (after(&recurring(), claim(), NOW + 5), Ok(())),
         ] {
             assert_eq!(schedule.check_update(), expected, "{schedule:?}");

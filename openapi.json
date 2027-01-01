@@ -296,7 +296,7 @@
           },
           "State": {
             "$ref": "#/components/schemas/StateBody",
-            "description": "SCHEDULED, DELIVERING, DELIVERED, FAILED or CANCELLED."
+            "description": "SCHEDULED, DELIVERING, DELIVERED, FAILED or CANCELED."
           },
           "Target": {
             "$ref": "#/components/schemas/ScheduleTarget",
@@ -404,7 +404,7 @@
           "DELIVERING",
           "DELIVERED",
           "FAILED",
-          "CANCELLED"
+          "CANCELED"
         ],
         "type": "string"
       },

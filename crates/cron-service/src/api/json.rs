@@ -358,7 +358,7 @@ enum StateBody {
     Delivering,
     Delivered,
     Failed,
-    Cancelled,
+    Canceled,
 }
 
 /// A schedule as the API returns it.
@@ -450,10 +450,10 @@ impl From<Schedule> for ScheduleBody {
             State::Delivering { .. } => StateBody::Delivering,
             State::Delivered { .. } => StateBody::Delivered,
             State::Failed { .. } => StateBody::Failed,
-            State::Cancelled { .. } => StateBody::Cancelled,
+            State::Canceled { .. } => StateBody::Canceled,
         };
         let finish_time = match schedule.progress.state {
-            State::Delivered { at } | State::Failed { at } | State::Cancelled { at } => {
+            State::Delivered { at } | State::Failed { at } | State::Canceled { at } => {
                 Some(at.to_string())
             }
             State::Scheduled { .. } | State::Delivering { .. } => None,

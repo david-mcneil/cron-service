@@ -431,7 +431,7 @@ async fn schedules_are_updated_listed_and_stopped() {
     let stopped = send(Method::DELETE, "/admin/tenants/acme/schedules", json!({}));
     assert_eq!(stopped.await, json!({ "Stopped": 3 }));
     let schedule = send(Method::GET, "/schedules/b", json!({})).await;
-    assert_eq!(schedule["State"], "CANCELLED");
+    assert_eq!(schedule["State"], "CANCELED");
 }
 
 /// Two servers share the targets and the rules for hosts.

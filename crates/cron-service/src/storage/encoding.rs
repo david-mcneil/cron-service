@@ -112,7 +112,7 @@ pub fn encode_progress(
         State::Scheduled { .. }
         | State::Delivering { .. }
         | State::Delivered { .. }
-        | State::Cancelled { .. } => None,
+        | State::Canceled { .. } => None,
     };
     let changes = [
         (attribute::STATE, Some(state_name(&progress.state).into())),
@@ -255,7 +255,7 @@ fn state_name(state: &State) -> &'static str {
         State::Delivering { .. } => "delivering",
         State::Delivered { .. } => "delivered",
         State::Failed { .. } => "failed",
-        State::Cancelled { .. } => "cancelled",
+        State::Canceled { .. } => "canceled",
     }
 }
 

@@ -400,7 +400,7 @@ impl ScheduleService {
 /// Whether an update may be a repeat of one that did succeed. The event may have
 /// been delivered since. A canceled one will never be.
 fn is_repeated_update(current: &Schedule, request: &Request) -> bool {
-    let is_canceled = matches!(current.progress.state, State::Cancelled { .. });
+    let is_canceled = matches!(current.progress.state, State::Canceled { .. });
     current.request == *request && !is_canceled
 }
 
@@ -733,7 +733,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.create(1000, None).await.unwrap();
         let first = fixture.cancel().await.unwrap();
-        assert_eq!(first.progress.state, State::Cancelled { at: seconds(0) });
+        assert_eq!(first.progress.state, State::Canceled { at: seconds(0) });
         fixture.clock.set(seconds(10));
         assert_eq!(fixture.cancel().await, Ok(first));
     }
@@ -989,7 +989,7 @@ mod tests {
         let page = fixture.service.list(&acme, &Listed::All, 500, None);
         for schedule in page.await.unwrap().schedules {
             let state = &schedule.progress.state;
-            assert!(matches!(state, State::Cancelled { .. }), "{schedule:?}");
+            assert!(matches!(state, State::Canceled { .. }), "{schedule:?}");
         }
         let again = fixture.service.stop_some(&acme, None).await;
         assert_eq!(again.unwrap().count, 0);
