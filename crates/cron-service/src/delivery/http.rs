@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::dns::{Addrs, Resolve, Resolving};
-use reqwest::header::CONNECTION;
+use reqwest::header::{CONNECTION, CONTENT_LENGTH};
 use reqwest::{Client, Response, StatusCode, redirect, retry};
 use tokio::time::Instant;
 use url::Position;
@@ -122,7 +122,14 @@ impl SendRequest for HttpClient {
             &url[Position::BeforeHost..Position::AfterPort],
             Instant::now(),
         );
-        let mut request = self.client.post(url).headers(headers).body(body);
+        let mut request = self
+            .client
+            .post(url)
+            .headers(headers)
+            // The library leaves out the length of an empty body, and some
+            // servers refuse a request without one.
+            .header(CONTENT_LENGTH, body.len())
+            .body(body);
         if !keeps {
             request = request.header(CONNECTION, "close");
         }
@@ -373,6 +380,8 @@ mod tests {
         let (headers, body) = received.recv().await.unwrap();
         assert_eq!(body, "{}");
         assert_eq!(headers["content-type"], "application/json");
+        let lengths: Vec<_> = headers.get_all("content-length").iter().collect();
+        assert_eq!(lengths, ["2"]);
         assert_eq!(headers["idempotency-key"], "ida");
         assert_eq!(headers["x-schedule-name"], "a");
         assert_eq!(headers["x-schedule-time"], "1970-01-01T00:16:40.000Z");
@@ -389,6 +398,21 @@ mod tests {
             body: "{}",
         });
         assert_eq!(headers["webhook-signature"], signed);
+    }
+
+    /// Some servers refuse a request that does not say how long it is, with status 411,
+    /// and the event would then fail without a retry.
+    #[tokio::test]
+    async fn an_empty_input_is_sent_with_its_length() {
+        let refuse = async |headers: HeaderMap| match headers.get("content-length") {
+            Some(length) if length == "0" => StatusCode::OK,
+            _ => StatusCode::LENGTH_REQUIRED,
+        };
+        let url = serve(Router::new().route("/", post(refuse))).await;
+        let mut schedule = schedule_to(&url);
+        schedule.request.target.input.clear();
+        let sent = local_target().deliver(&schedule, no_slots()).await;
+        assert_eq!(sent, Ok(()));
     }
 
     #[tokio::test]
