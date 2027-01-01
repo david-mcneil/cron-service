@@ -114,6 +114,39 @@ L-LOAD-2, spread evenly, is below L-CEIL-1. Schedules are for whole minutes, so 
 | L-CEIL-1 | About 128,000 events per second for the whole service, from the due index, and 20,000 until AWS has raised its quota of 40,000 writes per second, which holds for the index and for the table | Events start late, and some create calls get 503 |
 | L-CEIL-2 | About 1,000 failures per second for one tenant | Some of its events are sent again |
 | L-CEIL-3 | About 500 different target hosts per second for each server on AWS, from name lookups | Attempts fail and are repeated |
+| L-CEIL-4 | About 540 API calls per second for the whole service if every one of them is the most expensive, and about 32,000 if all are usual create calls. This is while L-LOAD-2 is delivered, and until AWS has raised its quotas for the table. | Calls get 503. Events use the same table, so some start late or are sent again. |
+
+### How many calls the API can take
+
+L-CEIL-4 follows from what one call can cost at most. That is known, because everything that the cost depends on has a limit: L-FIX-1, L-FIX-2, L-FIX-12 and L-FIX-15. Calls that need more than others count as several requests, by L-FIX-28, L-FIX-29 and L-FIX-49.
+
+AWS counts a read for every 4 KB and a write for every 1 KB. This is what a call takes for each request that it counts as:
+
+| Call | Reads | Writes to the table | Writes to the due index |
+|---|---|---|---|
+| Create, usual | 1 | 1 | 1 |
+| Create, most expensive | 54 | 12 | 1 |
+| Update, usual | 2 | 1 | 2 |
+| Update, most expensive | 59 | 21 | 2 |
+| Show, most expensive | 18 | 0 | 0 |
+| List, most expensive | 10 | 0 | 0 |
+
+A usual call has an input of 100 bytes and a tenant with one target. The most expensive one has an input of 8 KB, or 64 KB for showing a schedule, and its tenant has 100 targets with URLs of 2,048 characters. Every create and update call reads all targets of the tenant, which is 54 of the 59 reads. An update also deletes the input that it replaces, and AWS counts that by size as well. No other call takes more than an update. The numbers were counted on DynamoDB Local on 2027-01-01, in a trial that is not in the repository.
+
+By default, AWS allows [40,000 reads and 40,000 writes per second](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html) for the table, and as many for each index. The events of L-LOAD-2 take about 8,000 of each, so 32,000 are left:
+
+| What sets the limit | Usual create calls per second | Most expensive updates per second |
+|---|---|---|
+| Reads of the table, whole service | 32,000 | 540 |
+| Writes to the table, whole service | 32,000 | 1,520 |
+| Writes to the due index, whole service | 32,000 | 16,000 |
+| L-API-1, each server, if the table answers in 5 ms | 50,000 | 14,000 |
+| L-API-1, each server, if every call takes as long as L-API-6 allows | 100 | 100 |
+| Processor, each core | At least 1,400, measured with the store in memory | Not measured |
+
+- **Usual calls stay far below this.** Creating all schedules of L-LOAD-1 within an hour takes 140 calls per second.
+- **A few tenants could reach it on purpose.** L-API-3 holds for each server, so with three servers a tenant can send 150 calls per second. Four tenants that send only the most expensive updates would be enough. It takes about ten if the targets of each tenant stay in one partition of the table, because DynamoDB allows [3,000 reads per second](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html) there.
+- **More servers do not help,** because all of them use the same table. A higher quota does.
 
 ## What has no limit
 
