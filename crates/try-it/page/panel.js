@@ -230,11 +230,22 @@ function unpick() {
   timeline.chosen = null;
 }
 
+const SOON = 300; // Milliseconds of real time in which an answer is not missed.
+
 async function doAct(element, value) {
   // Some parts are drawn anew by what the act does, and the answer has to stay.
   const thing = panel.picked, below = element.closest(".anew") ?? element.closest(".act, .form");
-  const exchanges = await thing.acts[element.dataset.act ?? element.name](value);
-  if (exchanges && panel.picked === thing) report([exchanges].flat().filter(Boolean), below);
+  const result = thing.acts[element.dataset.act ?? element.name](value);
+  if (!result) return;
+  const late = setTimeout(() => showAnswer(below, clock.isRunning ? "No answer yet." : "No answer yet, because the clock is paused."), SOON);
+  const exchanges = await result;
+  clearTimeout(late);
+  if (panel.picked === thing) report([exchanges].flat().filter(Boolean), below);
+}
+
+function showAnswer(below, text, kind = "") {
+  $("#panel .answer")?.remove();
+  if (below.isConnected) below.after(make("p", { class: `answer ${kind}`, role: "status" }, text));
 }
 
 // Says below a button how its requests ended. The first that was refused is shown.
@@ -244,14 +255,13 @@ function report(exchanges, below) {
   showExchange(shown);
   let text = `Status ${shown.status}.`;
   if (refused.length) {
-    const why = shown.answer ? JSON.parse(shown.answer).Message : "";
-    text = `${exchanges.length > 1 ? `${refused.length} of ${exchanges.length} were refused. ` : ""}Status ${shown.status ?? "unknown"}${why ? `: ${why}` : ""}.`;
+    const why = shown.answer ? `Status ${shown.status}: ${JSON.parse(shown.answer).Message}.` : "The server was killed before it answered.";
+    text = `${exchanges.length > 1 ? `${refused.length} of ${exchanges.length} were refused. ` : ""}${why}`;
   } else if (shown.method === "POST" && shown.path.startsWith("/schedules/")) {
     const names = exchanges.map(e => e.path.slice("/schedules/".length)), at = session.view.schedules.find(s => s.name === names[0])?.at;
     text = `${names.length > 1 ? `${names.length} schedules are` : `${names[0]} is`} stored.${at ? ` Due at ${clockTime(at)}.` : ""}`;
   }
-  $("#panel .answer")?.remove();
-  below.after(make("p", { class: `answer${refused.length ? " no" : ""}`, role: "status" }, `${escape(text)} ${toTab("messages", "See the request")}`));
+  showAnswer(below, `${escape(text)} ${toTab("messages", "See the request")}`, refused.length ? "no" : "ok");
 }
 
 function buildPanel() {
