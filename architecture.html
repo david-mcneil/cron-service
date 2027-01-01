@@ -1666,7 +1666,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     A finished schedule has no <code>dueAt</code>, which removes it from the due index.
     A delivery writes <code>progress</code> and the attributes that follow from it, and leaves the others as they are.
     Only an update by the caller writes <code>schedule</code> again.
-    An input of more than 4 KB is not in the JSON.
+    An input with which the schedule would be larger than 1 KB is not in the JSON.
     It has an item of its own, which is not drawn here.
     The <a href="#table">table reference</a> has the exact layout, and <a href="#sample">a table with sample values</a>.
     Each schedule has a partition key of its own, so writes spread over the table even if one tenant has most of the schedules.
@@ -1691,7 +1691,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         </td>
       </tr>
       <tr>
-        <td>Inputs of more than 4 KB</td>
+        <td>Inputs that have an item of their own</td>
         <td>DynamoDB table, one item each</td>
         <td>
           Written before the schedule, and kept for about 30 days longer than the schedule should need it.
@@ -2005,7 +2005,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td><code>schedule</code></td>
       </tr>
       <tr>
-        <td>Large input, of more than 4 KB</td>
+        <td>Input, if the schedule would be larger than 1 KB with it</td>
         <td><code>input~&lt;tenant>~&lt;name></code></td>
         <td>
           <code>input&lt;schedule ID></code>, or <code>input&lt;schedule ID>t&lt;time></code> after an update
@@ -2179,7 +2179,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>The state, for people who look at the table.</td>
       </tr>
       <tr class="g">
-        <th colspan="3">Large input</th>
+        <th colspan="3">Input</th>
       </tr>
       <tr>
         <td><code>input</code></td>
@@ -2359,7 +2359,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 <ul>
   <li><code>daily-report</code> repeats, on weekdays at 9:00 in Berlin. Today’s run is over, and it waits for the next one.</li>
   <li><code>reminder-17</code> is the event of the <a href="#example">example above</a>. It was delivered at the second attempt.</li>
-  <li><code>invoice-9</code> has failed, because its target answered with status 410. Its input has more than 4 KB.</li>
+  <li><code>invoice-9</code> has failed, because its target answered with status 410. Its input is long and has an item of its own.</li>
 </ul>
 <p>
   Times are in UTC, and written out below each number.
@@ -2583,7 +2583,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>Events to this host and all names below it are refused.</td>
       </tr>
       <tr>
-        <td>Large input</td>
+        <td>Input</td>
         <td><code>input~acme~invoice-9</code><br><code>input32c1fb58…</code></td>
         <td>
           <div><code>expiresAt</code> <code>1801921200</code><span class="at">6 February 2027, 13:40:00</span></div>

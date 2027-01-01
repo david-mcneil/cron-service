@@ -8,7 +8,7 @@
 //! | Item | Partition key | Sort key | Attributes |
 //! |---|---|---|---|
 //! | Schedule | `schedule~<tenant>~<name>` | `schedule` | `tenant`, `createdAt`, `state`, `targetHost`, `dueShard`, `dueAt`, `unfinishedSince`, `runsPerDay`, `failedOrder`, `expiresAt`, `schedule`, `progress`, `inputKey` |
-//! | Large input | `input~<tenant>~<name>` | `input<schedule id>`, and after an update `input<schedule id>t<time>` | `input`, `expiresAt` |
+//! | Input | `input~<tenant>~<name>` | `input<schedule id>`, and after an update `input<schedule id>t<time>` | `input`, `expiresAt` |
 //! | Shard lease | `servers` | `shard<shard>` | `leaseOwner`, `leaseUntil` |
 //! | Running server | `servers` | `server<server id>` | `runningSince`, `leaseUntil` |
 //! | API key | `api-keys~<first digit>` | the hash of the key | `keyTenant`, `createdAt` |
@@ -20,8 +20,9 @@
 //! - **Schedule.** What a tenant asked for, and how far its delivery has got. Every
 //!   step of a delivery writes to it. The store deletes it some days after it has
 //!   finished, and nothing else does.
-//! - **Large input.** The input of one schedule, if it is long. Stores charge for the
-//!   size of the whole item with each write, and a schedule is written often.
+//! - **Input.** The input of one schedule, if the schedule would take more to write
+//!   with it. Stores charge for the size of the whole item with each write, and a
+//!   schedule is written often.
 //! - **Shard lease.** Says which server polls one shard of the `due` index. It ends by
 //!   itself, so that another server can take over after a crash.
 //! - **Running server.** Lets the servers know of each other, so that they can divide
@@ -104,7 +105,7 @@ pub mod attribute {
     /// values first, so this puts the latest failure first.
     pub const FAILED_ORDER: &str = "failedOrder";
     /// When the store may delete the item, in seconds. A schedule has it once it has
-    /// finished, a target until it is confirmed, and a large input always.
+    /// finished, a target until it is confirmed, and an input always.
     pub const EXPIRES_AT: &str = "expiresAt";
     /// What was accepted, as JSON. Only an update that the caller asked for changes
     /// it.
@@ -112,10 +113,10 @@ pub mod attribute {
     /// How far the delivery has got, as JSON: the state, the attempts, the last error,
     /// and the current and the last run of a recurring schedule.
     pub const PROGRESS: &str = "progress";
-    /// The sort key of the large input that belongs to the schedule. A short input is
-    /// in `schedule`.
+    /// The sort key of the input, if it has an item of its own. Otherwise it is in
+    /// `schedule`.
     pub const INPUT_KEY: &str = "inputKey";
-    /// The text of a large input.
+    /// The text of an input that has an item of its own.
     pub const INPUT: &str = "input";
 
     /// The URL of a registered target.

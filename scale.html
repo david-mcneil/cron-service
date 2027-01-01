@@ -739,12 +739,12 @@ function calculate() {
   const reason = lookups > burst / pace ? "name lookups" : index < servers * perServer ? "the due index" : "the servers";
   const month = 30.4 * daily;
   const idle = (256 * 0.5 * 86400 * 30.4 / 1e6) * readPrice + (256 / 5 * 86400 * 30.4 / 1e6) * writePrice;
-  const dollars = month * (6 * writePrice + readPrice) + idle;
+  const dollars = month * (6 * writePrice + 2 * readPrice) + idle;
   const results = [
     ["Servers", number(servers), `Each starts up to ${number(perServer)} events per second: ${bySlots < fastest ? "its slots are the limit" : "as measured"}. One more than needed, and at least three, so that one can fail.`],
     ["Index writes per second", number(needed * 4), needed * 4 > quota ? "Four for each event. This is more than the quota, so ask AWS to raise it." : "Four for each event. The quota allows it."],
     ["Until the last event of the moment has started", `${number(last, 1)} s`, `The limit is ${reason}.${last > within ? " This is later than you asked for." : ""}`],
-    ["DynamoDB per month", `$${number(dollars)}`, `Six writes and one read for each run with an input below 1 KB, and $${number(idle)} for polls and leases. Retries, storage and API calls come on top.`],
+    ["DynamoDB per month", `$${number(dollars)}`, `Six writes and two reads for each run, if the schedule has less than 1 KB without its input, and $${number(idle)} for polls and leases. Retries, storage and API calls come on top.`],
   ];
   const place = document.getElementById("worksheet-results");
   place.replaceChildren();

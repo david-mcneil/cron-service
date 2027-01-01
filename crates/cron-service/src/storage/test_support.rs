@@ -5,13 +5,15 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use kv::{Condition, Key, KvStore, MemoryStore};
 
-use super::inputs::LARGE_INPUT;
 use super::keys::schedule_key;
 use super::{ScheduleStorage, StoredSchedule, table_schema};
 use crate::domain::{Progress, Schedule, Transition};
 use crate::test_support::{seconds, test_schedule};
 
 pub const RETENTION: Duration = Duration::from_secs(100);
+
+/// The length of an input that no schedule keeps in its own item.
+pub const LONG: usize = 2000;
 
 pub fn new_storage() -> (Arc<MemoryStore>, ScheduleStorage) {
     // The store never deletes anything, so the storage has to notice
@@ -51,6 +53,6 @@ pub async fn overwrite(store: &MemoryStore, schedule: &Schedule, name: &str, val
 
 pub fn with_large_input(name: &str) -> Schedule {
     let mut schedule = test_schedule(name);
-    schedule.request.target.input = "x".repeat(LARGE_INPUT + 1);
+    schedule.request.target.input = "x".repeat(LONG);
     schedule
 }

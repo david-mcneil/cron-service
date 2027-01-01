@@ -62,7 +62,7 @@ impl ScheduleStorage {
         schedule: &Schedule,
         now: Timestamp,
     ) -> Result<CreateOutcome, StorageError> {
-        let input = self.inputs.store_if_large(schedule, None).await?;
+        let input = self.inputs.store_if_needed(schedule, None).await?;
         let input_key = input.as_ref().map(|input| input.key.sort.as_str());
         let attributes = encode(schedule, input_key, self.retention)?;
         let outcome = self.create_item(schedule, attributes, now).await;
@@ -168,7 +168,7 @@ impl ScheduleStorage {
             (Some(input), Some(due_at)) if is_same_input => {
                 Some(self.inputs.keep(input, due_at).await?)
             }
-            _ => self.inputs.store_if_large(updated, Some(now)).await?,
+            _ => self.inputs.store_if_needed(updated, Some(now)).await?,
         };
         let input_key = input.as_ref().map(|input| input.key.sort.as_str());
         let mut changes = encode_progress(updated.created_at, &updated.progress, self.retention)?;
@@ -312,7 +312,6 @@ fn key_of_input(item: &StoredItem) -> Result<Option<Key>, StorageError> {
 mod tests {
 
     use super::super::encoding::shard_of;
-    use super::super::inputs::LARGE_INPUT;
     use super::super::keys::input_key;
     use super::super::test_support::*;
     use super::*;
@@ -525,6 +524,25 @@ mod tests {
         assert!(json.len() < 1000, "{json}");
     }
 
+    /// Earlier releases did so with up to 4 KB.
+    #[tokio::test]
+    async fn an_input_that_is_in_the_item_of_its_schedule_stays_there() {
+        let (store, storage) = new_storage();
+        let schedule = with_large_input("a");
+        let attributes = encode(&schedule, None, RETENTION).unwrap();
+        store
+            .put(&key(&schedule), attributes, Condition::Absent)
+            .await
+            .unwrap();
+        let stored = get(&storage, "a", 0).await.unwrap();
+        assert_eq!(stored.schedule, schedule);
+
+        storage.update(&stored, canceled("a", 1)).await.unwrap();
+        let read = get(&storage, "a", 1).await.unwrap();
+        assert_eq!(read.schedule.request, schedule.request);
+        assert!(read.input.is_none());
+    }
+
     #[tokio::test]
     async fn a_create_call_for_a_taken_name_leaves_no_input_behind() {
         let (store, storage) = new_storage();
@@ -673,7 +691,7 @@ mod tests {
     async fn an_input_is_kept_for_as_long_as_its_schedule_goes_on() {
         let (store, storage) = new_storage();
         let mut schedule = recurring("a");
-        schedule.request.target.input = "x".repeat(LARGE_INPUT + 1);
+        schedule.request.target.input = "x".repeat(LONG);
         storage.create(&schedule, seconds(0)).await.unwrap();
         let input_key = input_key(&schedule.tenant, &schedule.name, &schedule.id, None);
         let expiry = async || {
@@ -703,7 +721,7 @@ mod tests {
             .unwrap();
         storage.update(&stored, ended).await.unwrap();
         let schedule = get(&storage, "a", 0).await.unwrap().schedule;
-        assert_eq!(schedule.request.target.input.len(), LARGE_INPUT + 1);
+        assert_eq!(schedule.request.target.input.len(), LONG);
     }
 
     /// Two writes are needed then, and the second one can fail. Whoever tries
@@ -712,7 +730,7 @@ mod tests {
     async fn an_update_can_be_repeated_after_the_input_was_given_more_time() {
         let (store, storage) = new_storage();
         let mut schedule = recurring("a");
-        schedule.request.target.input = "x".repeat(LARGE_INPUT + 1);
+        schedule.request.target.input = "x".repeat(LONG);
         storage.create(&schedule, seconds(0)).await.unwrap();
         let current = get(&storage, "a", 0).await.unwrap();
         let due_at = seconds(100 * 24 * 60 * 60);
@@ -745,7 +763,7 @@ mod tests {
         storage.create(&first, seconds(0)).await.unwrap();
         let old = get(&storage, "a", 0).await.unwrap();
         let mut second = first.clone();
-        second.request.target.input = "y".repeat(LARGE_INPUT + 1);
+        second.request.target.input = "y".repeat(LONG);
         storage.replace(&old, &second, seconds(1)).await.unwrap();
         let new = get(&storage, "a", 0).await.unwrap();
         assert_eq!(new.schedule, second);
@@ -755,7 +773,7 @@ mod tests {
 
         // Too late, so nothing changes and no input is left behind.
         let mut third = first.clone();
-        third.request.target.input = "z".repeat(LARGE_INPUT + 1);
+        third.request.target.input = "z".repeat(LONG);
         let late = storage.replace(&old, &third, seconds(2)).await;
         assert_eq!(late, Err(StorageError::Conflict));
         assert_eq!(get(&storage, "a", 0).await.unwrap().schedule, second);
@@ -786,7 +804,7 @@ mod tests {
         let first = with_large_input("a");
         storage.create(&first, seconds(0)).await.unwrap();
         let mut large = first.clone();
-        large.request.target.input = "y".repeat(LARGE_INPUT + 1);
+        large.request.target.input = "y".repeat(LONG);
         for (time, updated) in [(1, large), (2, test_schedule("a"))] {
             let read_before = store.get(&key(&first)).await.unwrap().unwrap();
             let old = get(&storage, "a", 0).await.unwrap();

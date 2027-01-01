@@ -42,15 +42,15 @@ The index needs two writes when `dueAt` changes, because the old entry is delete
 
 **Writes for a run, counted** on DynamoDB Local. A write costs several times as much as a read, so the writes decide what a run costs:
 
-| Input | Writes | Reads |
-|---|---|---|
-| Up to 200 bytes | 6 | 1 |
-| 300 bytes to 1,000 bytes | 8 | 1 |
-| 2,000 bytes | 10 | 1 |
-| 4,096 bytes | 14 | 2 |
-| 4,097 bytes, which get an item of their own | 6 | 3 |
+| Input | Writes | Reads | Writes before inputs had items of their own from 1 KB |
+|---|---|---|---|
+| Up to 100 bytes | 6 | 1 | 6 |
+| 300 bytes | 6 | 2 | 8 |
+| 1,000 bytes | 6 | 2 | 8 |
+| 2,000 bytes | 6 | 2 | 10 |
+| 4,096 bytes | 6 | 3 | 14 |
 
-A schedule has about 750 bytes without its input, so it passes 1 KB with an input of less than 300 bytes. The limit from which an input gets an item of its own, 4 KB, is therefore too high.
+A typical recurring schedule has about 900 bytes without its input once it has run, and 950 during an attempt. One that runs once has about 700. So an input of 100 to 300 bytes is enough to make every write cost twice as much. A schedule with long names and a long URL passes 1 KB even without an input. Then an input that fits into the same step stays with it.
 
 An event that runs once needs 10 writes with a short input, 4 of them when it is created.
 
@@ -81,7 +81,7 @@ Calculated for 10 million runs a day or more, with an input of 1,000 bytes. Each
 
 | Change | Cost that remains | What it takes |
 |---|---|---|
-| **Input apart.** An input gets its own item as soon as the schedule would be larger than 1 KB. | About three quarters | A small change, with one more read for each run. Such items exist already. |
+| **Input apart.** An input gets its own item if the schedule costs less to write without it. | About three quarters | **Done.** One more read for each run. |
 | **Claim that leaves `dueAt` alone** | A little more than half | A small change. See below. |
 | **Provisioned capacity** that follows the load, with 60% of it used on average | Less than a third | A setting and no code, but someone has to tend it. See below. |
 | **Claim ahead,** without provisioned capacity | Less than a quarter | A large change. See below. |
@@ -107,7 +107,7 @@ Calculated for 10 million runs a day or more, with an input of 1,000 bytes. Each
 ## Proposed changes
 
 1. Keep the index as the queue.
-2. Give an input its own item as soon as the schedule would be larger than 1 KB.
+2. Give an input its own item if the schedule costs less to write without it. **Done on 2027-01-01.** The limit was 4 KB before.
 3. Leave `dueAt` as it is in a claim. The attributes stay the same, and a server of the previous release would read a claimed schedule every ten seconds and leave it alone, so this does not have to happen before the first tenant.
 4. Run the load test on real DynamoDB, in both billing modes. It is the only way to learn whether the ceilings, the lag and the use of provisioned capacity are as calculated.
 5. Decide on claiming ahead at about 10 million runs a day. Below that it saves too little for such a large change.

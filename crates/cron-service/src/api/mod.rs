@@ -406,7 +406,7 @@ type RequestSlots = Arc<(OwnedSemaphorePermit, Option<Slot<Name>>)>;
 /// Does what a call asks for to the end, even if the caller goes away or the
 /// time for the call is over.
 ///
-/// A schedule with a large input takes two writes. A call that stopped between
+/// A schedule takes two writes if its input gets an item of its own. A call that stopped between
 /// them would leave the input behind, and a tenant could fill the table that
 /// way. The call keeps its slots until the end, so giving calls up does not let
 /// a tenant have more of them in progress.

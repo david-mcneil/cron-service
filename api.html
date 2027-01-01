@@ -382,7 +382,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       </tr>
       <tr>
         <th>Reads and writes</th>
-        <td class="wrap">The read is for the targets of the tenant, of which there can be 100. An <code>Input</code> above 4 KB is a second write. When a tenant creates many schedules, the server counts them now and then, with one read for every 1,000.</td>
+        <td class="wrap">The read is for the targets of the tenant, of which there can be 100. If the schedule would be larger than 1 KB with its <code>Input</code>, that is a second write. Most schedules have room for 100 to 300 bytes. When a tenant creates many schedules, the server counts them now and then, with one read for every 1,000.</td>
       </tr>
       <tr>
         <th>Side effects</th>
@@ -414,7 +414,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       </tr>
       <tr>
         <th>Reads and writes</th>
-        <td class="wrap">An <code>Input</code> above 4 KB is a second write, and the one that it replaces is deleted. If a server changes the schedule at the same moment, the call reads and writes again.</td>
+        <td class="wrap">If the schedule would be larger than 1 KB with its <code>Input</code>, that is a second write, and the one that it replaces is deleted. If a server changes the schedule at the same moment, the call reads and writes again.</td>
       </tr>
       <tr>
         <th>Side effects</th>
@@ -438,7 +438,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       </tr>
       <tr>
         <th>Reads and writes</th>
-        <td class="wrap">An <code>Input</code> above 4 KB is a second read.</td>
+        <td class="wrap">If the schedule would be larger than 1 KB with its <code>Input</code>, that is a second read.</td>
       </tr>
     </tbody>
   </table>

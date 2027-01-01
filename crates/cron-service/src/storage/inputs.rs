@@ -1,26 +1,22 @@
-//! Keeps large inputs apart from their schedules. The input is the text that is
-//! sent to the target, and can be up to 64 KB.
+//! Keeps inputs apart from schedules that would get too large with them. The input
+//! is the text that is sent to the target, and can be up to 64 KB.
 //!
 //! A schedule is written several times for each event, and stores charge for
-//! the size of the whole item each time. A large input therefore gets an item
-//! of its own, which is seldom written. This file also makes sure that the
-//! input is not deleted while its schedule still needs it. A schedule has one
-//! input at a time: an update that brings another one deletes the old one, or a
-//! tenant could fill the table by updating a single schedule.
+//! the size of the whole item each time. An input that makes this more expensive
+//! therefore gets an item of its own, which is seldom written. This file also makes
+//! sure that the input is not deleted while its schedule still needs it. A schedule
+//! has one input at a time: an update that brings another one deletes the old one,
+//! or a tenant could fill the table by updating a single schedule.
 
 use std::time::Duration;
 
 use kv::{Changes, Condition, Key, KvError, Version};
 
-use super::encoding::{text, unreadable};
+use super::encoding::{needs_input_apart, text, unreadable};
 use super::guard::GuardedStore;
 use super::keys::input_key;
 use super::{StorageError, attribute, to_attributes};
 use crate::domain::{Schedule, Timestamp};
-
-/// Inputs longer than this many bytes get an item of their own. Stores charge
-/// for the size of the whole item even if an update changes little of it.
-pub const LARGE_INPUT: usize = 4 * 1024;
 
 /// How much longer an input is kept than the schedule should need it. Half of
 /// this is for the case that the service is down for a while and the schedule
@@ -48,19 +44,19 @@ impl Inputs {
         Self { store, retention }
     }
 
-    /// Stores the input in an item of its own if it is large. That item is
-    /// written first, so a schedule never refers to an input that is missing.
+    /// Stores the input in an item of its own if [`needs_input_apart`] says so. That
+    /// item is written first, so a schedule never refers to an input that is missing.
     /// Its key contains the ID of the schedule, so another call for the same name
     /// cannot replace it. `updated_at` is for an input that comes with an update.
-    pub async fn store_if_large(
+    pub async fn store_if_needed(
         &self,
         schedule: &Schedule,
         updated_at: Option<Timestamp>,
     ) -> Result<Option<StoredInput>, StorageError> {
-        let input = &schedule.request.target.input;
-        if input.len() <= LARGE_INPUT {
+        if !needs_input_apart(schedule)? {
             return Ok(None);
         }
+        let input = &schedule.request.target.input;
         let key = input_key(&schedule.tenant, &schedule.name, &schedule.id, updated_at);
         let expires_at = schedule.deadline().plus(self.retention).plus(INPUT_MARGIN);
         let expires_at = expires_at.as_seconds();

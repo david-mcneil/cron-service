@@ -10,7 +10,6 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use kv::{IndexQuery, KvStore, MemoryStore, PartitionQuery, StoredItem, Value};
 
-use super::inputs::LARGE_INPUT;
 use super::*;
 use crate::domain::{
     ApiKey, FirstRun, HostAccess, HostRule, KeyHash, Recurrence, RegisteredTarget, Registration,
@@ -20,6 +19,9 @@ use crate::test_support::{name, page, texts, zone};
 
 /// As in the example configuration.
 const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The page has only the beginning of a longer text.
+const LONGEST_SHOWN: usize = 1000;
 
 /// Where the second event is moved to before its retry.
 const OTHER_SHARD: u32 = 201;
@@ -37,7 +39,7 @@ fn id<T: From<String>>(text: &str) -> T {
 }
 
 /// How the page shows a value. It has only the first digits of hashes and IDs, and
-/// the beginning of a large input.
+/// the beginning of a long input.
 fn shown(value: &Value) -> String {
     let text = match value {
         Value::Integer(number) => return number.to_string(),
@@ -46,7 +48,7 @@ fn shown(value: &Value) -> String {
     let digits = text.trim_end_matches(|letter: char| letter.is_ascii_hexdigit());
     let length = match text.len() - digits.len() {
         32.. => digits.len() + 8,
-        _ if text.len() > LARGE_INPUT => 24,
+        _ if text.len() > LONGEST_SHOWN => 24,
         _ => return text.clone(),
     };
     format!("{}…", text.get(..length).unwrap())

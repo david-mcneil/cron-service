@@ -21,7 +21,7 @@ const SCHEDULE: &str = "schedule";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Schedule,
-    /// A large input, which has an item of its own.
+    /// An input that has an item of its own.
     Input,
     /// The lease on a shard, or a server that runs.
     Server,
@@ -90,8 +90,8 @@ pub fn schedule_of(key: &Key) -> Option<(Name, Name)> {
     Some((tenant.try_into().ok()?, name.try_into().ok()?))
 }
 
-/// The key of a large input. An update that brings another input writes it beside
-/// the old one.
+/// The key of an input that has an item of its own. An update that brings another
+/// input writes it beside the old one.
 ///
 /// Inputs have partitions apart from those of schedules. A server has to delete
 /// inputs and never deletes a schedule, and access rights can only tell the two

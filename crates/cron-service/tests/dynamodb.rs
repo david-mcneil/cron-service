@@ -336,7 +336,7 @@ async fn failed_schedules_are_listed_page_by_page() {
     }
 }
 
-/// The input is large enough to have an item of its own.
+/// The input is long enough to have an item of its own.
 #[tokio::test]
 #[ignore = "needs DynamoDB Local"]
 async fn a_recurring_schedule_moves_on_to_its_next_run() {

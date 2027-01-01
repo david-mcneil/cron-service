@@ -10,9 +10,22 @@ use kv::{Attributes, Changes, Cursor, IndexEntry, KvError, StoredItem};
 use serde::{Deserialize, Serialize};
 
 use super::due::{DueSchedule, DueTarget};
-use super::keys::schedule_of;
+use super::keys::{input_key, schedule_of};
 use super::{SHARDS_IN_USE, StorageError, attribute, to_attributes};
-use crate::domain::{ClientToken, Name, Progress, Request, Schedule, ScheduleId, State, Timestamp};
+use crate::domain::{
+    ClientToken, Name, Progress, Request, Schedule, ScheduleId, State, Timestamp, Timing,
+};
+
+/// Stores charge for a write by the size of the whole item, in steps of this many
+/// bytes.
+const WRITE_STEP: usize = 1024;
+
+/// How many bytes an item has during an attempt besides what [`size_in_attempt`] adds
+/// up: the names of the attributes, the progress, the version and the numbers. A
+/// schedule that runs once has less progress to store.
+const REST_OF_ONE_EVENT: usize = 324;
+/// See [`REST_OF_ONE_EVENT`].
+const REST_OF_RECURRING: usize = 438;
 
 /// The stored form of what was asked for, which only an update changes. The
 /// input is empty here if it has an item of its own.
@@ -36,12 +49,8 @@ struct Accepted {
     timing_since: Option<Timestamp>,
 }
 
-/// The item of a schedule.
-pub fn encode(
-    schedule: &Schedule,
-    input_key: Option<&str>,
-    retention: Duration,
-) -> Result<Attributes, KvError> {
+/// The stored form of what was asked for, with the input.
+fn accepted(schedule: &Schedule) -> Accepted {
     // Names every field, so a new one cannot be forgotten here.
     let Schedule {
         tenant,
@@ -53,9 +62,10 @@ pub fn encode(
         timing_since,
         first_fire_at,
         run_delay,
-        progress,
+        // Changes with every attempt, so it has an attribute of its own.
+        progress: _,
     } = schedule.clone();
-    let mut accepted = Accepted {
+    Accepted {
         tenant,
         name,
         request,
@@ -65,14 +75,52 @@ pub fn encode(
         fire_at: first_fire_at,
         run_delay_ms: Some(run_delay.as_millis() as u64).filter(|delay| *delay > 0),
         timing_since: Some(timing_since).filter(|since| *since != created_at),
+    }
+}
+
+/// Whether every write of this schedule costs less if its input has an item of its
+/// own. That item is written once, and adds a read to each attempt.
+pub fn needs_input_apart(schedule: &Schedule) -> Result<bool, KvError> {
+    let with_input = size_in_attempt(schedule)?;
+    let input = to_json(&schedule.request.target.input)?.len() - to_json(&"")?.len();
+    let Schedule {
+        tenant, name, id, ..
+    } = schedule;
+    let input_key = input_key(tenant, name, id, Some(schedule.created_at)).sort;
+    let without_input = with_input - input + attribute::INPUT_KEY.len() + input_key.len();
+    Ok(with_input.div_ceil(WRITE_STEP) > without_input.div_ceil(WRITE_STEP))
+}
+
+/// About how many bytes the item of this schedule has during an attempt, with its
+/// input. It is largest then. Only the message of an error can add to it.
+fn size_in_attempt(schedule: &Schedule) -> Result<usize, KvError> {
+    let rest = match schedule.request.timing {
+        Timing::Once(_) => REST_OF_ONE_EVENT,
+        Timing::Recurring(_) => REST_OF_RECURRING,
     };
+    let (tenant, name) = (schedule.tenant.as_str(), schedule.name.as_str());
+    // The tenant is in the key and in an attribute.
+    let names = 2 * tenant.len() + name.len() + schedule.request.target.host().len();
+    Ok(to_json(&accepted(schedule))?.len() + names + rest)
+}
+
+/// The item of a schedule.
+pub fn encode(
+    schedule: &Schedule,
+    input_key: Option<&str>,
+    retention: Duration,
+) -> Result<Attributes, KvError> {
+    let mut accepted = accepted(schedule);
     if input_key.is_some() {
         accepted.request.target.input.clear();
     }
     let shard = shard_of(&schedule.tenant, &schedule.name);
     let mut attributes = to_attributes([
         (attribute::TENANT, schedule.tenant.as_str().into()),
-        (attribute::CREATED_AT, created_at.as_millis().into()),
+        (
+            attribute::CREATED_AT,
+            schedule.created_at.as_millis().into(),
+        ),
         (
             attribute::TARGET_HOST,
             schedule.request.target.host().into(),
@@ -87,7 +135,7 @@ pub fn encode(
     if let Some(input_key) = input_key {
         attributes.insert(attribute::INPUT_KEY.to_owned(), input_key.into());
     }
-    let changing = encode_progress(created_at, &progress, retention)?;
+    let changing = encode_progress(schedule.created_at, &schedule.progress, retention)?;
     attributes.extend(
         changing
             .into_iter()
@@ -265,7 +313,116 @@ fn state_name(state: &State) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use kv::Value;
+
+    use super::super::keys::schedule_key;
     use super::*;
+    use crate::domain::{PastRun, Recurrence, Run};
+    use crate::test_support::{name, seconds, test_schedule, zone};
+
+    const NOW: i64 = 1_800_000_000;
+
+    /// A schedule during an attempt, with values as long as real ones are.
+    fn in_attempt(is_recurring: bool, url: &str, input: &str) -> Schedule {
+        let id = "0123456789abcdef".repeat(2);
+        let mut schedule = test_schedule("send-weekly-report-4711");
+        schedule.tenant = name("customer-4711");
+        schedule.id = id.clone().into();
+        schedule.created_at = seconds(NOW);
+        schedule.timing_since = seconds(NOW);
+        schedule.request.target.url = url.parse().unwrap();
+        schedule.request.target.input = input.to_owned();
+        schedule.progress = Progress {
+            attempts: 1,
+            state: State::Delivering {
+                claimed_until: seconds(NOW),
+                claim_id: id.into(),
+            },
+            ..Progress::waiting_until(seconds(NOW))
+        };
+        if is_recurring {
+            schedule.request.timing = Timing::Recurring(Recurrence {
+                rule: "rate(5 minutes)".to_owned().try_into().unwrap(),
+                start: None,
+                end: None,
+                window_minutes: 0,
+            });
+            schedule.request.zone = zone("Europe/Berlin");
+            schedule.progress.run = Some(Run {
+                time: seconds(NOW),
+                last: Some(PastRun {
+                    time: seconds(NOW),
+                    attempts: 1,
+                    finished_at: seconds(NOW),
+                    error: None,
+                }),
+            });
+        }
+        schedule
+    }
+
+    /// The size of the item by the rules of DynamoDB, with what the adapter adds.
+    fn size_of_item(schedule: &Schedule, input_key: Option<&str>) -> usize {
+        let key = schedule_key(&schedule.tenant, &schedule.name);
+        let version = "_version".len() + 36;
+        let keys = "_pk".len() + key.partition.len() + "_sk".len() + key.sort.len();
+        let attributes = encode(schedule, input_key, Duration::ZERO).unwrap();
+        let size = |(name, value): (&String, &Value)| {
+            name.len()
+                + match value {
+                    Value::String(text) => text.len(),
+                    Value::Integer(number) => number.to_string().len().div_ceil(2) + 1,
+                }
+        };
+        version + keys + attributes.iter().map(size).sum::<usize>()
+    }
+
+    /// If this fails after an attribute was added, the constants have to follow.
+    #[test]
+    fn the_size_of_a_schedule_is_known_before_it_is_stored() {
+        let long = format!("https://a.long.name.example.com/{}", "x".repeat(700));
+        for is_recurring in [false, true] {
+            for url in ["https://example.com/hook", &long] {
+                for input in ["", r#"{"a":"b"}"#, &"x".repeat(1000)] {
+                    let schedule = in_attempt(is_recurring, url, input);
+                    let (known, real) = (
+                        size_in_attempt(&schedule).unwrap(),
+                        size_of_item(&schedule, None),
+                    );
+                    assert!(known.abs_diff(real) <= 5, "{known} {real}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_input_is_stored_apart_if_that_makes_each_write_cheaper() {
+        let usual = "https://example.com/hook";
+        let url_of = |length: usize| format!("{usual}/{}", "x".repeat(length));
+        let text = |length: usize| "x".repeat(length);
+        for (is_recurring, url, input, is_apart) in [
+            (false, usual.to_owned(), text(0), false),
+            (false, usual.to_owned(), text(250), false),
+            (false, usual.to_owned(), text(350), true),
+            // Has more progress to store.
+            (true, usual.to_owned(), text(100), false),
+            (true, usual.to_owned(), text(250), true),
+            // Each quotation mark takes two bytes in the item.
+            (true, usual.to_owned(), "\"".repeat(100), true),
+            // Two steps with the input, and also with the key of an input.
+            (true, url_of(130), text(100), false),
+            (true, url_of(700), text(100), false),
+            (true, url_of(700), text(700), true),
+        ] {
+            let schedule = in_attempt(is_recurring, &url, &input);
+            let case = format!("{is_recurring} {} {}", url.len(), input.len());
+            assert_eq!(needs_input_apart(&schedule).unwrap(), is_apart, "{case}");
+
+            let steps = |key| size_of_item(&schedule, key).div_ceil(WRITE_STEP);
+            let key = format!("input{}t{NOW}000", schedule.id);
+            assert_eq!(steps(None) > steps(Some(&key)), is_apart, "{case}");
+        }
+    }
 
     #[test]
     fn every_shard_in_use_can_be_picked() {
