@@ -266,8 +266,13 @@ const GUIDES = [
 const guide = { current: null, step: 0, kept: null, turn: 0, seen: new Set() };
 const titleOf = ({ name, when }) => name ?? `When ${when}`;
 
-// From the first step until the last one has run.
+// From the first step until the last one has run. The picture belongs to the guide for
+// that time, and cannot be clicked or reached with the keyboard.
 const isGuided = () => document.body.classList.contains("guided");
+function setGuided(isGuided) {
+  document.body.classList.toggle("guided", isGuided);
+  for (const part of document.querySelectorAll(".column, #store")) part.inert = isGuided;
+}
 
 function mark(selectors) {
   document.querySelectorAll(".is-marked").forEach(element => element.classList.remove("is-marked"));
@@ -283,7 +288,7 @@ function leaveGuide() {
   if (!guide.current) return;
   Object.assign(guide, { current: null, turn: guide.turn + 1 });
   Object.assign(clock, { until: null, slowsDown: true });
-  document.body.classList.remove("guided");
+  setGuided(false);
   mark([]);
   setRunning(true);
 }
@@ -296,7 +301,7 @@ async function startGuide(one) {
   forgetItems();
   await startAgain(); buildStage();
   Object.assign(guide, { current: one, step: 0, kept: {} });
-  document.body.classList.add("guided");
+  setGuided(true);
   await runStep();
 }
 
@@ -321,7 +326,7 @@ async function runStep() {
 // The picture can be clicked again, and the text stays until something is.
 function endGuide(button) {
   guide.seen.add(guide.current);
-  document.body.classList.remove("guided");
+  setGuided(false);
   const next = GUIDES[GUIDES.indexOf(guide.current) + 1];
   button.textContent = next ? "Next guide" : "Back to all guides";
   button.dataset[next ? "guide" : "home"] = next ? GUIDES.indexOf(next) : "";
