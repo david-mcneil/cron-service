@@ -20,7 +20,7 @@ GitHub runs all of these for every push to `main` and every pull request, and `c
 | ID | If the change touches | It also needs |
 |---|---|---|
 | T-KIND-1 | A promise in [behavior.md](behavior.md) | A test that fails without the change, named beside the promise |
-| T-KIND-2 | `dispatcher`, or claims and leases | Simulations with at least 40 seeds that were not used before, for both `every_promise_holds_despite_faults` and `recurring_schedules_run_every_time_despite_faults`. If the steps of `worker` change, the same change in `every_sequence.rs`. |
+| T-KIND-2 | `dispatcher`, or claims and leases | Simulations with at least 40 seeds that were not used before, for both `every_promise_holds_despite_faults` and `recurring_schedules_run_every_time_despite_faults`. If the steps of `attempts` change, the same change in `every_sequence.rs`. |
 | T-KIND-3 | The state machine | `every_transition_has_an_answer_in_every_state` extended for the new transition or state |
 | T-KIND-4 | The stored form | A test that reads what the previous release wrote |
 | T-KIND-5 | `kv` or a store | `conformance::check_all` on every store |
@@ -59,4 +59,4 @@ A small loss of speed in one change is hard to see, and many of them add up.
 | T-GAP-1 | Nothing has run on real DynamoDB. The tests use DynamoDB Local, which has no throughput limits and no index lag. |
 | T-GAP-2 | There has been no load test over a network, with TLS or on several machines. The numbers for speed come from simulations, and from [load tests](https://david-mcneil.github.io/cron-service/scale.html) on one machine with real HTTP and an in-memory store with added delays. |
 | T-GAP-3 | No faults have been injected into a deployed system. |
-| T-GAP-4 | `dispatcher/every_sequence.rs` tries every order of steps for claims, with one schedule, two servers and a few attempts. It assumes that the servers have the same time, and it repeats the steps of the worker by hand. There is nothing like it for the leases of shards. |
+| T-GAP-4 | `dispatcher/every_sequence.rs` tries every order of steps for claims, with one schedule, two servers and a few attempts. It assumes that the servers have the same time, and it repeats the steps of an attempt by hand. There is nothing like it for the leases of shards. |

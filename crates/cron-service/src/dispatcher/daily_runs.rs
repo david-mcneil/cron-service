@@ -27,7 +27,7 @@ struct Day {
 }
 
 impl DailyRuns {
-    /// Counts a run that starts at `now`. The worker calls this once for each
+    /// Counts a run that starts at `now`. The server calls this once for each
     /// run, whatever becomes of it. The first one beyond the agreed number is
     /// logged, so a tenant is named once a day.
     pub fn count(&self, tenant: &Name, now: Timestamp) {

@@ -336,16 +336,16 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     So has the whole backlog, and what does not fit is found again by a later poll.
     Waiting changes nothing in the store.<span class="where"><a href="crates/cron-service/src/dispatcher/backlog/mod.rs"><code>dispatcher/backlog/mod.rs · add, next_to_deliver</code></a></span>
   </li>
-  <li>Read the schedule again, because the index can be out of date.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · try_handle</code></a></span></li>
+  <li>Read the schedule again, because the index can be out of date.<span class="where"><a href="crates/cron-service/src/dispatcher/attempts.rs"><code>dispatcher/attempts.rs · try_make</code></a></span></li>
   <li>
     Claim it with a conditional write.
     If several servers found the same schedule, only one of these writes succeeds.
-    If the answer is lost, read the schedule to see whether the claim was stored.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · claim</code></a></span>
+    If the answer is lost, read the schedule to see whether the claim was stored.<span class="where"><a href="crates/cron-service/src/dispatcher/attempts.rs"><code>dispatcher/attempts.rs · claim</code></a></span>
   </li>
   <li>Send the request, once.<span class="where"><a href="crates/cron-service/src/delivery/request.rs"><code>delivery/request.rs · HttpDelivery::deliver</code></a></span></li>
   <li>
     Store the outcome: delivered, failed, or due again later.
-    If the caller has updated the schedule in the meantime, store it in the updated one.<span class="where"><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs · record</code></a></span>
+    If the caller has updated the schedule in the meantime, store it in the updated one.<span class="where"><a href="crates/cron-service/src/dispatcher/attempts.rs"><code>dispatcher/attempts.rs · record</code></a></span>
   </li>
 </ol>
 
@@ -424,7 +424,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <text class="d" x="534" y="223"></text>
         <text class="d" x="534" y="241">polls: finds due events</text>
         <text class="d" x="534" y="259">mod: the main loop</text>
-        <text class="d" x="534" y="277">worker: claim, deliver,</text>
+        <text class="d" x="534" y="277">attempts: claim, deliver,</text>
         <text class="d" x="534" y="295">store the outcome</text>
         <text class="d" x="534" y="313">backlog: what is waiting,</text>
         <text class="d" x="534" y="331">turns and limits</text>
@@ -810,7 +810,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <rect class="task" x="818" y="78" width="224" height="118" rx="26"/>
       <rect class="task" x="810" y="70" width="224" height="118" rx="26"/>
       <text class="t" x="832" y="98">Deliveries</text>
-      <text class="d" x="832" y="119">Worker::handle</text>
+      <text class="d" x="832" y="119">Attempts::make</text>
       <text class="d" x="832" y="137">one task for each event:</text>
       <text class="d" x="832" y="155">read, claim, send, store</text>
       <text class="d" x="832" y="173">the outcome</text>
@@ -875,8 +875,8 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td>What polls still find although it is being delivered or has just been dealt with.</td>
       </tr>
       <tr>
-        <td><a href="crates/cron-service/src/dispatcher/worker.rs"><code>worker.rs</code></a></td>
-        <td>One delivery from beginning to end, and what is logged and counted about it.</td>
+        <td><a href="crates/cron-service/src/dispatcher/attempts.rs"><code>attempts.rs</code></a></td>
+        <td>One attempt from beginning to end, and what is logged and counted about it.</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/dispatcher/daily_runs.rs"><code>daily_runs.rs</code></a></td>
@@ -1292,7 +1292,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
         <td><a href="crates/cron-service/src/dispatcher/every_sequence.rs"><code>dispatcher/every_sequence.rs</code></a></td>
         <td>
           Two servers, a caller and the store, with crashes, lost answers and late writes.
-          The schedule is changed by the real functions of <code>domain/schedule.rs</code>, and the steps of the worker are written down here a second time.
+          The schedule is changed by the real functions of <code>domain/schedule.rs</code>, and the steps of an attempt are written down here a second time.
           Change them in both places.
         </td>
       </tr>
@@ -1500,7 +1500,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <tr>
         <td><code>tracing</code></td>
         <td>Log events with fields.</td>
-        <td><a href="crates/cron-service/src/dispatcher/worker.rs"><code>dispatcher/worker.rs</code></a></td>
+        <td><a href="crates/cron-service/src/dispatcher/attempts.rs"><code>dispatcher/attempts.rs</code></a></td>
       </tr>
       <tr>
         <td><code>tracing-subscriber</code></td>

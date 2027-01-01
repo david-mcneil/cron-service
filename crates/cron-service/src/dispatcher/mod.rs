@@ -30,6 +30,7 @@
 //! An event can be delivered more than once, for example if a server stops
 //! after the target answered and before the outcome was stored.
 
+mod attempts;
 mod backlog;
 mod daily_runs;
 #[cfg(test)]
@@ -38,7 +39,6 @@ mod polls;
 mod shards;
 #[cfg(test)]
 mod simulation;
-mod worker;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,11 +59,11 @@ use crate::random::Random;
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
 use crate::storage::{LeaseStorage, ScheduleStorage};
 
+use attempts::Attempts;
 use backlog::{Backlog, Limits};
 use daily_runs::DailyRuns;
 use polls::Polls;
 use shards::{HeldShards, ShardLeases};
-use worker::Worker;
 
 /// Each delivery may need a thread, see [`Settings::blocking_threads`].
 const MOST_DELIVERY_SLOTS: usize = 10_000;
@@ -191,7 +191,7 @@ pub struct Dispatcher {
     settings: Settings,
     leases: ShardLeases,
     polls: Polls,
-    worker: Arc<Worker>,
+    attempts: Arc<Attempts>,
     backlog: Backlog,
     delivery_slots: Arc<Semaphore>,
     clock: Arc<dyn Clock>,
@@ -209,7 +209,7 @@ impl Dispatcher {
             random,
             metrics,
         } = dependencies;
-        let worker = Arc::new(Worker {
+        let attempts = Arc::new(Attempts {
             schedules: schedules.clone(),
             target,
             clock: clock.clone(),
@@ -231,7 +231,7 @@ impl Dispatcher {
                 random,
                 metrics.clone(),
             ),
-            worker,
+            attempts,
             backlog: Backlog::new(Limits {
                 slots_per_tenant: settings.delivery_slots_per_tenant,
                 slots_per_target: settings.delivery_slots_per_target,
@@ -260,7 +260,7 @@ impl Dispatcher {
             settings,
             leases,
             mut polls,
-            worker,
+            attempts,
             mut backlog,
             delivery_slots,
             clock,
@@ -290,8 +290,8 @@ impl Dispatcher {
                 while let Ok(server_slot) = delivery_slots.clone().try_acquire_owned()
                     && let Some(started) = backlog.next_to_deliver(now)
                 {
-                    let worker = worker.clone();
-                    tasks.spawn(async move { worker.handle(started, server_slot).await });
+                    let attempts = attempts.clone();
+                    tasks.spawn(async move { attempts.make(started, server_slot).await });
                 }
 
                 metrics.waiting.set(backlog.len() as i64);
@@ -315,7 +315,7 @@ impl Dispatcher {
                     Some(found) = polls.next_finished() => backlog.add(found),
                     () = sleep_until(wake) => {}
                     // This can be later than the end of the delivery.
-                    () = worker.slots_freed.notified() => {}
+                    () = attempts.slots_freed.notified() => {}
                     Some(result) = tasks.join_next() => log_panic(result),
                 }
                 // One turn for all that have ended, because a turn can take

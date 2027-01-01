@@ -28,10 +28,9 @@ const RECORD_ATTEMPTS: u32 = 3;
 /// or another release to change that.
 const UNREADABLE_PAUSE: Duration = Duration::from_secs(10 * 60);
 
-/// The part of a server that carries out deliveries. Each call does the work on
-/// one schedule. Who gets a turn, and how many run at once, is up to the
-/// dispatcher.
-pub struct Worker {
+/// The part of a server that makes the attempts. Each call makes one, for one
+/// schedule. Who gets a turn, and how many run at once, is up to the dispatcher.
+pub struct Attempts {
     pub schedules: Arc<ScheduleStorage>,
     pub target: Arc<dyn Deliver>,
     pub clock: Arc<dyn Clock>,
@@ -71,7 +70,7 @@ impl EndedAttempt {
     }
 }
 
-impl Worker {
+impl Attempts {
     /// Takes one due schedule through one delivery attempt. The slots stay in
     /// use until the end, and longer if the target needs them longer, see
     /// [`HeldSlots`].
@@ -79,9 +78,9 @@ impl Worker {
     /// After a failure of the store, that is a little later. Each slot then
     /// makes only a few calls per pause, so the load on a store in trouble does
     /// not depend on how much is due.
-    pub async fn handle(&self, started: Started, server_slot: OwnedSemaphorePermit) {
+    pub async fn make(&self, started: Started, server_slot: OwnedSemaphorePermit) {
         let slots = self.hold(server_slot, &started);
-        match self.try_handle(&started.due, &slots).await {
+        match self.try_make(&started.due, &slots).await {
             Ok(Outcome::Settled) => started.settled(),
             // After a conflict, another server or a caller has changed it. An
             // update by the caller can leave it due at the same time.
@@ -113,9 +112,9 @@ impl Worker {
         Arc::new((server_slot, started.slots(), when_free))
     }
 
-    /// The steps of [`Self::handle`]: reads the schedule, claims it, calls the
+    /// The steps of [`Self::make`]: reads the schedule, claims it, calls the
     /// target and stores how that went.
-    async fn try_handle(
+    async fn try_make(
         &self,
         due: &DueSchedule,
         slots: &HeldSlots,

@@ -9,7 +9,7 @@
 //! Every change of the schedule is made by the real functions of `domain`, see
 //! [`Search::after`]. The steps around them, such as calling the target after a
 //! claim, are written down here a second time, in [`Step`]. Whoever changes these
-//! steps in `worker` has to change them here as well.
+//! steps in `attempts` has to change them here as well.
 //!
 //! The servers have the same time here, and one that waits for its target keeps its
 //! time limit. A compare-and-swap succeeds only if nothing was written since the
@@ -48,7 +48,7 @@ enum Answer {
     Rejected,
 }
 
-/// What a server does next. These are the steps of `Worker::try_handle`.
+/// What a server does next. These are the steps of `Attempts::try_make`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Step {
     /// Claims the schedule if it is due.
