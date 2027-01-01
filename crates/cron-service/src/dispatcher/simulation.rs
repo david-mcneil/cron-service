@@ -9,6 +9,8 @@
 //! SIMULATION_SEED=17 cargo test -p cron-service simulation
 //! ```
 
+mod slow_targets;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -293,6 +295,7 @@ struct World {
     random: Arc<Random>,
     store: Arc<FaultyStore>,
     target: Arc<RecordingTarget>,
+    delivery_timeout: Duration,
     metrics: Metrics,
 }
 
@@ -332,6 +335,7 @@ impl World {
                 longest_answer,
                 answer_times: Mutex::default(),
             }),
+            delivery_timeout: DELIVERY_TIMEOUT,
             metrics: Metrics::new().unwrap(),
             server_clock: clock.clone(),
             clock,
@@ -371,7 +375,7 @@ impl World {
                 schedules: self.storage(),
                 leases: LeaseStorage::new(self.store.clone()),
                 target,
-                delivery_timeout: DELIVERY_TIMEOUT,
+                delivery_timeout: self.delivery_timeout,
                 clock: self.server_clock.clone(),
                 random: self.random.clone(),
                 metrics: self.metrics.clone(),

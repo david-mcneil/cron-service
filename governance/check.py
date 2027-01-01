@@ -15,6 +15,7 @@ SOURCE = ROOT / "crates/cron-service/src"
 
 problems = []
 documents = {path.name: path.read_text() for path in sorted(HERE.glob("*.md"))}
+records = {f"decisions/{path.name}": path.read_text() for path in sorted((HERE / "decisions").glob("*.md"))}
 code = {path: path.read_text() for path in sorted((ROOT / "crates").rglob("*.rs"))}
 
 
@@ -39,7 +40,7 @@ for name, text in documents.items():
         if identifier in ids:
             problems.append(f"{name}: {identifier} is also in {ids[identifier]}")
         ids[identifier] = name
-for name, text in documents.items():
+for name, text in (documents | records).items():
     for identifier in re.findall(r"\b[A-Z]+-[A-Z]+-\d+\b", text):
         if identifier not in ids:
             problems.append(f"{name}: there is no {identifier}")
@@ -66,6 +67,11 @@ for name in ("behavior.md", "principles.md", "proof.md", "limits.md"):
     for word in re.findall(r"`([a-z][a-z0-9]*(?:_[a-z0-9]+){2,}|conforms)`", documents[name]):
         if word not in tests:
             problems.append(f"{name}: there is no test {word}")
+# Records name settings and metrics as well, so there it only has to be in the code.
+for name, text in records.items():
+    for word in re.findall(r"`([a-z][a-z0-9]*(?:_[a-z0-9]+){2,})`", text):
+        if not any(word in source for source in code.values()):
+            problems.append(f"{name}: there is no {word} in the code")
 
 # Every limit has the value that the code or the example configuration has. The
 # tests check that the example shows the defaults.
@@ -90,10 +96,16 @@ for_tests = {
     for name in re.findall(r"^#\[cfg\(test\)\]\n(?:pub(?:\([^)]*\))? )?mod (\w+);", text, re.M)
 }
 
+
+def is_for_tests(path):
+    """Whether a file is a module for tests, or a part of one."""
+    return path.stem in for_tests or path.parent.name in for_tests
+
+
 # Every number, range and duration that is a constant of the service is a limit in
 # that file, or is named there as something else.
 for path, text in code.items():
-    if SOURCE not in path.parents or path.stem in for_tests | {"dev"}:
+    if SOURCE not in path.parents or is_for_tests(path) or path.stem == "dev":
         continue
     number = r"(?:[ui](?:8|16|32|64)|[ui]size|f64|Duration)"
     numbers = rf"const (\w+): (?:{number}|[\w:]*\bRange\w*<{number}>) ="
@@ -130,7 +142,7 @@ allowed = {
 }
 used = {module: set() for module in allowed}
 for path, text in code.items():
-    if SOURCE not in path.parents or path.stem in for_tests:
+    if SOURCE not in path.parents or is_for_tests(path):
         continue
     file = path.relative_to(SOURCE)
     module = file.parts[0].removesuffix(".rs")
@@ -223,7 +235,7 @@ for path, text in code.items():
         continue
     file = path.relative_to(SOURCE)
     module, text = file.parts[0].removesuffix(".rs"), without_tests(text)
-    if path.stem in for_tests:
+    if is_for_tests(path):
         continue
     if module == "domain" and re.search(r"\btokio\b|\brand::|::now\(\)|\bcrate::(?!domain)", text):
         problems.append(f"{file}: domain does I/O, reads a clock or uses another module (P-STR-1)")
@@ -239,7 +251,7 @@ for path, text in code.items():
 # Nothing in `storage` gets past the guard (P-STR-11). The parts of `storage` take
 # a store to put the guard around it, and may not keep it as it is.
 for path in (SOURCE / "storage").glob("*.rs"):
-    if path.name == "guard.rs" or path.stem in for_tests:
+    if path.name == "guard.rs" or is_for_tests(path):
         continue
     for line in without_tests(code[path]).splitlines():
         if "dyn KvStore" in line and not re.search(r"pub fn new\(store: |pub async fn check_access\(", line):

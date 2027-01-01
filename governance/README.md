@@ -13,7 +13,7 @@ An **agent** is a program such as Claude Code that reads the repository, changes
 | [principles.md](principles.md) | How the code has to be built | Tests, lints, `check.py`, and review where nothing else can |
 | [proof.md](proof.md) | What has to pass before a change is accepted, and which test each kind of change needs | The commands in it |
 | [terms.md](terms.md) | The words of this service, each with one meaning | Review |
-| [decisions.md](decisions.md) | What was chosen, what was left out, and what is an accepted gap | Review |
+| [decisions.md](decisions.md) | What was chosen, what was left out, and what is an accepted gap. Some decisions have a record of their own in [decisions](decisions). | Review |
 | [agents.md](agents.md) | What an agent may do alone, and when it has to ask | The person who runs the agent |
 
 [effort.html](https://david-mcneil.github.io/cron-service/governance/effort.html) shows what the work up to one commit went into, in changed lines and in tokens. It is a record, and governs nothing.

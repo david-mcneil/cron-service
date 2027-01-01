@@ -2,6 +2,14 @@
 
 What was chosen and what was left out. An agent does not reopen these on its own. It can propose to, with a reason that is new.
 
+## Records
+
+The tables below have one line for each decision. One that is hard to change, or that tenants notice, can have a record as well. It says what the problem is, what speaks for and against the decision, what was measured, which other approaches there are, and when to look at it again. A record explains, and does not promise anything: what has to hold is in [behavior.md](behavior.md) and [limits.md](limits.md).
+
+| Record | Status | Decisions |
+|---|---|---|
+| [Delivery slots](decisions/delivery-slots.md) | Proposed | D-ENG-8, D-ENG-9, D-AGT-4 |
+
 ## Decided by an engineer
 
 | ID | Decision | Consequence |
