@@ -57,7 +57,7 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 | `metrics` | `logs` |
 | `random` | Nothing |
 | `rate_limit` | Nothing |
-| `service` | `clock`, `domain`, `metrics`, `random`, `storage`, `targets` |
+| `service` | `api_keys`, `clock`, `domain`, `metrics`, `random`, `storage`, `targets` |
 | `settings` | Nothing |
 | `signing` | `domain` |
 | `slots` | Nothing |

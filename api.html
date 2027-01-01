@@ -673,7 +673,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
         <td>up to 201</td>
         <td>up to 100</td>
         <td>–</td>
-        <td></td>
+        <td><code>TENANT_HAS_KEYS</code></td>
       </tr>
       <tr>
         <td><a href="#get-health"><code>GET /health</code></a></td>
@@ -825,7 +825,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       </tr>
       <tr>
         <th>What it does</th>
-        <td class="wrap">The schedules get the state <code>CANCELED</code>. An attempt in progress can still reach its target.</td>
+        <td class="wrap">The schedules get the state <code>CANCELED</code>. An attempt in progress can still reach its target. While the tenant has an API key, the call is refused, because the tenant could create new ones. Remove its keys first, which each server notices within about a minute.</td>
       </tr>
       <tr>
         <th>If repeated</th>

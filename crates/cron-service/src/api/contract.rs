@@ -215,6 +215,16 @@ pub async fn seen() -> BTreeMap<String, Seen> {
         calls
             .call(&route, "/admin/tenants/acme/schedules", Value::Null)
             .await;
+        // The tenant has to lose its key before its schedules can be stopped.
+        let key = format!("/admin/keys/{}", KeyHash::of("acme"));
+        if method == "DELETE" {
+            calls
+                .call("DELETE /admin/keys/{sha256}", &key, Value::Null)
+                .await;
+            calls
+                .call(&route, "/admin/tenants/acme/schedules", Value::Null)
+                .await;
+        }
     }
     for path in ["/health", "/metrics"] {
         calls.call(&format!("GET {path}"), path, Value::Null).await;

@@ -199,6 +199,7 @@ An answer with an error has this body:
 | `DELIVERY_IN_PROGRESS` | 409 | The event is being delivered at this moment | Try again in a few seconds |
 | `SCHEDULE_FINISHED` | 409 | The schedule has ended, so it cannot be changed | Create another one |
 | `KEY_OF_OTHER_TENANT` | 409 | The API key belongs to another tenant. Only operators get this | Remove the key first, or make another |
+| `TENANT_HAS_KEYS` | 409 | The tenant still has API keys, so its schedules cannot be stopped. Only operators get this | Remove its keys first. Each server notices within about a minute |
 | `TOO_MANY_REQUESTS` | 429 | The tenant sends too much, or a host has been sent enough codes | Wait as long as `Retry-After` says |
 | `SERVER_BUSY` | 503 | The server is busy or has no API, and did nothing | Wait as long as `Retry-After` says, then repeat the call |
 | `OUTCOME_UNKNOWN` | 503 | The call may or may not have taken effect | Repeat it, with the same `ClientToken` if it has one |
@@ -272,7 +273,7 @@ curl -X PUT "$server/admin/hosts/example.com" -H "Authorization: Bearer $admin_k
 
 ### Stopping a tenant
 
-`DELETE /admin/tenants/{Tenant}/schedules` cancels up to 100 schedules of a tenant, whatever they are doing. An attempt in progress can still reach its target. The answer has the number that were `Stopped`, and a `NextToken` if there may be more:
+`DELETE /admin/tenants/{Tenant}/schedules` cancels up to 100 schedules of a tenant without API keys, whatever they are doing. An attempt in progress can still reach its target. The answer has the number that were `Stopped`, and a `NextToken` if there may be more:
 
 ```sh
 token=
@@ -285,7 +286,7 @@ while :; do
 done
 ```
 
-Remove the keys of the tenant first and wait a minute, until every server refuses them. Otherwise the tenant can create new schedules in the meantime. A stopped schedule cannot be started again.
+**Remove the keys of the tenant first.** A program that still has one could create new schedules in the meantime, so the call is refused with `TENANT_HAS_KEYS` until the server that handles it knows of no key. That is at once on the server that removed the last one, and within about a minute on the others. Wait that minute in any case, because a server that does not know yet still accepts the key. A stopped schedule cannot be started again.
 
 ## How it works
 

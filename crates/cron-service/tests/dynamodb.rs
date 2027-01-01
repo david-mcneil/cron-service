@@ -428,10 +428,16 @@ async fn schedules_are_updated_listed_and_stopped() {
         send(Method::GET, &path, json!({})).await;
     }
 
-    let stopped = send(Method::DELETE, "/admin/tenants/acme/schedules", json!({}));
-    assert_eq!(stopped.await, json!({ "Stopped": 3 }));
-    let schedule = send(Method::GET, "/schedules/b", json!({})).await;
-    assert_eq!(schedule["State"], "CANCELED");
+    let key = format!("http://{}/admin/keys/{HASH}", server.address());
+    let removed = client.delete(key).bearer_auth("secret").send().await;
+    assert_eq!(removed.unwrap().status(), StatusCode::NO_CONTENT);
+    let path = "/admin/tenants/acme/schedules";
+    let stopped = send(Method::DELETE, path, json!({})).await;
+    assert_eq!(stopped, json!({ "Stopped": 3 }));
+    let all = send(Method::GET, path, json!({})).await;
+    for schedule in all["Schedules"].as_array().unwrap() {
+        assert_eq!(schedule["State"], "CANCELED");
+    }
 }
 
 /// Two servers share the targets and the rules for hosts.

@@ -32,6 +32,13 @@ const choices = (title, name, all) => `<fieldset><legend>${title}</legend>${Obje
 const urlOf = host => session.targets.find(target => target.host === host).url;
 const admin = (method, path, body) => call({ method, path, key: "admin", body });
 
+// The API key of a tenant is its name. The service knows only the SHA-256 hash.
+const KEY_HASHES = {
+  acme: "822b33ad87c148a0a20a5ba7cd5ebcaa68d36a18e7aad165554903f52ca82757",
+  globex: "5bc1a08d28e40fe79ca3ecb077b3bd14ff00df9bad0c4a0d74ecd0805ecf0b1f",
+  initech: "4cdc1a4207f45b03d3c39228a396cfa037430d1f166de87c8da97e92870b98bb",
+};
+
 const WHEN = {
   "the next minute": () => ({ ScheduleExpression: `at(${minuteOf(nextMinute())})` }),
   "in one hour": () => ({ ScheduleExpression: `at(${minuteOf(nextMinute(session.view.now, 59))})` }),
@@ -87,20 +94,31 @@ const THINGS = {
           <button type="button" data-act="mistake">Send this request</button>
         </div>
         <h3>As the operator of the service</h3>
-        ${act("stop", `Cancel all schedules of ${tenant}`, "For a tenant that causes trouble, or has left.")}`,
+        ${act("key", "", "A server notices this within about a minute, and the one that gets the call at once.")}
+        ${act("stop", `Cancel all schedules of ${tenant}`, "For a tenant that causes trouble, or has left. Remove its API key first, or it could go on creating new ones.")}`,
       draw(box) {
         const body = scheduleBody(WHEN[chosen.when](), urlOf(chosen.host), INPUTS[chosen.input](tenant));
         setHtml(box.querySelector("[data-act=create]"), count() === 1 ? "Create it" : `Create ${count()} of them`);
+        setHtml(box.querySelector("[data-act=key]"), session.withoutKey.has(tenant) ? "Give it its API key again" : "Remove its API key");
         if (box.querySelector("details").open) setHtml(box.querySelector("pre"), escape(`POST /schedules/${tenant}-${session.names + 1}\nAuthorization: Bearer ${tenant}\n\n${JSON.stringify(body, null, 2)}`));
       },
       acts: {
         create: () => Promise.all(Array.from({ length: count() }, () =>
           createSchedule({ tenant, when: WHEN[chosen.when](), url: urlOf(chosen.host), input: INPUTS[chosen.input](tenant) }))),
         mistake: () => MISTAKES[chosen.mistake](tenant),
+        async key() {
+          const path = `/admin/keys/${KEY_HASHES[tenant]}`, isRemoved = session.withoutKey.has(tenant);
+          const answer = await (isRemoved ? admin("PUT", path, { Tenant: tenant }) : admin("DELETE", path));
+          if (answer?.isOk && isRemoved) session.withoutKey.delete(tenant);
+          else if (answer?.isOk) session.withoutKey.set(tenant, answer.server);
+          return answer;
+        },
         async stop() {
+          // This server knows already that the key is gone.
+          const server = running().find(id => id === session.withoutKey.get(tenant));
           let answer, token = "";
           do {
-            answer = await admin("DELETE", `/admin/tenants/${tenant}/schedules${token && `?NextToken=${encodeURIComponent(token)}`}`);
+            answer = await call({ method: "DELETE", path: `/admin/tenants/${tenant}/schedules${token && `?NextToken=${encodeURIComponent(token)}`}`, key: "admin", server });
             token = answer?.isOk ? JSON.parse(answer.answer).NextToken : null;
           } while (token);
           return answer;

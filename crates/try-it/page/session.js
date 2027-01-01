@@ -17,6 +17,7 @@ const session = {
   registered: new Set(), // "tenant url", for those that are confirmed.
   codes: new Map(),   // The codes that targets got, by "tenant url".
   blocked: new Set(), // The hosts that the operator has blocked.
+  withoutKey: new Map(), // The tenants without an API key, each with the server that removed it.
   targets: [],
   listeners: [],      // Called with every new or ended exchange.
   lastId: 0,
@@ -160,7 +161,7 @@ function setTarget(host, behavior) {
 // registered targets.
 async function startAgain(servers = 3) {
   Object.assign(session, {
-    exchanges: [], open: new Map(), requests: new Map(), planned: new Map(), registered: new Set(), codes: new Map(), blocked: new Set(),
+    exchanges: [], open: new Map(), requests: new Map(), planned: new Map(), registered: new Set(), codes: new Map(), blocked: new Set(), withoutKey: new Map(),
     targets: NEW_TARGETS(), names: 0,
   });
   turn = 0;

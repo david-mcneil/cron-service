@@ -184,6 +184,7 @@
           "DELIVERY_IN_PROGRESS",
           "SCHEDULE_FINISHED",
           "KEY_OF_OTHER_TENANT",
+          "TENANT_HAS_KEYS",
           "TOO_MANY_REQUESTS",
           "SERVER_BUSY",
           "OUTCOME_UNKNOWN",
@@ -779,6 +780,16 @@
               }
             },
             "description": "Done"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "TENANT_HAS_KEYS, or what any call can get"
           },
           "default": {
             "content": {

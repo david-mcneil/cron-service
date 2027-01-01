@@ -73,6 +73,7 @@ pub enum Reason {
     DeliveryInProgress,
     ScheduleFinished,
     KeyOfOtherTenant,
+    TenantHasKeys,
     TooManyRequests,
     ServerBusy,
     OutcomeUnknown,
@@ -99,6 +100,7 @@ impl From<ServiceError> for ApiError {
             ServiceError::TooManyRuns(_) | ServiceError::TooManyStored => {
                 Self::Refused(Reason::TooManySchedules, error.to_string())
             }
+            ServiceError::TenantHasKeys => Self::Conflict(Reason::TenantHasKeys, error.to_string()),
             ServiceError::NotFound => Self::NotFound(error.to_string()),
             ServiceError::NameTaken => Self::Conflict(Reason::NameTaken, error.to_string()),
             ServiceError::TokenReused => Self::Conflict(Reason::TokenReused, error.to_string()),
@@ -346,7 +348,7 @@ mod tests {
             more: 1,
             limit: 10,
         };
-        let cases: [(u16, &str, Vec<ApiError>); 22] = [
+        let cases: [(u16, &str, Vec<ApiError>); 23] = [
             (
                 400,
                 "INVALID_REQUEST",
@@ -416,6 +418,11 @@ mod tests {
                 ],
             ),
             (409, "KEY_OF_OTHER_TENANT", vec![other_tenant]),
+            (
+                409,
+                "TENANT_HAS_KEYS",
+                vec![ServiceError::TenantHasKeys.into()],
+            ),
             (
                 429,
                 "TOO_MANY_REQUESTS",

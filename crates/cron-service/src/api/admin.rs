@@ -177,8 +177,8 @@ pub async fn list_schedules(
     api.list(&tenant, &read_query(query)?.parse()?).await
 }
 
-/// Stops a limited number of schedules. The caller goes on with the token in the
-/// answer until there is none.
+/// Stops a limited number of schedules of a tenant without API keys. The caller goes
+/// on with the token in the answer until there is none.
 pub async fn stop_schedules(
     State(api): State<Arc<Api>>,
     tenant: Tenant,
@@ -186,8 +186,8 @@ pub async fn stop_schedules(
 ) -> Result<Json<StopSchedulesBody>, ApiError> {
     let tenant = parse_tenant(tenant)?;
     let after = read_query(query)?.parse()?;
-    let stopped = api.service.stop_some(&tenant, after.as_ref()).await?;
-    Ok(Json(stopped.into()))
+    let stopped = api.service.stop_some(&api.keys, &tenant, after.as_ref());
+    Ok(Json(stopped.await?.into()))
 }
 
 fn parse_host(host: HostInPath) -> Result<Host, ApiError> {

@@ -18,6 +18,7 @@ use thiserror::Error;
 
 use self::allowances::Allowances;
 pub use self::allowances::Exceeded;
+use crate::api_keys::ApiKeys;
 use crate::clock::Clock;
 use crate::domain::{
     ClientToken, FirstRun, ListPosition, Listed, Name, Progress, Refusal, Request, RequestError,
@@ -77,6 +78,11 @@ pub enum ServiceError {
     CannotCancel(Refusal),
     #[error("the schedule cannot be updated: {0}")]
     CannotUpdate(Refusal),
+    #[error(
+        "the tenant still has an API key, with which it could create new schedules; remove its \
+         keys first, which each server notices within about a minute"
+    )]
+    TenantHasKeys,
     /// The operation may or may not have happened.
     #[error("the operation could not be completed; it is safe to repeat")]
     Unavailable(#[source] StorageError),
@@ -309,11 +315,18 @@ impl ScheduleService {
 
     /// Stops some of the schedules of a tenant, whatever they are doing: those
     /// after the position `after`. Attempts in progress may still arrive.
+    ///
+    /// The tenant must have none of the `keys` any more. Otherwise a program of it
+    /// that goes on would undo this, and the operator might not notice.
     pub async fn stop_some(
         &self,
+        keys: &ApiKeys,
         tenant: &Name,
         after: Option<&ListPosition>,
     ) -> Result<Stopped, ServiceError> {
+        if keys.has_any(tenant) {
+            return Err(ServiceError::TenantHasKeys);
+        }
         let page = self
             .list(tenant, &Listed::All, STOPPED_PER_CALL, after)
             .await?;
@@ -465,11 +478,13 @@ mod tests {
     use super::*;
     use crate::delivery::{AllowedAddresses, TargetNotAllowed, TargetPolicy};
     use crate::domain::{
-        HostAccess, MAX_AGE_SECONDS, MAX_INPUT_BYTES, MAX_RETRIES, MAX_URL_LENGTH, Recurrence,
-        RegisteredTarget, Registration, State,
+        HostAccess, KeyHash, MAX_AGE_SECONDS, MAX_INPUT_BYTES, MAX_RETRIES, MAX_URL_LENGTH,
+        Recurrence, RegisteredTarget, Registration, State,
     };
     use crate::host_rules::HostRules;
-    use crate::storage::{HostRuleStorage, TargetStorage, Trouble, TroubledStore, table_schema};
+    use crate::storage::{
+        ApiKeyStorage, HostRuleStorage, TargetStorage, Trouble, TroubledStore, table_schema,
+    };
     use crate::test_support::{name, name as test_name, seconds, test_request, test_targets_with};
 
     struct ManualClock(Mutex<Timestamp>);
@@ -994,6 +1009,10 @@ mod tests {
     #[tokio::test]
     async fn stopping_ends_every_schedule_of_the_tenant_and_no_other() {
         let (fixture, acme) = (Fixture::new(), name("acme"));
+        let keys = fixture.keys().await;
+        // Those of other tenants do not matter.
+        let others = keys.add(KeyHash::of("globex"), name("globex")).await;
+        assert!(others.is_ok());
         let create = async |tenant: &str, schedule: &str| {
             let request = test_request(seconds(1000));
             let (tenant, schedule) = (name(tenant), name(schedule));
@@ -1012,7 +1031,7 @@ mod tests {
 
         let (mut count, mut calls, mut next) = (0, 0, None);
         loop {
-            let stopped = fixture.service.stop_some(&acme, next.as_ref());
+            let stopped = fixture.service.stop_some(&keys, &acme, next.as_ref());
             let stopped = stopped.await.unwrap();
             (count, calls, next) = (count + stopped.count, calls + 1, stopped.next);
             if next.is_none() {
@@ -1026,7 +1045,7 @@ mod tests {
             let state = &schedule.progress.state;
             assert!(matches!(state, State::Canceled { .. }), "{schedule:?}");
         }
-        let again = fixture.service.stop_some(&acme, None).await;
+        let again = fixture.service.stop_some(&keys, &acme, None).await;
         assert_eq!(again.unwrap().count, 0);
         let other = fixture.service.get(&name("globex"), &name("a")).await;
         assert!(other.unwrap().progress.due_at().is_some());
@@ -1066,7 +1085,34 @@ mod tests {
         assert!(create("acme", MAX_RUNS_PER_DAY).await.is_ok());
     }
 
+    /// A program of the tenant could go on creating schedules.
+    #[tokio::test]
+    async fn a_tenant_with_an_api_key_cannot_be_stopped() {
+        let fixture = Fixture::new();
+        let keys = fixture.keys().await;
+        fixture.create(1000, None).await.unwrap();
+        let (acme, hash) = (name("acme"), KeyHash::of("key"));
+        keys.add(hash, acme.clone()).await.unwrap();
+        let stopped = fixture.service.stop_some(&keys, &acme, None).await;
+        assert_eq!(stopped, Err(ServiceError::TenantHasKeys));
+        let schedule = fixture.service.get(&acme, &name("a")).await.unwrap();
+        assert!(schedule.progress.finished_at().is_none());
+
+        keys.remove(&hash).await.unwrap();
+        let stopped = fixture.service.stop_some(&keys, &acme, None).await;
+        assert_eq!(stopped.unwrap().count, 1);
+    }
+
     impl Fixture {
+        /// The API keys in the same store.
+        async fn keys(&self) -> ApiKeys {
+            let storage = ApiKeyStorage::new(self.store.clone());
+            let random = Arc::new(Random::from_seed(1));
+            ApiKeys::load(storage, self.clock.clone(), random)
+                .await
+                .unwrap()
+        }
+
         /// Creates a schedule of the tenant `acme` that runs every so many minutes.
         async fn create_every(&self, minutes: usize, text: &str) -> Result<(), ServiceError> {
             let request = every(minutes);

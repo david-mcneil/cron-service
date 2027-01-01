@@ -80,6 +80,15 @@ impl ApiKeys {
         tenants.get(hash).cloned()
     }
 
+    /// Whether this server accepts a key of the tenant.
+    pub fn has_any(&self, tenant: &Name) -> bool {
+        self.parts.iter().any(|part| {
+            let tenants = part.tenants.read();
+            let tenants = tenants.unwrap_or_else(PoisonError::into_inner);
+            tenants.values().any(|owner| owner == tenant)
+        })
+    }
+
     /// Reads a key from the table.
     pub async fn get(&self, hash: &KeyHash) -> Result<Option<ApiKey>, StorageError> {
         self.storage.get(hash).await

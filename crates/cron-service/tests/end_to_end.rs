@@ -13,6 +13,9 @@ use cron_service::{Server, dev};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde_json::{Value, json};
 
+/// Of the key `dev`.
+const DEV_HASH: &str = "ef260e9aa3c673af240d17a2660480361a8e081d1ffeca2a5ed0e3219fc18567";
+
 struct TestServer {
     server: Server,
     url: String,
@@ -543,29 +546,38 @@ async fn an_operator_can_list_and_stop_the_schedules_of_a_tenant() {
     listed.sort();
     assert_eq!(listed, ["a", "b", "c"]);
     assert!(second["NextToken"].is_null());
+    let path = "/schedules?Since=2027-01-05T13:00:00";
+    let (status, _) = send(Method::GET, path, dev::API_KEY).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let path = "/admin/tenants/dev/schedules";
     let (status, all) = send(Method::GET, path, dev::ADMIN_KEY).await;
     assert_eq!((status, names(&all).len()), (StatusCode::OK, 3));
     let (status, _) = send(Method::DELETE, path, dev::API_KEY).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, refused) = send(Method::DELETE, path, dev::ADMIN_KEY).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["Reason"], "TENANT_HAS_KEYS");
+    for name in ["a", "b", "c"] {
+        assert_eq!(server.get(name).await["State"], "SCHEDULED");
+    }
+
+    let key = format!("{}/admin/keys/{DEV_HASH}", server.url);
+    let removed = server.client.delete(key).bearer_auth(dev::ADMIN_KEY).send();
+    assert_eq!(removed.await.unwrap().status(), StatusCode::NO_CONTENT);
     let (status, stopped) = send(Method::DELETE, path, dev::ADMIN_KEY).await;
     assert_eq!((status, stopped), (StatusCode::OK, json!({ "Stopped": 3 })));
-    for name in ["a", "b", "c"] {
-        assert_eq!(server.get(name).await["State"], "CANCELED");
+    let (_, all) = send(Method::GET, path, dev::ADMIN_KEY).await;
+    for schedule in all["Schedules"].as_array().unwrap() {
+        assert_eq!(schedule["State"], "CANCELED");
     }
     for (method, path) in [
         (Method::GET, "/admin/tenants/a%20b/schedules"),
         (Method::GET, "/admin/tenants/%FF/schedules"),
         (Method::DELETE, "/admin/tenants/dev/schedules?NextToken=x"),
         (Method::DELETE, "/admin/tenants/dev/schedules?State=FAILED"),
-        (Method::GET, "/schedules?Since=2027-01-05T13:00:00"),
     ] {
-        let key = match path.starts_with("/admin") {
-            true => dev::ADMIN_KEY,
-            false => dev::API_KEY,
-        };
-        let (status, _) = send(method, path, key).await;
+        let (status, _) = send(method, path, dev::ADMIN_KEY).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
     }
 }
