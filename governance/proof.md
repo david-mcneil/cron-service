@@ -42,7 +42,13 @@ A small loss of speed in one change is hard to see, and many of them add up.
 - What costs more than its use explains is changed, one thing at a time, and measured as in T-KIND-7. A change that makes no difference there is taken back.
 - The result replaces the one below, with its date. Whoever starts a change looks at the date, and reports when three months have passed.
 
-**Last done on 2026-12-31.** Reading the cron rule of a schedule built several sets for every event. With bits instead, an event takes 0.44 ms of processor time and not 0.50 (three runs each, with 20,000 events in two seconds). Most of the rest is calls to the store, HTTP and the work of Tokio. On DynamoDB Local, an event takes about 1.8 ms, and polling all shards takes a quarter of a core even without events. Most of both is in the client library of AWS. The machine did not let programs count cache misses, branches or waiting. A simulated processor (Cachegrind) counted 8 wrongly predicted branches for reading one rule, and 1,224 before.
+**Last done on 2027-01-01,** with the counters of the processor, for one server on four slow cores. Nothing in the service's own code stood out, so nothing was changed.
+
+- **In the load test,** with 20,000 events due at the same minute, an event takes about 0.3 ms of processor time. Allocating and freeing memory is 26% of it, the HTTP client 19%, the service's own code 20%, and Tokio 12%. Most of the rest is the store of the load test. There are 0.67 instructions per cycle, about 6,500 cache misses per event, and 3% of the branches are wrongly predicted. Only 14% of what the processor could do is useful work. It waits for data in 34%, for instructions in 31%, and 20% is lost to wrong predictions. No single function causes this.
+- **On DynamoDB Local,** an event takes about 0.7 ms, and polling all shards takes a quarter of a core even without events. The client library of AWS, with its HTTP calls, is 54% of the time under load, and the service's own code 13%.
+- **Another allocator was tried and not added.** With jemalloc in place of the one of the C library, the load test takes 19% less processor time, in three runs each. On DynamoDB Local it saves 8% of the cycles, and events do not arrive sooner. That is too little for a library in C that has to be built and kept up to date. It is worth another look if processor time decides how many servers are needed.
+
+The shares and counts leave out the time in the kernel, which could not be observed. The times include it. They cannot be compared with those of 2026-12-31, which were measured in another way.
 
 ## Rules for tests
 
