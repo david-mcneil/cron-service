@@ -31,6 +31,19 @@ GitHub runs all of these for every push to `main` and every pull request, and `c
 | T-KIND-10 | A rule about schedules, targets, API keys or hosts | A test that breaks the rule by calling the module itself, without HTTP |
 | T-KIND-11 | `crates/try-it`, or how a server is put together | `scripts/build-try-it-page.sh`, and every guide in the page run to its end |
 
+## From time to time
+
+A small loss of speed in one change is hard to see, and many of them add up.
+
+| ID | When | What |
+|---|---|---|
+| T-TIME-1 | Every three months, and before a release that changes the work for each event or each poll | A profile of the servers in the [load test](../README.md#tests), with nothing else running, and another on DynamoDB Local. A profile shows which functions use the processor. Where the machine can count them, it includes cache misses, wrongly predicted branches, and the time in which the processor waits for instructions or for data. |
+
+- What costs more than its use explains is changed, one thing at a time, and measured as in T-KIND-7. A change that makes no difference there is taken back.
+- The result replaces the one below, with its date. Whoever starts a change looks at the date, and reports when three months have passed.
+
+**Last done on 2026-12-31.** Reading the cron rule of a schedule built several sets for every event. With bits instead, an event takes 0.44 ms of processor time and not 0.50 (three runs each, with 20,000 events in two seconds). Most of the rest is calls to the store, HTTP and the work of Tokio. On DynamoDB Local, an event takes about 1.8 ms, and polling all shards takes a quarter of a core even without events. Most of both is in the client library of AWS. The machine did not let programs count cache misses, branches or waiting. A simulated processor (Cachegrind) counted 8 wrongly predicted branches for reading one rule, and 1,224 before.
+
 ## Rules for tests
 
 - **T-RULE-1.** The name of a test is a sentence that says what holds, such as `a_server_that_keeps_crashing_takes_no_shards_along`. An engineer can review the names without reading the tests.
