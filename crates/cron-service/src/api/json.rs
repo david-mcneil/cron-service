@@ -31,14 +31,14 @@ pub struct ScheduleRequestBody {
     schedule_expression_timezone: Option<String>,
     start_date: Option<String>,
     end_date: Option<String>,
-    #[serde(deserialize_with = "strict_json::object")]
+    #[serde(default, deserialize_with = "strict_json::object")]
     flexible_time_window: FlexibleTimeWindow,
     #[serde(deserialize_with = "strict_json::object")]
     target: TargetBody,
     client_token: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 struct FlexibleTimeWindow {
     #[serde(deserialize_with = "strict_json::word")]
@@ -47,9 +47,10 @@ struct FlexibleTimeWindow {
     maximum_window_in_minutes: Option<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 enum WindowMode {
+    #[default]
     Off,
     Flexible,
 }
@@ -58,7 +59,7 @@ enum WindowMode {
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 struct TargetBody {
     url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "strict_json::input")]
     input: String,
     #[serde(default, deserialize_with = "strict_json::object")]
     retry_policy: RetryPolicyBody,
@@ -622,6 +623,16 @@ mod tests {
         assert!(parse(&body).unwrap_err().contains("Without an end"));
         body["EndDate"] = json!("9999-12-29T23:59:00");
         parse(&body).unwrap();
+    }
+
+    #[test]
+    fn without_a_window_there_is_none() {
+        let mut body = valid();
+        body.as_object_mut().unwrap().remove("FlexibleTimeWindow");
+        let mut schedule = test_schedule("a");
+        schedule.request = parse(&body).unwrap().0;
+        let returned = serde_json::to_value(ScheduleBody::from(schedule)).unwrap();
+        assert_eq!(returned["FlexibleTimeWindow"], json!({ "Mode": "OFF" }));
     }
 
     #[test]

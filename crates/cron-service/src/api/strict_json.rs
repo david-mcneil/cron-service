@@ -29,6 +29,10 @@ pub fn read<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<
 }
 
 pub fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+    if body.is_empty() {
+        let message = "the request has no body, and needs one with a JSON object";
+        return Err(ApiError::Validation(message.to_owned()));
+    }
     let mut json = serde_json::Deserializer::from_slice(body);
     let parsed = object(&mut json).and_then(|parsed| json.end().map(|()| parsed));
     parsed.map_err(|error| ApiError::Validation(error.to_string()))
@@ -57,6 +61,32 @@ pub fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(json: D) -> Result
 /// `object`.
 pub fn word<'de, D: Deserializer<'de>, T: Deserialize<'de>>(json: D) -> Result<T, D::Error> {
     T::deserialize(String::deserialize(json)?.into_deserializer())
+}
+
+/// Reads the text that a target gets. Many callers want to send JSON and put it
+/// here as it is, so the error says how to do it. It is used like `object`.
+pub fn input<'de, D: Deserializer<'de>>(json: D) -> Result<String, D::Error> {
+    struct Input;
+
+    impl Visitor<'_> for Input {
+        type Value = String;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(
+                r#"Input to be a string, and JSON in it to be escaped, as in "{\"order\":42}","#,
+            )
+        }
+
+        fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<String, E> {
+            Ok(text.to_owned())
+        }
+
+        fn visit_string<E: serde::de::Error>(self, text: String) -> Result<String, E> {
+            Ok(text)
+        }
+    }
+
+    json.deserialize_string(Input)
 }
 
 #[cfg(test)]
@@ -104,6 +134,25 @@ mod tests {
             let error = error_of(&body).unwrap();
             assert!(error.contains("expected an object"), "{field}: {error}");
         }
+    }
+
+    #[test]
+    fn a_mistake_that_many_make_gets_help() {
+        let input = |input: Value| {
+            let target = json!({ "Url": "https://example.com/", "Input": input });
+            error_of(&json!({ "ScheduleExpression": "rate(1 hour)", "Target": target }))
+        };
+        assert_eq!(input(json!(r#"{"order":42}"#)), None);
+        for json in [json!({ "order": 42 }), json!([1]), json!(1), json!(null)] {
+            let error = input(json).unwrap();
+            let help = r#"expected Input to be a string, and JSON in it to be escaped, as in "{\"order\":42}","#;
+            assert!(error.contains(help), "{error}");
+        }
+
+        let Err(ApiError::Validation(error)) = parse::<ScheduleRequestBody>(b"") else {
+            panic!("an empty body was accepted");
+        };
+        assert!(error.contains("has no body"), "{error}");
     }
 
     #[test]

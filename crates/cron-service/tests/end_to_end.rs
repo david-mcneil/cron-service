@@ -328,10 +328,9 @@ async fn bad_requests_get_a_clear_answer() {
     assert_eq!(status(no_method).await, StatusCode::METHOD_NOT_ALLOWED);
 
     let url = format!("{}/schedules/a", server.url);
-    assert_eq!(
-        status(server.client.get(&url)).await,
-        StatusCode::UNAUTHORIZED
-    );
+    let no_key = server.client.get(&url).send().await.unwrap();
+    assert_eq!(no_key.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(no_key.headers()["www-authenticate"], "Bearer");
     assert_eq!(
         status(server.client.get(&url).bearer_auth("wrong")).await,
         StatusCode::UNAUTHORIZED

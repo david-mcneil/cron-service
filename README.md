@@ -30,7 +30,6 @@ cargo run -- dev
 ```sh
 curl localhost:8080/schedules/hello -H 'Authorization: Bearer dev' -d '{
   "ScheduleExpression": "at('$(date -u +%Y-%m-%dT%H:%M:00)')",
-  "FlexibleTimeWindow": { "Mode": "OFF" },
   "Target": { "Url": "http://localhost:8080/dev/inbox/hello", "Input": "{\"greeting\":\"hello\"}" }
 }'
 curl localhost:8080/schedules/hello -H 'Authorization: Bearer dev'   # its state
@@ -101,7 +100,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 - Unknown fields are errors, and so is a query on a call that takes none.
 - Every error has a [`Reason`](#errors) that a program can use.
 - **Status 429 means that a tenant sends too much,** or that a host has [been sent enough codes](#registering-a-target). With the default settings, each server takes 50 requests per second from a tenant, or 100 at once after a pause, and works on at most 100 of them at the same time. Status 503 means that the server is busy or could not reach its store. Both come with a `Retry-After` header: wait that many seconds, then repeat the request.
-- With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, it fires at the given time. An event created, or due for a retry, less than about two seconds ahead can start up to about a second late, because a poll has to find it first.
+- With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, or without a `FlexibleTimeWindow`, it fires at the given time. An event created, or due for a retry, less than about two seconds ahead can start up to about a second late, because a poll has to find it first.
 - `Input` has at most 64 KB. For the rate limit, creating or updating a schedule counts as one request for every 8 KB of it.
 - An event that fires late because its create call arrived late still gets its full `MaximumEventAgeInSeconds`.
 - Without a `RetryPolicy`, an event is attempted up to 11 times, spread over about 7 to 14 minutes plus the time that the attempts take. `MaximumRetryAttempts` can be up to 20.
