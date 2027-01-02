@@ -172,6 +172,37 @@ curl "$server/targets/confirm" -H "Authorization: Bearer $key" -d '{"Url":"https
 - Some services show nobody what they receive, so no code can be read there. An operator can [allow such a host](#allowing-and-blocking-hosts), and then no tenant has to register it.
 - `delivery.require_registered_targets = false` turns this off, as in development mode. Registering works there too, for trying it out.
 
+### Getting messages about failures
+
+A tenant that gives the service a URL is told there when an event fails or a run is missed, and does not have to ask for the list again and again. The URL has to belong to a [registered target](#registering-a-target).
+
+```sh
+curl -X PUT "$server/failure-messages" -H "Authorization: Bearer $key" -d '{"Url":"https://example.com/hooks/failures"}'
+```
+
+Each message is a POST that is [signed like an event](#checking-that-an-event-is-genuine):
+
+```json
+{
+  "Failures": [
+    {
+      "Name": "nightly-report",
+      "Reason": "FAILED",
+      "ScheduleTime": "2027-01-05T02:00:00.000Z",
+      "Attempts": 11,
+      "LastError": "the target answered with status 503"
+    }
+  ],
+  "HasMore": false
+}
+```
+
+- **It comes up to 3 minutes after the failure,** and the next one at least 5 minutes later. It names up to 20 schedules. If `HasMore` is `true`, `GET /schedules?State=FAILED` lists the others.
+- **`Reason`** is `FAILED` if the target did not accept the event, and `MISSED` if the service never sent it, for example because it was down. An event that was only late is no failure.
+- **A recurring schedule that keeps failing** is named about once a day. If it recovers and fails again, it is named again.
+- **If the URL does not accept a message,** the service tries again, at first after a minute and later once an hour. `GET /failure-messages` shows the error. The message that gets through names everything since the last one that did, up to 7 days back.
+- **While the whole service is down, it sends no messages.** If you have to know at once that an event did not come, use a monitor outside of the service that expects it.
+
 ### Errors
 
 An answer with an error has this body:
@@ -315,7 +346,7 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 | `.../dispatcher` | Finds due schedules, claims them and retries |
 | `.../delivery` | Makes one delivery attempt; decides which addresses are allowed |
 | `.../targets.rs` | Has tenants show that a target is theirs |
-| `.../failure_messages` | Where tenants want to be told of failures |
+| `.../failure_messages` | Tells tenants of their failures: where, when and what |
 | `.../signing.rs` | Signs what is sent to targets |
 | `crates/try-it` | [The page](#in-a-browser) that runs servers in a browser |
 
@@ -451,6 +482,7 @@ Logs go to standard error, as JSON from `serve` and as plain text from `dev`. `R
 
 - **`handled a request`** for each API request except those with an unknown path or an unsupported method, with the tenant if the key was valid, the method, path, status and duration. Of the calls that a server refuses (status 401, 429, or 503 with the reason `SERVER_BUSY`), it logs about one a second for each tenant, and one for all callers without a valid key. The metrics count all of them.
 - **`attempted delivery`** for each attempt, with the tenant, schedule, event ID, host of the target, attempt number, outcome, duration and error. The event ID is also sent to the target, so one ID finds the event on both sides.
+- **`sent a failure message`** for each message to a tenant about its failures, with the tenant, the host of its URL, how many failures it names, outcome and error.
 - **`the shards of this server changed`**, with the shards that it now has.
 - **`a tenant has more runs today than was agreed`**, with the tenant, once a day (in UTC). The agreed number is 10,000, and `api.max_runs_per_day` keeps the schedules of a tenant to it. A tenant can still go beyond it with one-time events, because new ones can follow as soon as others have finished. Nothing is refused then. Each server counts only the runs that it starts itself, so it does not notice a tenant that goes over the number on all servers together and on none alone.
 - **`an update left out runs that had not started`**, with the tenant, the schedule and how many.
@@ -476,6 +508,7 @@ Warnings are problems that the service handles itself, such as a store call that
 | An event did not arrive | `GET /schedules/{Name}`, then its `EventId` in the log | `SCHEDULED` with an error waits for the next attempt. `FAILED` has given up. `DELIVERED` means that the target answered with a status from 200 to 299. |
 | An event arrived twice | Both have the same event ID | This is possible after a crash, or when the outcome of an attempt could not be stored. The log has two lines `attempted delivery`, or a warning in place of one. Targets have to recognize repeats. |
 | Runs are missing: `cron_runs_left_out_total` grows | Its `reason` | `behind`: the service was down or late, and only the latest missed run is made up for. `update`: the caller changed the times. |
+| A tenant hears nothing of its failures | `GET /failure-messages` with its key, and the lines `sent a failure message` | Status 404: it has given no URL. `LastError`: its URL does not accept the messages. |
 | Callers get status 503 | `cron_store_call_seconds`, and the number of requests | The store fails, or more than `max_concurrent_requests` were in progress. |
 | Callers get status 429 | `tenant` in the lines `handled a request` | This tenant is over its limits, and the others are not affected. To end what it has scheduled, [stop it](#stopping-a-tenant). |
 | A line of level `ERROR` | Its text | It needs a person. Everything that the service handles itself is a warning. |
@@ -493,7 +526,7 @@ Earlier commits in this repository stored schedules, large inputs or API keys in
 
 ## Not included yet
 
-Listing the keys of a tenant, a limit on the runs of a tenant per day, a notification when an event fails, targets other than HTTP, and a new signing secret for a single tenant.
+Listing the keys of a tenant, targets other than HTTP, and a new signing secret for a single tenant.
 
 ## License
 

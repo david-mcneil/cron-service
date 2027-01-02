@@ -602,7 +602,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
   <li>A target has 5 seconds to answer. After that, the attempt counts as failed.</li>
   <li>An event gets up to 10 retries within an hour, unless the caller chooses other numbers.</li>
   <li>Some answers mean that a retry cannot help, such as status 404. The event then fails at once.</li>
-  <li>An event that has failed for good can be looked up for 7 days, with its last error.</li>
+  <li>An event that has failed for good can be looked up for 7 days, with its last error. The service can also <a href="#messages">send the tenant a message</a> about it.</li>
 </ul>
 <details class="ask">
   <summary><strong>Question.</strong> Which server has to remember that <code>reminder-17</code> needs another attempt in one second? <em>Show an answer</em></summary>
@@ -2014,6 +2014,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
     <a href="governance/decisions/due-index.md">the due index</a>,
     <a href="governance/decisions/delivery-slots.md">slots</a>,
     <a href="governance/decisions/giving-up.md">retries and missed runs</a>,
+    <a href="governance/decisions/failure-messages.md">messages about failures</a>,
     <a href="governance/decisions/shared-fleet.md">one fleet for all tenants</a> and
     <a href="governance/decisions/signing-secrets.md">signatures</a>.
   </li>
@@ -2065,6 +2066,11 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td>1</td>
       </tr>
       <tr>
+        <td>Failure message</td>
+        <td>What a tenant gets when events fail or runs are missed. It names the schedules.</td>
+        <td>3</td>
+      </tr>
+      <tr>
         <td>Fire time</td>
         <td>When an event should be sent for the first time. It lies within the window that the caller allows.</td>
         <td>1</td>
@@ -2073,6 +2079,11 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td>Lease</td>
         <td>The right of one server to poll one shard, for a limited time.</td>
         <td>4</td>
+      </tr>
+      <tr>
+        <td>Message setting</td>
+        <td>Where a tenant wants to get its failure messages, and up to when it has been told. One item in the table, or none.</td>
+        <td>3</td>
       </tr>
       <tr>
         <td>Poll</td>
@@ -2547,6 +2558,116 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
   A flexible window spreads such a peak.
   With DynamoDB, the limit of the due index also applies.
   <a href="scale.html">Scale</a> shows what load tests measured, and how the ceilings compare with the load that the service is built for.
+</p>
+<h3 id="messages">Stages 3 and 7: how a tenant learns of failures</h3>
+<p>
+  An event that fails, or a run that is missed, gets into the tenant’s list of failures.
+  A tenant that gives the service a URL, with <code>PUT /failure-messages</code>, also gets a <strong>failure message</strong> there.
+  It is a signed POST that names what has failed since the last message.
+</p>
+<p>
+  The messages are not stored anywhere.
+  The table holds one <strong>message setting</strong> for each tenant that wants them.
+  It has the URL, the moment up to which the tenant has been told, and, if something has failed since, a due time.
+  The due index lists the setting with this due time, as it lists schedules.
+  The server that finds it there makes a check: it reads the list of failures from that moment on, and sends one message about all of them.
+</p>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 300" style="min-width:860px" role="img" aria-label="Two failures shortly after 13:00 lead to one check at 13:02:10, which looks at everything up to 13:01:10 and sends one message. A third failure at 13:03:00 leads to a check at 13:07:10, five minutes after the first message. It looks at the time from 13:01:10 to 13:06:10 and sends a second message.">
+      <defs>
+        <marker id="arrow16" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
+        </marker>
+      </defs>
+      <path class="grid" d="M200 44V290"/>
+      <text class="d" x="200" y="34" text-anchor="middle">13:00</text>
+      <path class="grid" d="M305 44V290"/>
+      <text class="d" x="305" y="34" text-anchor="middle">13:01</text>
+      <path class="grid" d="M410 44V290"/>
+      <text class="d" x="410" y="34" text-anchor="middle">13:02</text>
+      <path class="grid" d="M515 44V290"/>
+      <text class="d" x="515" y="34" text-anchor="middle">13:03</text>
+      <path class="grid" d="M620 44V290"/>
+      <text class="d" x="620" y="34" text-anchor="middle">13:04</text>
+      <path class="grid" d="M725 44V290"/>
+      <text class="d" x="725" y="34" text-anchor="middle">13:05</text>
+      <path class="grid" d="M830 44V290"/>
+      <text class="d" x="830" y="34" text-anchor="middle">13:06</text>
+      <path class="grid" d="M935 44V290"/>
+      <text class="d" x="935" y="34" text-anchor="middle">13:07</text>
+      <path class="grid" d="M1040 44V290"/>
+      <text class="d" x="1040" y="34" text-anchor="middle">13:08</text>
+      <text class="h" x="20" y="71">Events of acme</text>
+      <text class="d" x="20" y="89">that fail for good</text>
+      <rect class="bad" x="202" y="58" width="14" height="32" rx="7"/>
+      <rect class="bad" x="228" y="58" width="14" height="32" rx="7"/>
+      <rect class="bad" x="508" y="58" width="14" height="32" rx="7"/>
+      <text class="h" x="20" y="131">Time that a</text>
+      <text class="h" x="20" y="149">check looks at</text>
+      <rect class="stay" x="160" y="118" width="161" height="32" rx="3"/>
+      <text class="d" x="240" y="139" text-anchor="middle">first check</text>
+      <rect class="stay" x="324" y="118" width="523" height="32" rx="3"/>
+      <text class="d" x="585" y="139" text-anchor="middle">second check</text>
+      <text class="h" x="20" y="191">Checks</text>
+      <path class="check" d="M410 178H437L447 194L437 210H410Z"/>
+      <path class="check" d="M935 178H962L972 194L962 210H935Z"/>
+      <text class="d" x="402" y="199" text-anchor="end">13:02:10</text>
+      <text class="d" x="927" y="199" text-anchor="end">13:07:10</text>
+      <text class="h" x="20" y="270">URL of acme</text>
+      <rect class="ext" x="348" y="248" width="160" height="34"/>
+      <text class="h" x="428" y="270" text-anchor="middle">told of 2 failures</text>
+      <rect class="ext" x="873" y="248" width="160" height="34"/>
+      <text class="h" x="953" y="270" text-anchor="middle">told of 1 failure</text>
+      <path class="w" d="M428 210V246" marker-end="url(#arrow16)"/>
+      <path class="w" d="M953 210V246" marker-end="url(#arrow16)"/>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-bad"/></svg>Event that fails for good</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-stay"/></svg>Part of the list of failures that a check reads</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-check"/></svg>Check, made by a server</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Failure message</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
+  </ul>
+  <figcaption>Three events of one tenant fail within three minutes. It gets two messages.</figcaption>
+</figure>
+<ul>
+  <li>
+    <strong>The due time is stored before the failure.</strong>
+    A server that is about to store a failure first makes sure that a check will follow.
+    If it crashes in between, the check finds nothing.
+    In the other order, the failure would be in the table and nobody would look for it.
+    This is the danger of stage 1 again.
+  </li>
+  <li>
+    <strong>A check leaves the last minute to the next one.</strong>
+    An index is a little behind the table, so a failure from that minute may not be in it yet.
+  </li>
+  <li>
+    <strong>Many failures cost little.</strong>
+    A check that is planned covers all failures of the next 30 seconds, and the server remembers this.
+    If 10,000 events fail at once, only the first of them on each server looks at the setting.
+    The message names 20 schedules and says that there are more.
+  </li>
+  <li>
+    <strong>A message that is not accepted is tried again</strong> after 1, 2, 4 minutes and so on, and after at most an hour.
+    Each time, the server reads the list anew, so the message that gets through also names what has failed in the meantime.
+  </li>
+  <li>
+    <strong>Messages use the delivery slots of their tenant.</strong>
+    A URL that hangs holds one of them for 5 seconds, as a target that hangs does.
+  </li>
+  <li>
+    <strong>A server that disappears during a check</strong> leaves a setting that is due again 30 seconds after the check began.
+    Another server then makes it once more.
+    If the message had already been sent, the tenant gets it twice.
+  </li>
+</ul>
+<p>
+  While all servers are down, no message can come, because the service itself sends them.
+  The first server that runs again finds the events that are too old by then, and the message names them as missed.
+  Why it works this way, and what else was considered, is in the <a href="governance/decisions/failure-messages.md">decision record</a>.
 </p>
 <h3 id="addresses">Stage 8: what is checked, and what cannot be</h3>
 <h4>Which addresses can be a target</h4>
@@ -3873,6 +3994,22 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         </td>
       </tr>
       <tr>
+        <td>All servers are down</td>
+        <td>
+          Nothing is sent, and the API does not answer.
+          There are no metrics and no failure messages either, so only a monitor outside of the service notices.
+        </td>
+        <td>
+          When a server runs again, it sends what is not too old.
+          Of a recurring schedule, it makes up for the latest run only.
+          The rest gets into the lists of failures as <code>MISSED</code>, and tenants get messages.
+        </td>
+        <td>
+          <strong>Events that pass their maximum age in the meantime are never sent.
+          The default is one hour.</strong>
+        </td>
+      </tr>
+      <tr>
         <td>A server is stopped for a deploy</td>
         <td>None. Events start on time.</td>
         <td>
@@ -3925,6 +4062,18 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td></td>
       </tr>
       <tr>
+        <td>The index of failures lags</td>
+        <td>The list of failures is behind by the same amount.</td>
+        <td>A check for messages leaves out the last minute, and the next one looks at it.</td>
+        <td>If the index is more than about a minute behind, a message can miss a failure. The list still gets it.</td>
+      </tr>
+      <tr>
+        <td>A tenant’s URL for messages fails</td>
+        <td><code>GET /failure-messages</code> shows the error, and <code>cron_failure_messages_total</code> counts it as <code>retried</code>.</td>
+        <td>Tries again after 1, 2, 4 minutes and so on, and after at most an hour. The message that gets through names everything since the last one that did.</td>
+        <td>The tenant does not know until the URL works again, unless it looks.</td>
+      </tr>
+      <tr>
         <td>A target fails</td>
         <td>
           Retries wait up to 1, 2, 4, 8 seconds and so on, with a limit of 5 minutes.
@@ -3933,7 +4082,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td>
           Stops after the allowed attempts.
           The failed event stays in the table for 7 days, and <code>GET /schedules?State=FAILED</code> lists it with its last error.
-          Nobody is notified.
+          A tenant that has given a URL for messages is <a href="#messages">told</a>.
         </td>
         <td>
           <strong>By default an event fails after 11 attempts, which is 7 to 14 minutes of waiting.</strong>

@@ -10,7 +10,8 @@ The tables below have one line for each decision. One that is hard to change, or
 |---|---|---|
 | [Delivery slots](decisions/delivery-slots.md) | Proposed | D-ENG-8, D-ENG-9, D-AGT-4 |
 | [The due index is the queue](decisions/due-index.md) | Proposed | D-AGT-2 |
-| [Missed runs, retries and giving up](decisions/giving-up.md) | Proposed | D-AGT-3, D-GAP-4 |
+| [Missed runs, retries and giving up](decisions/giving-up.md) | Proposed | D-AGT-3 |
+| [Messages about failures](decisions/failure-messages.md) | Accepted | D-ENG-14, D-GAP-10 |
 | [At least once](decisions/at-least-once.md) | Proposed | D-AGT-1 |
 | [One fleet and one table](decisions/shared-fleet.md) | Proposed | D-GAP-5, D-GAP-6 |
 | [Signing secrets](decisions/signing-secrets.md) | Proposed | D-AGT-10, D-GAP-3 |
@@ -32,6 +33,7 @@ The tables below have one line for each decision. One that is hard to change, or
 | D-ENG-11 | The license is MIT. | |
 | D-ENG-12 | The number of schedules with work left is limited for each tenant. | L-API-7 does this too, because every schedule counts for at least one run. A tenant cannot fill the table with schedules for later. |
 | D-ENG-13 | One process takes calls of the API and sends events, unless it is told to do only one of the two. | B-OPS-10. All that the two have to tell each other goes through the table. |
+| D-ENG-14 | A tenant can give one URL, and the service sends messages about failures there. It makes them from the list of failures and does not store them. | B-DEL-10 and B-DEL-11. A tenant need not ask all the time, and thousands of failures make few messages. |
 | D-AGT-8 | Rules for hosts are in the table and take effect within about a minute. They are not in the configuration, and not read for each attempt. | Blocking a host needs no restart, and no attempt waits for the table. |
 | D-AGT-12 | Hosts that the operator allows need no registration. | Services that show nobody what they receive can be used. Every tenant can use every URL there. |
 
@@ -60,9 +62,9 @@ These were made while building, and explained in the documents. An engineer shou
 |---|---|---|
 | D-GAP-1 | A target is confirmed once, and removing it does not stop schedules. | Events keep going to a URL that somebody else runs by now. |
 | D-GAP-3 | A single tenant cannot get a new signing secret. | A leaked secret is good until the key of the service is replaced for everybody. |
-| D-GAP-4 | Nobody is told when an event fails. | Tenants have to ask for failed schedules. |
 | D-GAP-5 | All tenants share all servers, shards and one table. | A fault can reach everybody. There are no cells and no shuffle sharding. |
 | D-GAP-6 | The service runs in one region. | It stops if the region is lost. |
 | D-GAP-9 | Anybody who can reach a server can hold its connections without an API key, for as long as L-FIX-30 says. | Callers of that server wait once L-API-5 is reached. Events are not affected. Whatever is in front of the service has to prevent it. |
+| D-GAP-10 | While all servers are down, nobody is told that events are not sent. | Tenants learn of it when a server runs again. Whoever has to know at once needs a monitor outside of the service. |
 
-"Accepted" means that the gap is known and documented. No engineer has formally accepted these yet. A number that is missing belonged to a gap that was closed: there was no list of blocked hosts, and now there is one, B-SEC-5. The numbers of schedules with work left and of finished ones had no limit, and now they have L-API-7 and L-API-8.
+"Accepted" means that the gap is known and documented. No engineer has formally accepted these yet. A number that is missing belonged to a gap that was closed: there was no list of blocked hosts, and now there is one, B-SEC-5. Nobody was told when an event failed, and now a tenant can be, B-DEL-10. The numbers of schedules with work left and of finished ones had no limit, and now they have L-API-7 and L-API-8.
