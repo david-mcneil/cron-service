@@ -42,3 +42,12 @@ unreachable = "warn"
 # take minutes.
 [profile.test]
 opt-level = 1
+
+# Less debug information, so that builds are faster and much smaller. Panics and
+# backtraces still name the line in our code. To see the values of variables in a
+# debugger, build with `CARGO_PROFILE_DEV_DEBUG=full`.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
