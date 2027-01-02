@@ -261,6 +261,13 @@ impl Pauses {
         }
     }
 
+    /// The targets that have a paused endpoint.
+    #[cfg(feature = "try-it")]
+    pub fn targets(&self) -> impl Iterator<Item = &DueTarget> {
+        let paused = self.targets.iter().filter(|(_, paths)| paths.paused > 0);
+        paused.map(|(target, _)| target)
+    }
+
     /// Until when an event could not start because of the last pause of its endpoint, as
     /// long as that is remembered.
     pub fn held_until(&self, due: &DueItem) -> Option<Timestamp> {

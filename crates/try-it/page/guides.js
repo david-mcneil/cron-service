@@ -9,6 +9,7 @@ const at = time => `<b>${clockTime(time)}</b>`;
 const seconds = milliseconds => `${(milliseconds / 1000).toFixed(milliseconds < 10000 ? 1 : 0)} s`;
 const server = number => `server ${number + 1}`;
 const eventsOf = name => session.exchanges.filter(e => e.kind === "event" && e.schedule === name);
+const toMail = () => session.exchanges.filter(e => e.kind === "event" && new URL(e.url).host === "mail.example" && e.schedule);
 const stored = name => session.view.schedules.find(s => s.name === name);
 const list = items => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 const lateness = milliseconds => milliseconds < 1 ? "exactly at its time" : `${milliseconds} milliseconds after its time`;
@@ -218,6 +219,53 @@ const GUIDES = [
         then: () => p(
           `A target has 5 seconds to answer. Then the server gives up the attempt. When 5 different events have failed, the server <b>pauses</b> mail.example. From then on one event at a time tries it, less and less often, and the others wait.`,
           `Click mail.example and choose <b>accepts it</b>. All of them arrive, at the latest about a minute after that.`),
+      },
+    ],
+  },
+  {
+    when: "many events wait for a target that is down",
+    span: "15 min",
+    steps: [
+      {
+        mark: ["#target-mail-example", "#times"],
+        run: async kept => {
+          setTarget("mail.example", "silent"); Object.assign(kept, once());
+          for (let n = 1; n <= 100; n++) await createSchedule({ tenant: "acme", name: `mail-${n}`, when: kept.when, url: urlOf("mail.example") });
+        },
+        then: kept => p(
+          `mail.example takes requests and never answers them. acme has 100 events for it at ${at(kept.due)}.`,
+          `Each event can have 11 attempts within about 15 minutes. If every event used them, mail.example would get 1,100 requests, and none of them would help.`),
+      },
+      {
+        mark: ["#target-mail-example", "#servers", "#times"],
+        say: () => p(`The clock runs until all servers have noticed that mail.example is down.`),
+        run: async kept => {
+          const isPaused = () => session.view.servers.every(s => s.paused.some(([, host]) => host === "mail.example"));
+          await runUntil(() => isPaused() || hasPassed(kept.due + 60000)(), 10); setRunning(false); kept.first = toMail().length;
+        },
+        then: kept => p(
+          `The servers sent ${kept.first} requests at first, because each of them makes up to 10 at once to one target of a tenant.`,
+          `When 5 different events have failed in a row, a server <b>pauses</b> the target. From now on it lets one event at a time try whether mail.example works again: after about 5 seconds, then 10, 20 and 40, and then once a minute. The other events wait and use up no attempts.`),
+      },
+      {
+        mark: ["#times", "#messages"],
+        run: async kept => { await runUntil(hasPassed(kept.due + 600000), 60); setRunning(false); kept.sent = toMail().length; },
+        then: kept => p(
+          `mail.example has been down for 10 minutes, and has got ${kept.sent} requests in all. Each of the three servers finds out for itself and makes its own tries, so that none has to ask another.`,
+          `A pause is for one tenant and one path. Another path at mail.example would get its events as usual, and so would another tenant.`),
+      },
+      {
+        mark: ["#target-mail-example", "#times"],
+        run: async kept => {
+          setTarget("mail.example", "ok"); kept.works = session.view.now;
+          const isDone = () => session.view.schedules.filter(s => s.name.startsWith("mail-")).every(s => s.state === "delivered");
+          await runUntil(() => isDone() || hasPassed(kept.works + 300000)(), 60); setRunning(false);
+          kept.delivered = session.view.schedules.filter(s => s.name.startsWith("mail-") && s.state === "delivered").length;
+          kept.took = session.view.now - kept.works;
+        },
+        then: kept => p(
+          `mail.example works again, and ${kept.delivered === 100 ? "all 100" : kept.delivered} events have arrived. The last one came ${seconds(kept.took)} later. On each server, the first event that was accepted ended the pause, and the others followed at once.`,
+          `An event waits like this until it is older than its caller allows, by default one hour. Then it fails, and acme can be told of that.`),
       },
     ],
   },

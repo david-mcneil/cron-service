@@ -177,6 +177,11 @@ impl Backlog {
         self.pauses.paused()
     }
 
+    #[cfg(feature = "try-it")]
+    pub fn paused_targets(&self) -> Vec<DueTarget> {
+        self.pauses.targets().cloned().collect()
+    }
+
     /// Whether the event of a schedule that a poll found waits for this server to
     /// attempt it. If not, it is being delivered, or was a moment ago, or its endpoint is
     /// paused.

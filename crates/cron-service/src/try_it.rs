@@ -13,6 +13,7 @@ use axum::Router;
 use kv::{KvStore, MAX_INTEGER};
 use serde::Serialize;
 use tokio::runtime::Handle;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -23,7 +24,9 @@ use crate::domain::{KeyHash, Listed, Name, Schedule, State, Timestamp};
 use crate::metrics::Metrics;
 use crate::parts::{Outside, Parts};
 use crate::random::Random;
-use crate::storage::{DueItem, LeaseStorage, SHARD_COUNT, ScheduleStorage, StorageError};
+use crate::storage::{
+    DueItem, DueTarget, LeaseStorage, SHARD_COUNT, ScheduleStorage, StorageError,
+};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -57,6 +60,7 @@ pub struct SimulatedServer {
     id: String,
     router: Router,
     metrics: Metrics,
+    paused_targets: watch::Receiver<Vec<DueTarget>>,
     dispatcher: JoinHandle<()>,
     others: [JoinHandle<()>; 2],
     stop: CancellationToken,
@@ -99,6 +103,7 @@ impl SimulatedServer {
             id: parts.dispatcher.server_id().to_string(),
             router: parts.router,
             metrics,
+            paused_targets: parts.dispatcher.paused_targets(),
             dispatcher: tokio::spawn(parts.dispatcher.run(stop.clone())),
             others: [
                 tokio::spawn(parts.keys.run(stop.clone())),
@@ -123,6 +128,16 @@ impl SimulatedServer {
             waiting: self.metrics.waiting.get(),
             delivering: self.metrics.slots_in_use.get(),
         }
+    }
+
+    /// The targets that have an endpoint to which this server sends only one event now
+    /// and then, as pairs of a tenant and a host.
+    pub fn paused(&self) -> Vec<(String, String)> {
+        let targets = self.paused_targets.borrow();
+        let pairs = targets.iter();
+        pairs
+            .map(|target| (target.tenant.to_string(), target.host.clone()))
+            .collect()
     }
 
     /// Asks the server to stop once the others have its shards. That takes a

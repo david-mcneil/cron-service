@@ -58,6 +58,8 @@ use crate::failure_messages::{Covered, FailureMessages};
 use crate::metrics::Metrics;
 use crate::random::Random;
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
+#[cfg(feature = "try-it")]
+use crate::storage::DueTarget;
 use crate::storage::{LeaseStorage, MessageSettingStorage, ScheduleStorage};
 
 use attempts::Attempts;
@@ -199,6 +201,9 @@ pub struct Dispatcher {
     delivery_slots: Arc<Semaphore>,
     clock: Arc<dyn Clock>,
     metrics: Metrics,
+    /// For the try-it page, which shows them.
+    #[cfg(feature = "try-it")]
+    paused_targets: watch::Sender<Vec<DueTarget>>,
 }
 
 impl Dispatcher {
@@ -259,6 +264,8 @@ impl Dispatcher {
             settings,
             clock,
             metrics,
+            #[cfg(feature = "try-it")]
+            paused_targets: watch::Sender::default(),
         }
     }
 
@@ -266,6 +273,12 @@ impl Dispatcher {
     #[cfg(feature = "try-it")]
     pub fn server_id(&self) -> &ServerId {
         self.leases.id()
+    }
+
+    /// The targets that have a paused endpoint, for as long as this server runs.
+    #[cfg(feature = "try-it")]
+    pub fn paused_targets(&self) -> watch::Receiver<Vec<DueTarget>> {
+        self.paused_targets.subscribe()
     }
 
     /// Runs until `stop` is canceled, and then until the other servers have
@@ -282,6 +295,8 @@ impl Dispatcher {
             delivery_slots,
             clock,
             metrics,
+            #[cfg(feature = "try-it")]
+            paused_targets,
         } = self;
         let (held_sender, mut held_leases) = watch::channel(HeldShards::default());
 
@@ -314,6 +329,8 @@ impl Dispatcher {
                 metrics.waiting.set(backlog.len() as i64);
                 let paused = backlog.paused_endpoints();
                 metrics.paused_endpoints.set(paused as i64);
+                #[cfg(feature = "try-it")]
+                paused_targets.send_replace(backlog.paused_targets());
 
                 // With no slot free, only the end of a delivery can start the
                 // next one. Not looking then matters when many tenants wait.

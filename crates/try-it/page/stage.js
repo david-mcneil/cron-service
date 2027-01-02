@@ -62,7 +62,9 @@ function serverText(number) {
 
 function targetText({ host, url, behavior }) {
   if (session.blocked.has(host)) return "blocked by the operator";
-  return TENANTS.some(tenant => isRegistered(tenant, url)) ? BEHAVIORS[behavior].state : "not registered yet";
+  if (!TENANTS.some(tenant => isRegistered(tenant, url))) return "not registered yet";
+  const running = session.view.servers.filter(s => s.state === "runs"), paused = running.filter(s => s.paused.some(([, paused]) => paused === host));
+  return BEHAVIORS[behavior].state + (paused.length ? `<br>paused by ${paused.length} of ${running.length} servers` : "");
 }
 
 let sample = { at: 0, reads: 0, writes: 0, text: "" };

@@ -93,6 +93,8 @@ pub struct ServerView {
     pub id: String,
     pub state: ServerState,
     pub load: Load,
+    /// Pairs of a tenant and a host with a path that keeps failing.
+    pub paused: Vec<(String, String)>,
     pub reads: u64,
     pub writes: u64,
 }
@@ -288,6 +290,7 @@ impl World {
                 id: server.server.id().to_owned(),
                 state: server.state,
                 load: server.server.load(),
+                paused: server.server.paused(),
                 reads,
                 writes,
             }
