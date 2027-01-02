@@ -1,8 +1,8 @@
 # Decision: delivery slots
 
-**Status:** proposed on 2027-01-01 by an agent. An engineer approved the proposed changes 2 to 4 on 2027-01-02. The rest is not accepted yet.
+**Status:** proposed on 2027-01-01 by an agent. An engineer approved the proposed changes 2 to 4 on 2027-01-02, and decided on the same day against a limit for all slow targets together (D-ENG-17). The rest is not accepted yet.
 
-**Statements it concerns:** L-DEL-1 to L-DEL-5, L-FIX-32, L-FIX-33, B-TIME-1, B-TEN-2 to B-TEN-4, P-REL-10, P-REL-11, D-ENG-8, D-ENG-9, D-AGT-4.
+**Statements it concerns:** L-DEL-1 to L-DEL-5, L-FIX-32, L-FIX-33, B-TIME-1, B-TEN-2 to B-TEN-4, P-REL-10, P-REL-11, D-ENG-8, D-ENG-9, D-ENG-17, D-AGT-4.
 
 ## The problem
 
@@ -70,7 +70,7 @@ Seconds after the full minute until events for **healthy** targets had started:
 
 Every run of a healthy target was attempted in all of these.
 
-A trial that is not in the repository also had a limit for slow targets, which are those whose last attempt took more than 2 seconds: together they can use at most 1,000 of the 4,000 slots. With 10% of hanging targets and a timeout of 10 seconds, the last event then started after 6 seconds in place of 26. About a quarter of the hanging targets got no attempt in their minute. Such a limit helps only from the second minute on, because a server has to see a slow answer first.
+A trial that is not in the repository also had a limit for slow targets, which are those whose last attempt took more than 2 seconds: together they can use at most 1,000 of the 4,000 slots. With 10% of hanging targets and a timeout of 10 seconds, the last event then started after 6 seconds in place of 26. About a quarter of the hanging targets got no attempt in their minute. Such a limit helps only from the second minute on, because a server has to see a slow answer first. It will not be built: with 10,000 slots and a timeout of 5 seconds, the last event starts after 3.3 seconds without it.
 
 Only targets that hang cost this much. A refused connection or an error status ends the delivery at once.
 
@@ -123,7 +123,6 @@ Turns go by the name of the tenant. In a trial with healthy targets and nothing 
 
 - Events for healthy targets beside hanging ones over real HTTP, and anything of this on DynamoDB.
 - The memory of a server that also looks up names, uses DynamoDB or has a full backlog.
-- 20% of hanging targets with a limit for slow ones. That run reached its time limit, because the trial version looks at every waiting tenant each time. A real version must not.
 
 ## What tenants and targets notice
 
@@ -143,7 +142,7 @@ Turns go by the name of the tenant. In a trial with healthy targets and nothing 
 | Approach | What it would improve | Why it is not chosen |
 |---|---|---|
 | More slots, and a shorter timeout | Many slow targets together: 20% of hanging targets cost nothing noticeable | **Done on 2027-01-02.** Targets that need 5 to 10 seconds have to answer 202 first. |
-| A limit for all slow targets together | The same, for longer outages and larger shares | Kept for later. It does nothing in the first minute. [Pauses](pausing-endpoints.md) do a part of this since 2027-01-02, for paths with several events. |
+| A limit for all slow targets together | The same, for longer outages and larger shares | **Decided against on 2027-01-02.** More slots and a shorter timeout do more. It would do nothing in the first minute, leave some of the slow targets without an attempt, and make a server behave differently after what it has seen. [Pauses](pausing-endpoints.md) do a part of this since 2027-01-02, for paths with several events. |
 | A concurrency or a rate that the tenant chooses for its target | 10 would no longer have to fit everybody. Cloud Tasks and EventBridge API destinations have such a setting. | Another setting to understand, and nobody has asked. Good if tenants do. |
 | Limits that adapt to each target | No number to choose | Hard to predict and to test. [limits.md](../limits.md) says that no limit adapts to load, so the worst case is known in advance. |
 | Letting a tenant use free slots of others | Faster bursts | The slots come back only after up to 5 seconds if the target hangs, and the target gets a load that nobody agreed to. |
@@ -161,7 +160,7 @@ Turns go by the name of the tenant. In a trial with healthy targets and nothing 
 
 ## When to look at this again
 
-- `cron_delivery_slots_in_use` stays above half of `delivery_slots` for 5 minutes in normal operation. Then add the limit for slow targets.
+- `cron_delivery_slots_in_use` stays above half of `delivery_slots` for 5 minutes in normal operation. Then add servers, and look at the four limits again.
 - Several tenants ask for more, or for fewer, deliveries at once. Then let them choose.
 - There are more than ten servers, so that a target gets 100 deliveries at once.
 

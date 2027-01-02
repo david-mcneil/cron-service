@@ -8,7 +8,7 @@ The tables below have one line for each decision. One that is hard to change, or
 
 | Record | Status | Decisions |
 |---|---|---|
-| [Delivery slots](decisions/delivery-slots.md) | Proposed | D-ENG-8, D-ENG-9, D-AGT-4 |
+| [Delivery slots](decisions/delivery-slots.md) | Proposed | D-ENG-8, D-ENG-9, D-ENG-17, D-AGT-4 |
 | [The due index is the queue](decisions/due-index.md) | Proposed | D-AGT-2 |
 | [Missed runs, retries and giving up](decisions/giving-up.md) | Proposed | D-AGT-3 |
 | [Messages about failures](decisions/failure-messages.md) | Accepted | D-ENG-14, D-GAP-10 |
@@ -37,6 +37,7 @@ The tables below have one line for each decision. One that is hard to change, or
 | D-ENG-14 | A tenant can give one URL, and the service sends messages about failures there. It makes them from the list of failures and does not store them. | B-DEL-10 and B-DEL-11. A tenant need not ask all the time, and thousands of failures make few messages. |
 | D-ENG-15 | A server pauses an endpoint when several events in a row have failed there. A pause is for one tenant and one path, and every server decides by itself. | B-DEL-12. A target that is down gets few requests, and its events outlast a longer outage. Another path at the same host may belong to a program that works. |
 | D-ENG-16 | A server does not stop or give up its shards because targets fail. Somebody outside compares the servers and replaces one. | P-REL-4. A server cannot tell on which side the trouble is. Several that share a cause, such as a name server, would all step back at once and leave their work to a few. Until a server is replaced, another one makes the next attempt of its events. |
+| D-ENG-17 | Slow targets get no limit of their own, beside those for a server, a tenant, a target and a host. | With 10,000 slots and a timeout of 5 seconds, 20% of hanging targets cost the others little. Such a limit would depend on what a server has seen before, and would do nothing in the first minute. |
 | D-AGT-8 | Rules for hosts are in the table and take effect within about a minute. They are not in the configuration, and not read for each attempt. | Blocking a host needs no restart, and no attempt waits for the table. |
 | D-AGT-12 | Hosts that the operator allows need no registration. | Services that show nobody what they receive can be used. Every tenant can use every URL there. |
 
