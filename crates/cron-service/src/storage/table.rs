@@ -7,14 +7,14 @@
 //!
 //! | Item | Partition key | Sort key | Attributes |
 //! |---|---|---|---|
-//! | Schedule | `schedule~<tenant>~<name>` | `schedule` | `tenant`, `createdAt`, `state`, `targetHost`, `dueShard`, `dueAt`, `unfinishedSince`, `runsPerDay`, `failedOrder`, `expiresAt`, `schedule`, `progress`, `inputKey` |
+//! | Schedule | `schedule~<tenant>~<name>` | `schedule` | `tenant`, `createdAt`, `state`, `targetHost`, `pathHash`, `dueShard`, `dueAt`, `unfinishedSince`, `runsPerDay`, `failedOrder`, `expiresAt`, `schedule`, `progress`, `inputKey` |
 //! | Input | `input~<tenant>~<name>` | `input<schedule id>`, and after an update `input<schedule id>t<time>` | `input`, `expiresAt` |
 //! | Shard lease | `servers` | `shard<shard>` | `leaseOwner`, `leaseUntil` |
 //! | Running server | `servers` | `server<server id>` | `runningSince`, `leaseUntil` |
 //! | API key | `api-keys~<first digit>` | the hash of the key | `keyTenant`, `createdAt` |
 //! | Registered target | `targets~<tenant>` | the hash of the URL | `targetUrl`, `createdAt`, `codeHash`, `expiresAt` |
 //! | Rule for a host | `hosts` | the hash of the host | `host`, `hostAccess`, `createdAt` |
-//! | Message setting | `failure-messages~<tenant>` | `setting` | `targetUrl`, `targetHost`, `createdAt`, `dueShard`, `dueAt`, `progress` |
+//! | Message setting | `failure-messages~<tenant>` | `setting` | `targetUrl`, `targetHost`, `pathHash`, `createdAt`, `dueShard`, `dueAt`, `progress` |
 //!
 //! What an item of each kind is for:
 //!
@@ -72,11 +72,12 @@ pub const UNFINISHED_INDEX: &str = "unfinished";
 /// each of them.
 pub mod attribute {
     /// What a schedule cannot be delivered or listed without.
-    pub const OF_EVERY_SCHEDULE: [&str; 7] = [
+    pub const OF_EVERY_SCHEDULE: [&str; 8] = [
         TENANT,
         CREATED_AT,
         STATE,
         TARGET_HOST,
+        PATH_HASH,
         DUE_SHARD,
         SCHEDULE,
         PROGRESS,
@@ -97,6 +98,9 @@ pub mod attribute {
     /// The host that the event or the failure message goes to. The due index carries it, so that a server
     /// can apply the limit for each target before it reads the schedule.
     pub const TARGET_HOST: &str = "targetHost";
+    /// A short hash of the path of that URL, without its query. The due index carries it
+    /// too, so that a server can leave out the events for an endpoint that it has paused.
+    pub const PATH_HASH: &str = "pathHash";
     /// The shard of the due index that the schedule or the message setting is in.
     pub const DUE_SHARD: &str = "dueShard";
     /// When a server has to look at the item next. For a schedule, it stays the same during an
@@ -158,6 +162,7 @@ pub fn table_schema(table_name: &str) -> TableSchema {
         (attribute::STATE, String),
         (attribute::CREATED_AT, Integer),
         (attribute::TARGET_HOST, String),
+        (attribute::PATH_HASH, String),
         (attribute::DUE_SHARD, Integer),
         (attribute::DUE_AT, Integer),
         (attribute::UNFINISHED_SINCE, Integer),
@@ -184,7 +189,10 @@ pub fn table_schema(table_name: &str) -> TableSchema {
                 name: DUE_INDEX.to_owned(),
                 partition_attribute: attribute::DUE_SHARD.to_owned(),
                 sort_attribute: attribute::DUE_AT.to_owned(),
-                included_attributes: vec![attribute::TARGET_HOST.to_owned()],
+                included_attributes: vec![
+                    attribute::TARGET_HOST.to_owned(),
+                    attribute::PATH_HASH.to_owned(),
+                ],
             },
             IndexSchema {
                 name: FAILED_INDEX.to_owned(),

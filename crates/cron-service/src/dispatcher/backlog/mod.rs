@@ -429,6 +429,7 @@ mod tests {
                 tenant: name(tenant),
                 host: "one.example".to_owned(),
             },
+            path_hash: "a".to_owned(),
             shard: 0,
         }
     }

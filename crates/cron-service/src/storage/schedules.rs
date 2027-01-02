@@ -308,7 +308,7 @@ fn key_of_input(item: &StoredItem) -> Result<Option<Key>, StorageError> {
 #[cfg(test)]
 mod tests {
 
-    use super::super::encoding::shard_of;
+    use super::super::encoding::{path_hash, shard_of};
     use super::super::keys::input_key;
     use super::super::test_support::*;
     use super::*;
@@ -325,6 +325,7 @@ mod tests {
                 tenant: schedule.tenant.clone(),
                 host: "example.com".to_owned(),
             },
+            path_hash: path_hash(&schedule.request.target.url),
             due_at: seconds(due_at),
             shard: shard_of(&schedule.tenant, &schedule.name),
         }

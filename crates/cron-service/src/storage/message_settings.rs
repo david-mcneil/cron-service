@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use kv::{Condition, KvStore, StoredItem, Version};
 
-use super::encoding::unreadable;
+use super::encoding::{path_hash, unreadable};
 use super::guard::GuardedStore;
 use super::keys::message_setting_key as key_of;
 use super::{StorageError, attribute, to_attributes};
@@ -62,6 +62,7 @@ impl MessageSettingStorage {
             let host = host_and_port(&setting.url);
             attributes.extend(to_attributes([
                 (attribute::TARGET_HOST, host.into()),
+                (attribute::PATH_HASH, path_hash(&setting.url).into()),
                 (attribute::DUE_SHARD, i64::from(shard).into()),
                 (attribute::DUE_AT, due_at.as_millis().into()),
             ]));

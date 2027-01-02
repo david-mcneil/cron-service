@@ -2989,7 +2989,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
       <text class="d" x="250" y="281" text-anchor="start">failedOrder once it or a run has failed</text>
       <text class="m" x="60" y="302" text-anchor="start">createdAt</text>
       <text class="d" x="250" y="302" text-anchor="start">stays the same after an update</text>
-      <text class="m" x="60" y="323" text-anchor="start">targetHost</text>
+      <text class="m" x="60" y="323" text-anchor="start">targetHost, pathHash</text>
       <text class="d" x="250" y="323" text-anchor="start">copied to the due index</text>
       <path class="rec" d="M44 360H484L496 372V472H44Z"/>
       <path class="rec" style="fill:none" d="M484 360V372H496"/>
@@ -3373,6 +3373,15 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         </td>
       </tr>
       <tr>
+        <td><code>pathHash</code></td>
+        <td>String</td>
+        <td>
+          The first 16 hexadecimal digits of the SHA-256 hash of the path that the event goes to, without the query of the URL.
+          The due index carries it too, so that a server can tell the endpoints of a host apart before it reads the schedule.
+          The path itself can be so long that it would make the index cost more.
+        </td>
+      </tr>
+      <tr>
         <td><code>dueShard</code></td>
         <td>Number</td>
         <td>
@@ -3545,11 +3554,11 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <th colspan="3">Message setting</th>
       </tr>
       <tr>
-        <td><code>targetUrl</code>, <code>targetHost</code></td>
+        <td><code>targetUrl</code>, <code>targetHost</code>, <code>pathHash</code></td>
         <td>String</td>
         <td>
-          The URL that the messages go to, and its host.
-          The due index carries the host, as for a schedule.
+          The URL that the messages go to, its host, and the hash of its path.
+          The due index carries the last two, as for a schedule.
         </td>
       </tr>
       <tr>
@@ -3620,7 +3629,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
 <p>If you create the table yourself, it also needs these settings:</p>
 <ul>
   <li>
-    <strong>Projection</strong> of the indexes: <code>due</code> includes the attribute <code>targetHost</code>, <code>unfinished</code> includes <code>runsPerDay</code>, and <code>failed</code> and <code>created</code> hold only the keys.
+    <strong>Projection</strong> of the indexes: <code>due</code> includes the attributes <code>targetHost</code> and <code>pathHash</code>, <code>unfinished</code> includes <code>runsPerDay</code>, and <code>failed</code> and <code>created</code> hold only the keys.
     A server does not start if an index lacks an attribute that it should include.
     DynamoDB cannot change the projection of an index, so an older index has to be deleted and created again.
   </li>
@@ -3706,6 +3715,12 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td><code>reports.example</code></td>
         <td><code>shop.example</code></td>
         <td><code>partner.example</code></td>
+      </tr>
+      <tr>
+        <td><code>pathHash</code></td>
+        <td><code>8ad2b380cbbeacfb</code></td>
+        <td><code>baee69a01d9d4fd7</code></td>
+        <td><code>34858bdb2ee569b1</code></td>
       </tr>
       <tr>
         <td><code>dueShard</code></td>
@@ -3878,6 +3893,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
           <div><code>createdAt</code> <code>1797242910000</code><span class="at">14 December, 10:08:30</span></div>
           <div><code>dueAt</code> <code>1798722790000</code><span class="at">31 December, 13:13:10</span></div>
           <div><code>dueShard</code> <code>73</code></div>
+          <div><code>pathHash</code> <code>b5b89493e87c10ad</code></div>
           <div><code>progress</code> <code>{"told_until":1797243001000,"due_at":1798722790000,"needed_at":1798720890000,"refusals":5,"last_error":"the target answered with status 503"}</code></div>
           <div><code>targetHost</code> <code>shop.example</code></div>
           <div><code>targetUrl</code> <code>https://shop.example/hooks/failures</code></div>
@@ -3911,7 +3927,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <th style="width:16%">Partition key</th>
         <th style="width:26%">Sort key</th>
         <th style="width:26%">Item</th>
-        <th style="width:18%">Included attribute</th>
+        <th style="width:18%">Included attributes</th>
       </tr>
     </thead>
     <tbody>
@@ -3920,14 +3936,14 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td><code>73</code></td>
         <td><code>1798722790000</code><span class="at">31 December, 13:13:10</span></td>
         <td><code>failure-messages~acme</code></td>
-        <td><code>shop.example</code></td>
+        <td><code>b5b89493e87c10ad</code><br><code>shop.example</code></td>
       </tr>
       <tr>
         <td><code>due</code></td>
         <td><code>73</code></td>
         <td><code>1798790643600</code><span class="at">1 January 2027, 08:04:03.600</span></td>
         <td><code>schedule~acme~daily-report</code></td>
-        <td><code>reports.example</code></td>
+        <td><code>8ad2b380cbbeacfb</code><br><code>reports.example</code></td>
       </tr>
       <tr>
         <td><code>failed</code></td>

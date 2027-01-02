@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use kv::{Attributes, Changes, Cursor, IndexEntry, KvError, StoredItem};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use super::due::{DueItem, DueTarget};
-use super::keys::{input_key, schedule_of, tenant_of_due};
+use super::keys::{hash_of, input_key, schedule_of, tenant_of_due};
 use super::{SHARDS_IN_USE, StorageError, attribute, to_attributes};
 use crate::domain::{
     ClientToken, Name, Progress, Request, Schedule, ScheduleId, State, Timestamp, Timing,
@@ -23,9 +24,13 @@ const WRITE_STEP: usize = 1024;
 /// How many bytes an item has during an attempt besides what [`size_in_attempt`] adds
 /// up: the names of the attributes, the progress, the version and the numbers. A
 /// schedule that runs once has less progress to store.
-const REST_OF_ONE_EVENT: usize = 324;
+const REST_OF_ONE_EVENT: usize = 348;
 /// See [`REST_OF_ONE_EVENT`].
-const REST_OF_RECURRING: usize = 438;
+const REST_OF_RECURRING: usize = 462;
+
+/// Hexadecimal digits. If two paths of one host had the same ones, they would only share
+/// their pauses.
+const PATH_HASH_LENGTH: usize = 16;
 
 /// The stored form of what was asked for, which only an update changes. The
 /// input is empty here if it has an item of its own.
@@ -125,6 +130,10 @@ pub fn encode(
         (
             attribute::TARGET_HOST,
             schedule.request.target.host().into(),
+        ),
+        (
+            attribute::PATH_HASH,
+            path_hash(&schedule.request.target.url).into(),
         ),
         (attribute::DUE_SHARD, i64::from(shard).into()),
         (
@@ -260,27 +269,35 @@ pub fn has_expired(item: &StoredItem, now: Timestamp) -> bool {
         .is_some_and(|expires_at| expires_at <= now.as_seconds())
 }
 
-/// The key names the tenant and the index carries the target's host, so a
-/// server can apply the limits of both without reading the schedule.
+/// The key names the tenant, and the index carries the host and the path of the target,
+/// so a server can apply limits and pauses without reading the schedule.
 pub fn to_due(entry: IndexEntry, shard: u32) -> Option<DueItem> {
     let (Some(tenant), Some(due_at)) = (tenant_of_due(&entry.key), entry.sort.as_integer()) else {
         tracing::warn!(key = ?entry.key, "the due index lists something that is never due");
         return None;
     };
-    let host = entry
-        .included
-        .get(attribute::TARGET_HOST)
-        .and_then(|host| host.as_str())
-        .unwrap_or_default();
+    let included = |name| {
+        let value = entry.included.get(name).and_then(|value| value.as_str());
+        value.unwrap_or_default().to_owned()
+    };
     Some(DueItem {
-        key: entry.key,
         target: DueTarget {
             tenant,
-            host: host.to_owned(),
+            host: included(attribute::TARGET_HOST),
         },
+        path_hash: included(attribute::PATH_HASH),
+        key: entry.key,
         due_at: Timestamp::from_millis(due_at),
         shard,
     })
+}
+
+/// Tells the endpoints of a target apart in the due index. The path itself can be so long
+/// that it would make writes to the index cost more.
+pub fn path_hash(url: &Url) -> String {
+    let mut hash = hash_of(url.path());
+    hash.truncate(PATH_HASH_LENGTH);
+    hash
 }
 
 /// The shard for a new schedule: the FNV-1a hash of its tenant and name. It

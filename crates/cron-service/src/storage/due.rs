@@ -1,8 +1,9 @@
 //! What a poll of the due index returns.
 //!
 //! An index can be behind the table, so an entry only says that an item is
-//! probably due. It does include the tenant and the host of the target, because
-//! the limits for both are applied before the item is read.
+//! probably due. It does include what a server has to know before it reads the item:
+//! the tenant and the host of the target, which have limits, and the path, because one
+//! endpoint of a host can be paused while the others are not.
 
 use kv::{Cursor, Key};
 
@@ -16,6 +17,8 @@ pub struct DueItem {
     pub due_at: Timestamp,
     pub key: Key,
     pub target: DueTarget,
+    /// Stands for the path of the URL. It tells the endpoints of a target apart.
+    pub path_hash: String,
     /// The shard of the due index that lists it.
     pub shard: u32,
 }

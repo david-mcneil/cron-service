@@ -7,6 +7,7 @@ const MEANS = {
   inputKey: "The sort key of the input, which has an item of its own.",
   tenant: "The tenant. Three of the indexes are divided by it.",
   targetHost: "The host that the event goes to. The due index has it too, for the limit on each target.",
+  pathHash: "Stands for the path that the event goes to. The due index has it too, to tell the endpoints of a host apart.",
   dueShard: "The part of the due index that lists the schedule.",
   dueAt: "When a server has to look at the schedule next. It stays the same during an attempt. Only while there is work left.",
   unfinishedSince: "The same as createdAt, but only while there is work left.",
