@@ -1,5 +1,6 @@
 //! Turns everything that the service keeps into items of its table: schedules,
-//! API keys, registered targets, rules for hosts, and the leases of servers.
+//! API keys, registered targets, rules for hosts, message settings, and the leases of
+//! servers.
 //!
 //! What is in the table, and what each attribute is for, is described in `table`.
 //! Only this module knows how items are laid out.
@@ -33,6 +34,7 @@ mod inputs;
 mod keys;
 mod leases;
 mod lists;
+mod message_settings;
 #[cfg(test)]
 mod samples;
 mod schedules;
@@ -57,6 +59,7 @@ pub use host_rules::HostRuleStorage;
 pub use kv::{Cursor, Version};
 pub use leases::{Lease, LeaseStorage, Leases, Presence};
 pub use lists::Counted;
+pub use message_settings::MessageSettingStorage;
 pub use schedules::{CreateOutcome, ScheduleStorage, StoredSchedule};
 pub use table::table_schema;
 pub use targets::TargetStorage;

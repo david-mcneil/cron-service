@@ -11,7 +11,7 @@ use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, SchemaGenerator};
 use serde_json::{Map, Value, json};
 
-use super::{admin, contract, error, json as schedules, targets};
+use super::{admin, contract, error, failure_messages, json as schedules, targets};
 use crate::test_support::page;
 
 /// What a call takes and returns, as references to schemas.
@@ -51,6 +51,7 @@ impl Call {
 
 fn call(route: &str, all: &mut SchemaGenerator) -> Call {
     use admin::{AddKeyBody, HostBody, HostsBody, KeyBody, SetHostBody};
+    use failure_messages::{FailureMessagesBody, SetFailureMessagesBody};
     use schedules::{
         ListSchedulesBody, ListSchedulesQuery, ScheduleBody, ScheduleRequestBody,
         SigningSecretsBody, SigningSecretsQuery, StopSchedulesBody, StopSchedulesQuery,
@@ -79,6 +80,13 @@ fn call(route: &str, all: &mut SchemaGenerator) -> Call {
         "GET /signing-secrets" => Call::new("getSigningSecrets")
             .query::<SigningSecretsQuery>(all)
             .answer::<SigningSecretsBody>(all),
+        "PUT /failure-messages" => Call::new("setFailureMessages")
+            .body::<SetFailureMessagesBody>(all)
+            .answer::<FailureMessagesBody>(all),
+        "GET /failure-messages" => {
+            Call::new("getFailureMessages").answer::<FailureMessagesBody>(all)
+        }
+        "DELETE /failure-messages" => Call::new("removeFailureMessages"),
         "PUT /admin/keys/{sha256}" => Call::new("addKey")
             .body::<AddKeyBody>(all)
             .answer::<KeyBody>(all),
@@ -199,6 +207,7 @@ async fn generate() -> Value {
         ("ScheduleBody", "schedule"),
         ("ListSchedulesQuery", "list"),
         ("TargetBody", "target"),
+        ("FailureMessagesBody", "failure-messages"),
     ] {
         describe(&mut types, name, &api, table);
     }

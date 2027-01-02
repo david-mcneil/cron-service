@@ -360,6 +360,30 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
         <td></td>
       </tr>
       <tr>
+        <td><a href="#put-failure-messages"><code>PUT /failure-messages</code></a></td>
+        <td>Sets the URL for messages about failures</td>
+        <td>2</td>
+        <td>1</td>
+        <td>1</td>
+        <td><code>TARGET_NOT_ALLOWED</code>, <code>TARGET_NOT_REGISTERED</code></td>
+      </tr>
+      <tr>
+        <td><a href="#get-failure-messages"><code>GET /failure-messages</code></a></td>
+        <td>Shows that URL</td>
+        <td>1</td>
+        <td>0</td>
+        <td>1</td>
+        <td><code>NOT_FOUND</code></td>
+      </tr>
+      <tr>
+        <td><a href="#delete-failure-messages"><code>DELETE /failure-messages</code></a></td>
+        <td>Ends the messages</td>
+        <td>1</td>
+        <td>1</td>
+        <td>1</td>
+        <td></td>
+      </tr>
+      <tr>
         <td><a href="#get-signing-secrets"><code>GET /signing-secrets</code></a></td>
         <td>Shows the secrets with which a target checks events</td>
         <td>0</td>
@@ -578,6 +602,54 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       <tr>
         <th>What it does</th>
         <td class="wrap">The tenant cannot create schedules for it any more. Those that exist go on.</td>
+      </tr>
+      <tr>
+        <th>If repeated</th>
+        <td class="wrap">Changes nothing, and gets the same answer.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="put-failure-messages">
+  <h3><code>PUT /failure-messages</code></h3>
+  <p>Sets the URL for messages about failures.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Request</th>
+        <td class="wrap"><code>Url</code>, for which the same holds as for the URL of a schedule: the tenant has to have <a href="#post-targets">registered</a> and confirmed it, or one above it.</td>
+      </tr>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">The <a href="#failure-messages">setting</a>. A tenant has one URL for all of its schedules, and a new one takes the place of the old one.</td>
+      </tr>
+      <tr>
+        <th>If repeated</th>
+        <td class="wrap">Changes nothing, and gets the same answer.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="get-failure-messages">
+  <h3><code>GET /failure-messages</code></h3>
+  <p>Shows that URL.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">The <a href="#failure-messages">setting</a>, or <code>NOT_FOUND</code> if the tenant has none.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="call" id="delete-failure-messages">
+  <h3><code>DELETE /failure-messages</code></h3>
+  <p>Ends the messages.</p>
+  <table>
+    <tbody>
+      <tr>
+        <th>Answer</th>
+        <td class="wrap">Status 204 without a body, also if there was no URL.</td>
       </tr>
       <tr>
         <th>If repeated</th>
@@ -1049,6 +1121,27 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       <tr>
         <td><code>ExpirationTime</code></td>
         <td>Until when the code can be returned. Only with <code>PENDING</code>.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<h3 id="failure-messages">The setting for failure messages</h3>
+<div class="scroll">
+  <table data-fields="failure-messages">
+    <thead>
+      <tr>
+        <th>Field</th>
+        <th>What it says</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>Url</code></td>
+        <td>Where the messages go.</td>
+      </tr>
+      <tr>
+        <td><code>CreationTime</code></td>
+        <td>When the tenant first set a URL. Another URL does not change it.</td>
       </tr>
     </tbody>
   </table>

@@ -16,6 +16,7 @@ use crate::clock::Clock;
 use crate::config::Config;
 use crate::delivery::{HttpDelivery, SendRequest, TargetPolicy};
 use crate::dispatcher::{Dependencies, Dispatcher};
+use crate::failure_messages::MessageSettings;
 use crate::host_rules::HostRules;
 use crate::metered_store::MeteredStore;
 use crate::metrics::Metrics;
@@ -23,8 +24,8 @@ use crate::random::Random;
 use crate::service::ScheduleService;
 use crate::signing::Signer;
 use crate::storage::{
-    ApiKeyStorage, HostRuleStorage, LeaseStorage, ScheduleStorage, StorageError, TargetStorage,
-    check_access,
+    ApiKeyStorage, HostRuleStorage, LeaseStorage, MessageSettingStorage, ScheduleStorage,
+    StorageError, TargetStorage, check_access,
 };
 use crate::targets::Targets;
 
@@ -94,6 +95,11 @@ impl Parts {
             clock.clone(),
             random.clone(),
         ));
+        let message_settings = Arc::new(MessageSettings::new(
+            MessageSettingStorage::new(store.clone()),
+            targets.clone(),
+            clock.clone(),
+        ));
         let service = ScheduleService::new(
             schedules.clone(),
             config.api.max_runs_per_day,
@@ -124,6 +130,7 @@ impl Parts {
                 host_rules: host_rules.clone(),
                 admin_keys: config.admin_keys,
                 targets,
+                message_settings,
                 metrics,
             },
         );

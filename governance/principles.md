@@ -44,13 +44,14 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 
 | Module | Uses |
 |---|---|
-| `api` | `api_keys`, `domain`, `host_rules`, `metrics`, `rate_limit`, `service`, `settings`, `signing`, `slots`, `storage::AddKeyOutcome`, `storage::StorageError`, `targets` |
+| `api` | `api_keys`, `domain`, `failure_messages`, `host_rules`, `metrics`, `rate_limit`, `service`, `settings`, `signing`, `slots`, `storage::AddKeyOutcome`, `storage::StorageError`, `targets` |
 | `api_keys` | `clock`, `domain`, `random`, `storage` |
 | `clock` | `domain` |
 | `connections` | Nothing |
 | `delivery` | `clock`, `domain`, `host_rules`, `random`, `signing` |
 | `dispatcher` | `clock`, `delivery`, `domain`, `metrics`, `random`, `settings`, `slots`, `storage` |
 | `domain` | Nothing |
+| `failure_messages` | `clock`, `domain`, `storage`, `targets` |
 | `host_rules` | `clock`, `domain`, `random`, `storage` |
 | `logs` | Nothing |
 | `metered_store` | `metrics` |

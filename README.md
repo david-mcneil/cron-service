@@ -73,6 +73,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 | `DELETE /schedules/{Name}` | Cancels it; status 409 while a one-time event is being delivered |
 | `POST /targets`, `POST /targets/confirm` | [Registers a target](#registering-a-target), which has to happen before events can go there |
 | `GET /targets`, `DELETE /targets?Url={Url}` | Lists the registered targets, or removes one |
+| `PUT`, `GET`, `DELETE /failure-messages` | Sets, shows or removes the URL for messages about failures |
 | `GET /signing-secrets?Url={Url}` | Returns the secrets with which a target can [check signatures](#checking-that-an-event-is-genuine) |
 | `PUT`, `GET`, `DELETE /admin/keys/{Hash}` | Manages the [keys of tenants](#keys); needs an admin key |
 | `GET`, `DELETE /admin/tenants/{Tenant}/schedules` | Lists or [stops the schedules of a tenant](#stopping-a-tenant); needs an admin key |
@@ -307,13 +308,14 @@ If a server crashes during a delivery, its claim runs out and the schedule is du
 | `crates/kv` | The storage interface, an in-memory store, and the tests that every store must pass |
 | `crates/kv-dynamodb` | The same interface on DynamoDB |
 | `crates/cron-service/src/domain` | The rules: windows, recurrence, retries and the state machine, without any I/O |
-| `.../storage` | How schedules, API keys, registered targets, rules for hosts and shard leases are stored |
+| `.../storage` | How schedules, API keys, registered targets, rules for hosts, message settings and shard leases are stored |
 | `.../service.rs` | Create, update, get, list and cancel; how many schedules and runs a tenant can have |
 | `.../api_keys.rs` | The keys of tenants, kept in memory |
 | `.../api` | HTTP, JSON, access and limits |
 | `.../dispatcher` | Finds due schedules, claims them and retries |
 | `.../delivery` | Makes one delivery attempt; decides which addresses are allowed |
 | `.../targets.rs` | Has tenants show that a target is theirs |
+| `.../failure_messages` | Where tenants want to be told of failures |
 | `.../signing.rs` | Signs what is sent to targets |
 | `crates/try-it` | [The page](#in-a-browser) that runs servers in a browser |
 
@@ -381,7 +383,7 @@ target/release/cron-service serve --config config.toml
         "Resource": "arn:aws:dynamodb:REGION:ACCOUNT:table/cron-service",
         "Condition": {
           "ForAllValues:StringLike": {
-            "dynamodb:LeadingKeys": ["input~*", "targets~*", "api-keys~*", "hosts", "servers", "access-check"]
+            "dynamodb:LeadingKeys": ["input~*", "targets~*", "failure-messages~*", "api-keys~*", "hosts", "servers", "access-check"]
           }
         }
       }

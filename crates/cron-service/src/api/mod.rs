@@ -14,6 +14,7 @@ mod auth;
 #[cfg(test)]
 mod contract;
 mod error;
+mod failure_messages;
 mod json;
 #[cfg(test)]
 mod openapi;
@@ -40,6 +41,7 @@ use tokio::time::Instant;
 
 use crate::api_keys::ApiKeys;
 use crate::domain::{KeyHash, MAX_INPUT_BYTES, Name};
+use crate::failure_messages::MessageSettings;
 use crate::host_rules::HostRules;
 use crate::metrics::Metrics;
 use crate::rate_limit::RateLimits;
@@ -165,6 +167,7 @@ pub struct Dependencies {
     /// The keys for the routes under `/admin`.
     pub admin_keys: HashSet<KeyHash>,
     pub targets: Arc<Targets>,
+    pub message_settings: Arc<MessageSettings>,
     pub metrics: Metrics,
 }
 
@@ -174,6 +177,7 @@ struct Api {
     host_rules: Arc<HostRules>,
     admin_keys: HashSet<KeyHash>,
     targets: Arc<Targets>,
+    message_settings: Arc<MessageSettings>,
     request_timeout: Duration,
     rate_limits: RateLimits<Name>,
     slots: Arc<Semaphore>,
@@ -192,6 +196,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         host_rules,
         admin_keys,
         targets,
+        message_settings,
         metrics,
     } = dependencies;
     let api = Arc::new(Api {
@@ -200,6 +205,7 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
         host_rules,
         admin_keys,
         targets,
+        message_settings,
         request_timeout: settings.request_timeout,
         service,
         slots: Arc::new(Semaphore::new(settings.max_concurrent_requests)),
@@ -242,6 +248,13 @@ pub fn router(settings: &Settings, dependencies: Dependencies) -> Router {
                 .delete(targets::remove),
         )
         .route("/targets/confirm", post(targets::confirm).layer(no_query()))
+        .route(
+            "/failure-messages",
+            put(failure_messages::set)
+                .get(failure_messages::get)
+                .delete(failure_messages::remove)
+                .layer(no_query()),
+        )
         .route(
             "/schedules/{name}",
             post(create_schedule)

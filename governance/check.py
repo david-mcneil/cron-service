@@ -195,10 +195,12 @@ for user, text in re.findall(r'data-user="(\w+)">([^<]*)<', drawing):
 for module, (_, top, _, _) in boxes.items():
     if "domain" in boxes and top < boxes["domain"][1]:
         drawn[module].add("domain")
-arrow = r'<path class="([^"]*)" d="M(\d+) (\d+)([HV])(\d+)"[^>]* data-user="(\w+)" data-uses="(\w+)"/>'
-for style, x, y, way, end, user, other in re.findall(arrow, drawing):
-    x, y, end = int(x), int(y), int(end)
-    if not is_at(user, x, y) or not is_at(other, *((end, y) if way == "H" else (x, end))):
+arrow = r'<path class="([^"]*)" d="M(\d+) (\d+)((?:[HV]\d+)+)"[^>]* data-user="(\w+)" data-uses="(\w+)"/>'
+for style, x, y, steps, user, other in re.findall(arrow, drawing):
+    start = end = int(x), int(y)
+    for way, to in re.findall(r"([HV])(\d+)", steps):
+        end = (int(to), end[1]) if way == "H" else (end[0], int(to))
+    if not is_at(user, *start) or not is_at(other, *end):
         problems.append(f"code-guide.html: the arrow for {user} and {other} does not lead from one to the other")
     shown = {other}
     if "dash" in style:  # It stands for some items only.

@@ -15,6 +15,7 @@ use serde::Serialize;
 use crate::domain::{
     MAX_AGE_SECONDS, MAX_INPUT_BYTES, MAX_RETRIES, Refusal, RequestError, TimingError, WindowError,
 };
+use crate::failure_messages::MessageSettingError;
 use crate::service::ServiceError;
 use crate::storage::StorageError;
 use crate::targets::{TargetError, TargetProblem};
@@ -198,6 +199,16 @@ impl From<TargetError> for ApiError {
                 Self::TooManyCodes(error.to_string())
             }
             TargetError::Storage(error) => error.into(),
+        }
+    }
+}
+
+impl From<MessageSettingError> for ApiError {
+    fn from(error: MessageSettingError) -> Self {
+        match error {
+            MessageSettingError::Target(problem) => problem.into(),
+            MessageSettingError::NotFound => Self::NotFound(error.to_string()),
+            MessageSettingError::Storage(error) => error.into(),
         }
     }
 }

@@ -8,12 +8,13 @@
 //! These are the main parts of a server. An arrow means "calls":
 //!
 //! ```text
-//! api ──▶ service, api_keys, host_rules, targets ──▶ storage
+//! api ──▶ service, api_keys, host_rules, targets, failure_messages ──▶ storage
 //! dispatcher ──▶ storage ──▶ kv (memory, DynamoDB)
 //! dispatcher, targets ──▶ delivery ──▶ the caller's URL
 //! ```
 //!
-//! `service` asks `targets` whether a tenant may send events to a URL.
+//! `service` and `failure_messages` ask `targets` whether a tenant may have something
+//! sent to a URL.
 //! `delivery` asks `host_rules` whether the operator allows a host, and has
 //! `signing` sign every request.
 //!
@@ -33,6 +34,7 @@ mod delivery;
 pub mod dev;
 mod dispatcher;
 mod domain;
+mod failure_messages;
 mod host_rules;
 #[cfg(feature = "server")]
 pub mod logs;

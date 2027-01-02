@@ -147,6 +147,7 @@ fn any_path() -> impl Strategy<Value = String> {
         "/schedules".to_owned(),
         "/targets".to_owned(),
         "/targets/confirm".to_owned(),
+        "/failure-messages".to_owned(),
         "/signing-secrets".to_owned(),
         "/admin/keys/{}".to_owned(),
         format!("/admin/keys/{hash}"),

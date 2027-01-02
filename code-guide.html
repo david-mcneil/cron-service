@@ -917,7 +917,7 @@ tokio::select! {
     <!-- governance/check.py compares this with a table. It reads the boxes, the small text in them, and data-user and data-uses of the arrows. -->
     <svg viewBox="0 0 1060 1040" style="min-width:820px" role="img" aria-labelledby="ut ud">
       <title id="ut">Which module uses which</title>
-      <desc id="ud">api uses service, targets, api_keys and host_rules, and two types of storage. service uses targets, api_keys and storage. targets uses delivery and storage. dispatcher uses delivery and storage. delivery uses host_rules. api_keys and host_rules use storage. All of them use domain, which uses nothing.</desc>
+      <desc id="ud">api uses service, targets, failure_messages, api_keys and host_rules, and two types of storage. service uses targets, api_keys and storage. targets uses delivery and storage. failure_messages uses targets and storage. dispatcher uses delivery and storage. delivery uses host_rules. api_keys and host_rules use storage. All of them use domain, which uses nothing.</desc>
       <defs>
         <marker id="ua" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--api)"/>
@@ -959,6 +959,12 @@ tokio::select! {
         <text class="l m" x="314" y="374" data-user="targets">clock, random,</text>
         <text class="l m" x="314" y="392" data-user="targets">rate_limit, signing, slots</text>
       </a>
+      <a href="#support">
+        <rect class="b a" x="596" y="152" width="184" height="86" rx="7"/>
+        <text class="t m" x="610" y="178">failure_messages</text>
+        <text class="d" x="610" y="199">Tells of failures.</text>
+        <text class="l m" x="610" y="222" data-user="failure_messages">clock</text>
+      </a>
       <a href="#delivery">
         <rect class="b r" x="620" y="304" width="250" height="104" rx="7"/>
         <text class="t m" x="634" y="330">delivery</text>
@@ -992,6 +998,9 @@ tokio::select! {
       <path class="w a" d="M350 106V150" marker-end="url(#ua)" data-user="api" data-uses="service"/>
       <path class="w a" d="M490 106V302" marker-end="url(#ua)" data-user="api" data-uses="targets"/>
       <path class="w a" d="M575 106V458" marker-end="url(#ua)" data-user="api" data-uses="host_rules"/>
+      <path class="w a" d="M650 106V150" marker-end="url(#ua)" data-user="api" data-uses="failure_messages"/>
+      <path class="w a" d="M596 200H515V302" marker-end="url(#ua)" data-user="failure_messages" data-uses="targets"/>
+      <path class="w a" d="M596 222H540V598" marker-end="url(#ua)" data-user="failure_messages" data-uses="storage"/>
       <path class="w a" d="M400 256V302" marker-end="url(#ua)" data-user="service" data-uses="targets"/>
       <path class="w a" d="M261 256V458" marker-end="url(#ua)" data-user="service" data-uses="api_keys"/>
       <path class="w a" d="M287 256V598" marker-end="url(#ua)" data-user="service" data-uses="storage"/>
@@ -1174,6 +1183,10 @@ tokio::select! {
         <td><a href="crates/cron-service/src/api/targets.rs"><code>targets.rs</code></a></td>
         <td>The routes with which a tenant registers its targets.</td>
       </tr>
+      <tr>
+        <td><a href="crates/cron-service/src/api/failure_messages.rs"><code>failure_messages.rs</code></a></td>
+        <td>The routes with which a tenant says where it wants to be told of failures.</td>
+      </tr>
     </tbody>
   </table>
 </div>
@@ -1336,8 +1349,8 @@ tokio::select! {
         <td>What a poll returns.</td>
       </tr>
       <tr>
-        <td><a href="crates/cron-service/src/storage/leases.rs"><code>leases.rs</code></a>, <a href="crates/cron-service/src/storage/api_keys.rs"><code>api_keys.rs</code></a>, <a href="crates/cron-service/src/storage/host_rules.rs"><code>host_rules.rs</code></a>, <a href="crates/cron-service/src/storage/targets.rs"><code>targets.rs</code></a></td>
-        <td>Shard leases, running servers, API keys, rules for hosts and registered targets.</td>
+        <td><a href="crates/cron-service/src/storage/leases.rs"><code>leases.rs</code></a>, <a href="crates/cron-service/src/storage/api_keys.rs"><code>api_keys.rs</code></a>, <a href="crates/cron-service/src/storage/host_rules.rs"><code>host_rules.rs</code></a>, <a href="crates/cron-service/src/storage/targets.rs"><code>targets.rs</code></a>, <a href="crates/cron-service/src/storage/message_settings.rs"><code>message_settings.rs</code></a></td>
+        <td>Shard leases, running servers, API keys, rules for hosts, registered targets and message settings.</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/storage/error.rs"><code>error.rs</code></a></td>
@@ -1428,6 +1441,10 @@ tokio::select! {
       <tr>
         <td><a href="crates/cron-service/src/targets.rs"><code>targets.rs</code></a></td>
         <td>Sends a code to a URL and confirms the target when the tenant returns it. Which URLs a target covers is in <a href="crates/cron-service/src/domain/registered_target.rs"><code>domain/registered_target.rs</code></a>.</td>
+      </tr>
+      <tr>
+        <td><a href="crates/cron-service/src/failure_messages/settings.rs"><code>failure_messages/settings.rs</code></a></td>
+        <td>Where each tenant wants to be told of failures.</td>
       </tr>
       <tr>
         <td><a href="crates/cron-service/src/rate_limit.rs"><code>rate_limit.rs</code></a></td>

@@ -10,9 +10,11 @@ The words of this service. Code, logs, documents and conversations use them with
 | Claim | The right of one server to make one attempt, for a limited time | `Transition::Claim`, `ClaimId` |
 | Due time | When a server has to look at a schedule next. It stays the same during an attempt. | `due_at` |
 | Event | The message that a target gets | `EventId` |
+| Failure message | What a tenant gets when events fail or runs are missed. It names the schedules and goes to the URL of the message setting. | |
 | Fire time | When an event should be sent for the first time | `fire_at` |
 | Lateness | How long after its fire time an event is first attempted | `cron_lateness_seconds` |
 | Lease | The right of one server to poll one shard, for a limited time | `Lease` |
+| Message setting | Where a tenant wants to get its failure messages. A tenant has one or none. | `MessageSetting` |
 | Origin | The scheme, host and port of a URL | |
 | Poll | One query for what is due in one shard | `Polls` |
 | Progress | How far the service has got with a schedule | `Progress` |

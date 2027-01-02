@@ -28,17 +28,20 @@ pub enum Kind {
     ApiKey,
     Target,
     HostRule,
+    /// Where a tenant wants to be told of its failures.
+    MessageSetting,
 }
 
 impl Kind {
     /// The guard refuses to write items of a kind that is missing here.
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Schedule,
         Self::Input,
         Self::Server,
         Self::ApiKey,
         Self::Target,
         Self::HostRule,
+        Self::MessageSetting,
     ];
 
     /// The first part of the partition key.
@@ -50,6 +53,7 @@ impl Kind {
             Self::ApiKey => "api-keys",
             Self::Target => "targets",
             Self::HostRule => "hosts",
+            Self::MessageSetting => "failure-messages",
         }
     }
 }

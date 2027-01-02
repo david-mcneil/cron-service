@@ -126,6 +126,16 @@ pub async fn seen() -> BTreeMap<String, Seen> {
         calls.call(secrets, &path, Value::Null).await;
     }
 
+    let messages = "PUT /failure-messages";
+    for url in [PRIVATE, "https://unknown.example/", HOOK] {
+        let body = json!({ "Url": url });
+        calls.call(messages, "/failure-messages", body).await;
+    }
+    for method in ["GET", "DELETE", "GET"] {
+        let call = format!("{method} /failure-messages");
+        calls.call(&call, "/failure-messages", Value::Null).await;
+    }
+
     let create = "POST /schedules/{name}";
     for schedule_name in ["waits", "delivering", "delivered"] {
         let mut body = schedule("13:00", HOOK);
@@ -392,6 +402,8 @@ async fn the_page_has_every_field() {
     let calls = seen().await;
     let listed = &calls["GET /targets"].answer["Targets"];
     assert_eq!(names("target"), fields_of(listed.as_array().unwrap()));
+    let setting = calls["GET /failure-messages"].answer.clone();
+    assert_eq!(names("failure-messages"), fields_of(&[setting]));
     let schedules = schedules_in_every_state().await;
     assert_eq!(names("schedule"), fields_of(&schedules));
     let rows = table_of(&api, "schedule");

@@ -16,8 +16,9 @@
 //! - An item is of a kind that is known here. A schedule under a mistyped key would
 //!   otherwise have no protection, and nobody would notice.
 //!
-//! The other kinds need no rules. Tenants and operators can add their keys, targets
-//! and rules for hosts again, and servers renew their leases all the time.
+//! The other kinds need no rules. Tenants and operators can add their keys, targets,
+//! rules for hosts and message settings again, and servers renew their leases all the
+//! time.
 //!
 //! A write that breaks a rule is a mistake in this program. It fails, and is logged
 //! as an error. The access rights in the README forbid some of it in the database
@@ -80,7 +81,7 @@ impl GuardedStore {
                 return Err(refused(key, "it would overwrite an input"));
             }
             Kind::Schedule | Kind::Input => {}
-            Kind::Server | Kind::ApiKey | Kind::Target | Kind::HostRule => {}
+            Kind::Server | Kind::ApiKey | Kind::Target | Kind::HostRule | Kind::MessageSetting => {}
         }
         self.0.put(key, attributes, condition).await
     }
@@ -108,7 +109,7 @@ impl GuardedStore {
                 return Err(refused(key, "it would change an input"));
             }
             Kind::Schedule | Kind::Input => {}
-            Kind::Server | Kind::ApiKey | Kind::Target | Kind::HostRule => {}
+            Kind::Server | Kind::ApiKey | Kind::Target | Kind::HostRule | Kind::MessageSetting => {}
         }
         self.0.update(key, changes, version).await
     }
@@ -121,7 +122,7 @@ impl GuardedStore {
                 return Err(refused(key, "its schedule refers to it"));
             }
             Kind::Input => {}
-            Kind::Server | Kind::ApiKey | Kind::Target | Kind::HostRule => {}
+            Kind::Server | Kind::ApiKey | Kind::Target | Kind::HostRule | Kind::MessageSetting => {}
         }
         self.0.delete(key, version).await
     }

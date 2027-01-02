@@ -78,6 +78,23 @@
         ],
         "type": "object"
       },
+      "FailureMessagesBody": {
+        "properties": {
+          "CreationTime": {
+            "description": "When the tenant first set a URL. Another URL does not change it.",
+            "type": "string"
+          },
+          "Url": {
+            "description": "Where the messages go.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "Url",
+          "CreationTime"
+        ],
+        "type": "object"
+      },
       "FailureReason": {
         "oneOf": [
           {
@@ -415,6 +432,18 @@
         "required": [
           "Url",
           "RetryPolicy"
+        ],
+        "type": "object"
+      },
+      "SetFailureMessagesBody": {
+        "additionalProperties": false,
+        "properties": {
+          "Url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "Url"
         ],
         "type": "object"
       },
@@ -921,6 +950,112 @@
           }
         },
         "summary": "Lists the schedules of a tenant"
+      }
+    },
+    "/failure-messages": {
+      "delete": {
+        "operationId": "removeFailureMessages",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Ends the messages"
+      },
+      "get": {
+        "operationId": "getFailureMessages",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureMessagesBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "NOT_FOUND, or what any call can get"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Shows that URL"
+      },
+      "put": {
+        "operationId": "setFailureMessages",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetFailureMessagesBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureMessagesBody"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "TARGET_NOT_ALLOWED, TARGET_NOT_REGISTERED, or what any call can get"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "What any call can get: INVALID_REQUEST, INVALID_API_KEY, TOO_MANY_REQUESTS, SERVER_BUSY, OUTCOME_UNKNOWN, INTERNAL_ERROR"
+          }
+        },
+        "summary": "Sets the URL for messages about failures"
       }
     },
     "/schedules": {

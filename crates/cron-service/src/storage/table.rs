@@ -14,6 +14,7 @@
 //! | API key | `api-keys~<first digit>` | the hash of the key | `keyTenant`, `createdAt` |
 //! | Registered target | `targets~<tenant>` | the hash of the URL | `targetUrl`, `createdAt`, `codeHash`, `expiresAt` |
 //! | Rule for a host | `hosts` | the hash of the host | `host`, `hostAccess`, `createdAt` |
+//! | Message setting | `failure-messages~<tenant>` | `setting` | `targetUrl`, `createdAt` |
 //!
 //! What an item of each kind is for:
 //!
@@ -32,6 +33,8 @@
 //!   the tenant to return the code that was sent there.
 //! - **Rule for a host.** What an operator has decided for all tenants: whether events
 //!   can go to a host.
+//! - **Message setting.** The URL where a tenant wants to be told when events fail or
+//!   runs are missed.
 //!
 //! An index holds the items that have both of the attributes that it is built on, so
 //! an item leaves it when one of them is removed:
@@ -87,8 +90,9 @@ pub mod attribute {
     pub const KEY_TENANT: &str = "keyTenant";
     /// The state of a schedule, for people who look at the table. Nothing reads it.
     pub const STATE: &str = "state";
-    /// When the schedule was created, the key added, the target registered or the
-    /// rule set. An update of a schedule leaves it as it is.
+    /// When the schedule was created, the key added, the target registered, the rule
+    /// set or the first URL for messages given. An update of a schedule leaves it as it
+    /// is.
     pub const CREATED_AT: &str = "createdAt";
     /// The host that the event goes to. The due index carries it, so that a server
     /// can apply the limit for each target before it reads the schedule.
@@ -123,7 +127,7 @@ pub mod attribute {
     /// The text of an input that has an item of its own.
     pub const INPUT: &str = "input";
 
-    /// The URL of a registered target.
+    /// The URL of a registered target, or the one that failure messages go to.
     pub const TARGET_URL: &str = "targetUrl";
     /// The hash of the code that was sent to a target. A confirmed target has none.
     pub const CODE_HASH: &str = "codeHash";

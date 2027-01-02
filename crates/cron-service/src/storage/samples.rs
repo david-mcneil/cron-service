@@ -12,8 +12,9 @@ use kv::{IndexQuery, KvStore, MemoryStore, PartitionQuery, StoredItem, Value};
 
 use super::*;
 use crate::domain::{
-    ApiKey, FirstRun, HostAccess, HostRule, KeyHash, Recurrence, RegisteredTarget, Registration,
-    Request, RetryPolicy, Schedule, ServerId, Target, Timestamp, Timing, Transition, Window, Zone,
+    ApiKey, FirstRun, HostAccess, HostRule, KeyHash, MessageSetting, Recurrence, RegisteredTarget,
+    Registration, Request, RetryPolicy, Schedule, ServerId, Target, Timestamp, Timing, Transition,
+    Window, Zone,
 };
 use crate::test_support::{name, page, texts, zone};
 
@@ -115,6 +116,7 @@ impl Sample {
             format!("api-keys~{key_part:x}"),
             "targets~acme".to_owned(),
             "hosts".to_owned(),
+            "failure-messages~acme".to_owned(),
         ] {
             items.extend(self.items(partition).await);
         }
@@ -293,6 +295,13 @@ async fn store_the_rest(sample: &Sample, shard: u32) {
         created_at: at("2026-12-20T16:20:00Z"),
     };
     rules.put(&rule).await.unwrap();
+
+    let settings = MessageSettingStorage::new(sample.store.clone());
+    let setting = MessageSetting {
+        url: "https://shop.example/hooks/failures".parse().unwrap(),
+        created_at: at("2026-12-14T10:08:30Z"),
+    };
+    settings.put(&name("acme"), &setting, None).await.unwrap();
 }
 
 /// The key of an item, and its attributes with their values.
@@ -430,5 +439,5 @@ async fn the_table_is_described_as_it_is() {
         assert_eq!(attributes.iter().collect::<BTreeSet<_>>(), stored, "{row}");
         described += 1;
     }
-    assert_eq!(described, 7);
+    assert_eq!(described, 8);
 }

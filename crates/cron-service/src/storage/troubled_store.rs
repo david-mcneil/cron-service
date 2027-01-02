@@ -24,6 +24,9 @@ pub enum Trouble {
     UpdatesLoseTheirAnswers,
     /// They never end.
     DeletesHang,
+    /// As if somebody else had changed the item a moment before. Only the next put or
+    /// delete.
+    NextWriteConflicts,
 }
 
 /// A store with one kind of trouble at a time. The simulation of the dispatcher
@@ -43,6 +46,14 @@ impl TroubledStore {
 
     pub fn set(&self, trouble: Trouble) {
         *self.trouble.lock().unwrap() = trouble;
+    }
+
+    fn refuse_if_changed(&self) -> Result<(), KvError> {
+        if self.has(Trouble::NextWriteConflicts) {
+            self.set(Trouble::None);
+            return Err(KvError::Conflict);
+        }
+        Ok(())
     }
 
     fn has(&self, trouble: Trouble) -> bool {
@@ -85,6 +96,7 @@ impl KvStore for TroubledStore {
         if self.has(Trouble::PutsFail) {
             return Err(KvError::Unavailable("throttled".to_owned()));
         }
+        self.refuse_if_changed()?;
         self.store.put(key, attributes, condition).await
     }
 
@@ -105,6 +117,7 @@ impl KvStore for TroubledStore {
         if self.has(Trouble::DeletesHang) {
             std::future::pending::<()>().await;
         }
+        self.refuse_if_changed()?;
         self.store.delete(key, version).await
     }
 }

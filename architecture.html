@@ -3166,6 +3166,11 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td><code>hosts</code></td>
         <td><code>&lt;hash></code>, the SHA-256 of the host in hexadecimal, because a host name has characters that a sort key cannot have</td>
       </tr>
+      <tr>
+        <td>Message setting</td>
+        <td><code>failure-messages~&lt;tenant></code></td>
+        <td><code>setting</code></td>
+      </tr>
     </tbody>
   </table>
 </div>
@@ -3713,6 +3718,15 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
           <div><code>hostAccess</code> <code>blocked</code></div>
         </td>
         <td>Events to this host and all names below it are refused.</td>
+      </tr>
+      <tr>
+        <td>Message setting</td>
+        <td><code>failure-messages~acme</code><br><code>setting</code></td>
+        <td>
+          <div><code>createdAt</code> <code>1797242910000</code><span class="at">14 December, 10:08:30</span></div>
+          <div><code>targetUrl</code> <code>https://shop.example/hooks/failures</code></div>
+        </td>
+        <td>Where acme wants to be told of failures. The confirmed target above covers this URL.</td>
       </tr>
       <tr>
         <td>Input</td>

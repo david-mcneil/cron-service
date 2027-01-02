@@ -20,7 +20,7 @@ const MEANS = {
   leaseUntil: "When the lease runs out, unless the server renews it.",
   runningSince: "When the server started.",
   keyTenant: "The tenant that the key belongs to.",
-  targetUrl: "The URL. It covers all paths below it.",
+  targetUrl: "The URL. That of a target covers all paths below it.",
   codeHash: "The hash of the code that was sent there. A confirmed target has none.",
   host: "The host that the rule is about, with all names below it.",
   hostAccess: "Whether events may go there.",
@@ -34,6 +34,7 @@ const KINDS = {
   servers: { name: "Running servers", has: item => item.partition === "servers" && item.sort.startsWith("server"), about: "The servers that run. Each works out from this list how many shards it should have." },
   keys: { name: "API keys", has: startsWith("api-keys~"), about: "The hash of every API key, with its tenant. The key itself is not stored." },
   targets: { name: "Registered targets", has: startsWith("targets~"), about: "The URLs that tenants have registered. A target that has not returned its code yet has codeHash and expiresAt." },
+  messages: { name: "Message settings", has: startsWith("failure-messages~"), about: "Where each tenant wants to be told when events fail or runs are missed." },
   hosts: { name: "Rules for hosts", has: startsWith("hosts"), about: "The hosts that the operator has blocked or allowed. To get one, block mail.example." },
 };
 const INDEXES = {
