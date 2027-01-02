@@ -44,6 +44,7 @@ const WHEN = {
   "in one hour": () => ({ ScheduleExpression: `at(${minuteOf(nextMinute(session.view.now, 59))})` }),
   "every minute": () => ({ ScheduleExpression: "cron(* * * * ? *)" }),
   "every 5 minutes": () => ({ ScheduleExpression: "cron(0/5 * * * ? *)" }),
+  "every hour": () => ({ ScheduleExpression: "cron(0 * * * ? *)" }),
   "weekdays at 9:00 in New York": () => ({ ScheduleExpression: "cron(0 9 ? * MON-FRI *)", ScheduleExpressionTimezone: "America/New_York" }),
   "within 5 minutes from the next": () => ({ ScheduleExpression: `at(${minuteOf(nextMinute())})`, FlexibleTimeWindow: { Mode: "FLEXIBLE", MaximumWindowInMinutes: 5 } }),
 };
@@ -84,7 +85,7 @@ const THINGS = {
           ${field("host", "Event to", session.targets.map(target => target.host), chosen.host)}
           ${field("when", "When", Object.keys(WHEN), chosen.when)}
           ${field("input", "Input", Object.keys(INPUTS), chosen.input)}
-          ${field("count", "How many", COUNTS, chosen.count)}
+          ${field("count", "Number of schedules", COUNTS, chosen.count)}
           <button type="button" class="main" data-act="create"></button>
         </div>
         <details><summary>Show the request</summary><pre></pre></details>
@@ -98,7 +99,7 @@ const THINGS = {
         ${act("stop", `Cancel all schedules of ${tenant}`, "For a tenant that causes trouble, or has left. Remove its API key first, or it could go on creating new ones.")}`,
       draw(box) {
         const body = scheduleBody(WHEN[chosen.when](), urlOf(chosen.host), INPUTS[chosen.input](tenant));
-        setHtml(box.querySelector("[data-act=create]"), count() === 1 ? "Create it" : `Create ${count()} of them`);
+        setHtml(box.querySelector("[data-act=create]"), count() === 1 ? "Create it" : `Create ${count()} schedules`);
         setHtml(box.querySelector("[data-act=key]"), session.withoutKey.has(tenant) ? "Give it its API key again" : "Remove its API key");
         if (box.querySelector("details").open) setHtml(box.querySelector("pre"), escape(`POST /schedules/${tenant}-${session.names + 1}\nAuthorization: Bearer ${tenant}\n\n${JSON.stringify(body, null, 2)}`));
       },
