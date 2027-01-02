@@ -312,6 +312,8 @@ impl Dispatcher {
                 }
 
                 metrics.waiting.set(backlog.len() as i64);
+                let paused = backlog.paused_endpoints();
+                metrics.paused_endpoints.set(paused as i64);
 
                 // With no slot free, only the end of a delivery can start the
                 // next one. Not looking then matters when many tenants wait.

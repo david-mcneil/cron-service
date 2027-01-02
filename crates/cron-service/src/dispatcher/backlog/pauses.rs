@@ -48,8 +48,9 @@ const MOST_ENDPOINTS: usize = 50_000;
 #[derive(Default)]
 pub struct Pauses {
     targets: BTreeMap<DueTarget, Endpoints>,
-    /// The number of endpoints of all targets together.
+    /// The number of endpoints of all targets together, and how many of them are paused.
     len: usize,
+    paused: usize,
 }
 
 /// Those of one target. There can be thousands, if each event has a path of its own.
@@ -67,6 +68,8 @@ struct Trouble {
     failed: VecDeque<FailedEvent>,
     pause: Option<Pause>,
     no_pause_before: Option<Instant>,
+    /// When the last pause ended. Events that start soon after it have waited for that.
+    worked_again_at: Option<Timestamp>,
 }
 
 /// An event that has failed here, and that another server may have delivered since.
@@ -109,6 +112,7 @@ impl Pauses {
                     failed: VecDeque::new(),
                     pause: None,
                     no_pause_before: None,
+                    worked_again_at: None,
                 }
             });
         trouble.last_failure = Instant::now();
@@ -133,17 +137,41 @@ impl Pauses {
             .is_none_or(|time| time <= Instant::now());
         if may_pause && trouble.failed.len() == FAILURES_BEFORE_PAUSE {
             endpoints.paused += 1;
+            self.paused += 1;
             trouble.pause = Some(Pause {
                 tries: 0,
                 next_try: now.plus(vary(FIRST_PAUSE)),
                 is_being_tried: false,
             });
+            tracing::warn!(
+                tenant = %due.target.tenant,
+                host = due.target.host,
+                schedule = due.schedule().map(|(_, name)| name.to_string()),
+                "paused an endpoint that keeps failing"
+            );
         }
     }
 
     /// The endpoint has accepted an event, or refused one for good. Either way it works.
-    pub fn answered(&mut self, due: &DueItem) {
-        self.end_pause(due);
+    pub fn answered(&mut self, due: &DueItem, now: Timestamp) {
+        let was_paused = self.end_pause(due);
+        let Some(trouble) = self.trouble_mut(due) else {
+            return;
+        };
+        if was_paused {
+            trouble.worked_again_at = Some(now);
+            tracing::info!(
+                tenant = %due.target.tenant,
+                host = due.target.host,
+                schedule = due.schedule().map(|(_, name)| name.to_string()),
+                "an endpoint that was paused works again"
+            );
+        }
+        if trouble.worked_again_at.is_some() {
+            trouble.failed.clear();
+            trouble.no_pause_before = None;
+            return;
+        }
         let Some(endpoints) = self.targets.get_mut(&due.target) else {
             return;
         };
@@ -159,16 +187,31 @@ impl Pauses {
         if let Some(trouble) = self.trouble_mut(due) {
             trouble.failed.clear();
             trouble.no_pause_before = Some(Instant::now() + NO_PAUSE);
+            tracing::warn!(
+                tenant = %due.target.tenant,
+                host = due.target.host,
+                schedule = due.schedule().map(|(_, name)| name.to_string()),
+                "another server can reach an endpoint that fails here"
+            );
         }
     }
 
-    fn end_pause(&mut self, due: &DueItem) {
+    /// Returns whether the endpoint was paused.
+    fn end_pause(&mut self, due: &DueItem) -> bool {
         let Some(endpoints) = self.targets.get_mut(&due.target) else {
-            return;
+            return false;
         };
         let trouble = endpoints.by_path.get_mut(&due.path_hash);
         let pause = trouble.and_then(|trouble| trouble.pause.take());
-        endpoints.paused -= usize::from(pause.is_some());
+        let was_paused = pause.is_some();
+        endpoints.paused -= usize::from(was_paused);
+        self.paused -= usize::from(was_paused);
+        was_paused
+    }
+
+    /// The number of endpoints that are paused.
+    pub fn paused(&self) -> usize {
+        self.paused
     }
 
     /// An event is about to start. If it tries an endpoint that is paused, this returns
@@ -189,7 +232,7 @@ impl Pauses {
         }
     }
 
-    /// Whether the last event for an endpoint has failed.
+    /// Whether the last event for an endpoint has failed, or it was paused lately.
     pub fn has_trouble(&self, due: &DueItem) -> bool {
         self.trouble_of(due).is_some()
     }
@@ -218,6 +261,14 @@ impl Pauses {
         }
     }
 
+    /// Until when an event could not start because of the last pause of its endpoint, as
+    /// long as that is remembered.
+    pub fn held_until(&self, due: &DueItem) -> Option<Timestamp> {
+        let trouble = self.trouble_of(due)?;
+        let next_try = trouble.pause.as_ref().map(|pause| pause.next_try);
+        next_try.or(trouble.worked_again_at)
+    }
+
     fn trouble_of(&self, due: &DueItem) -> Option<&Trouble> {
         self.targets.get(&due.target)?.by_path.get(&due.path_hash)
     }
@@ -229,7 +280,7 @@ impl Pauses {
 
     /// Frees the memory of the endpoints that have had no failure for a while.
     pub fn forget_old(&mut self, now: Instant) {
-        self.len = 0;
+        (self.len, self.paused) = (0, 0);
         self.targets.retain(|_, endpoints| {
             endpoints.by_path.retain(|_, trouble| {
                 let pause = trouble.pause.as_ref();
@@ -239,6 +290,7 @@ impl Pauses {
             let troubles = endpoints.by_path.values();
             endpoints.paused = troubles.filter(|trouble| trouble.pause.is_some()).count();
             self.len += endpoints.by_path.len();
+            self.paused += endpoints.paused;
             !endpoints.by_path.is_empty()
         });
     }
@@ -303,9 +355,8 @@ mod tests {
     async fn an_answer_ends_a_pause_and_starts_the_count_anew() {
         for count in [FAILURES_BEFORE_PAUSE - 1, FAILURES_BEFORE_PAUSE] {
             let mut pauses = after_failures(count);
-            pauses.answered(&due("a"));
-            assert!(pauses.targets.is_empty());
-            assert_eq!(pauses.len, 0);
+            pauses.answered(&due("a"), seconds(150));
+            assert_eq!(pauses.paused(), 0);
             pauses.failed(&due("a"), event(9), false, seconds(200), |wait| wait);
             assert!(!pauses.is_paused(&due("a")));
         }
@@ -371,12 +422,33 @@ mod tests {
         }
         pauses.failed(&due("c"), event(1), false, seconds(100), |wait| wait);
         let target = due("a").target;
-        assert_eq!((pauses.len, pauses.has_paused(&target)), (3, true));
-        pauses.answered(&due("a"));
+        assert_eq!((pauses.paused(), pauses.has_paused(&target)), (2, true));
+        pauses.answered(&due("a"), seconds(150));
         pauses.forget_old(Instant::now());
-        assert_eq!((pauses.len, pauses.has_paused(&target)), (2, true));
+        assert_eq!((pauses.paused(), pauses.has_paused(&target)), (1, true));
         pauses.works_elsewhere(&due("b"));
-        assert_eq!((pauses.len, pauses.has_paused(&target)), (2, false));
+        assert_eq!((pauses.paused(), pauses.has_paused(&target)), (0, false));
+    }
+
+    /// An endpoint that was never paused needs no memory once it has answered. One that
+    /// was paused tells for a while how long its events had to wait.
+    #[tokio::test]
+    async fn the_end_of_a_pause_is_remembered() {
+        let mut pauses = after_failures(FAILURES_BEFORE_PAUSE - 1);
+        assert_eq!(pauses.held_until(&due("a")), None);
+        pauses.answered(&due("a"), seconds(150));
+        assert!(pauses.targets.is_empty());
+        assert_eq!(pauses.len, 0);
+
+        let mut pauses = after_failures(FAILURES_BEFORE_PAUSE);
+        assert_eq!(pauses.held_until(&due("a")), Some(seconds(105)));
+        pauses.answered(&due("a"), seconds(150));
+        assert_eq!(pauses.held_until(&due("a")), Some(seconds(150)));
+        assert_eq!(pauses.start_of(&due("a")), Some(seconds(90)));
+        // What is wrong with this server alone is no reason for an event to be late.
+        let mut pauses = after_failures(FAILURES_BEFORE_PAUSE);
+        pauses.works_elsewhere(&due("a"));
+        assert_eq!(pauses.held_until(&due("a")), None);
     }
 
     #[tokio::test]
@@ -399,6 +471,6 @@ mod tests {
         tokio::time::advance(REMEMBERED).await;
         pauses.forget_old(Instant::now());
         assert!(pauses.targets.is_empty());
-        assert_eq!(pauses.len, 0);
+        assert_eq!((pauses.len, pauses.paused()), (0, 0));
     }
 }

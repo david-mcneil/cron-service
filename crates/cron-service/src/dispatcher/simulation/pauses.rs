@@ -88,8 +88,48 @@ async fn an_endpoint_that_is_down_gets_few_requests() {
         let schedule = name(&format!("hourly-{index}"));
         let stored = world.service().get(&name("acme"), &schedule).await.unwrap();
         let failure = stored.latest_failure().unwrap();
+        let error = failure.error.as_deref().unwrap();
+        let reasons = [
+            "the event expired while its target did not accept events",
+            // These were the first, and have used up their attempts.
+            "the target did not answer in time",
+        ];
+        assert!(reasons.contains(&error), "{error}");
         assert_eq!(failure.time, seconds(HOUR), "{failure:?}");
     }
+}
+
+/// Otherwise every target that is down would look like a server that is behind. That is
+/// what wakes an operator, who can do nothing about this.
+#[tokio::test(start_paused = true)]
+async fn events_for_a_paused_endpoint_do_not_count_as_late() {
+    let world = world_with_an_outage().await;
+    create(&world, "every-minute", "cron(* * * * ? *)", PATH).await;
+    let _servers = start_servers(&world);
+    sleep_until(&world, seconds(HOUR + 30)).await;
+    for minute in 1..50 {
+        sleep_until(&world, seconds(HOUR + 60 * minute + 30)).await;
+        assert_eq!(world.metrics.paused_endpoints.get(), 1);
+        // A server only learns from its own attempts, and its next poll comes after them.
+        let shown = oldest_due(&world);
+        assert!(shown <= 10.0, "{shown} s in minute {minute}");
+    }
+    sleep_until(&world, seconds(HOUR + 50 * 60)).await;
+    set_hanging(&world, PATH, false);
+    sleep_until(&world, seconds(HOUR + 52 * 60)).await;
+    assert_eq!(world.metrics.paused_endpoints.get(), 0);
+
+    let text = world.metrics.render().unwrap();
+    let value = |line: &str| -> f64 {
+        let line = text.lines().find(|found| found.starts_with(line)).unwrap();
+        line.rsplit(' ').next().unwrap().parse().unwrap()
+    };
+    let (late, all) = (
+        value(r#"cron_lateness_seconds_bucket{le="30"}"#),
+        value("cron_lateness_seconds_count"),
+    );
+    assert_eq!(late, all);
+    assert!(value(r#"cron_runs_left_out_total{reason="paused"}"#) > 10.0);
 }
 
 #[tokio::test(start_paused = true)]

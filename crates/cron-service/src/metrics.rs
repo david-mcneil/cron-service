@@ -49,6 +49,9 @@ pub struct Metrics {
     /// Events that this server has found and not started: those that are due
     /// and wait for a slot, and those that come due soon.
     pub waiting: IntGauge,
+    /// Events for these wait on purpose, so they count neither as late nor as the oldest
+    /// that is due.
+    pub paused_endpoints: IntGauge,
     /// Slots can stay in use after a delivery has ended, see
     /// [`HeldSlots`](crate::delivery::HeldSlots).
     pub slots_in_use: IntGauge,
@@ -109,8 +112,20 @@ pub enum PollResult {
 pub enum LeftOut {
     /// Later runs had come due as well by the time the service got to it.
     Behind,
+    /// The same, and it had to wait because its endpoint was paused.
+    Paused,
     /// The caller gave the schedule other times first.
     Update,
+}
+
+impl LeftOut {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Behind => "behind",
+            Self::Paused => "paused",
+            Self::Update => "update",
+        }
+    }
 }
 
 impl Metrics {
@@ -178,6 +193,13 @@ impl Metrics {
                     "Schedules in memory that are due and wait for a slot, or are due soon",
                 ),
             )?,
+            paused_endpoints: register(
+                &registry,
+                IntGauge::new(
+                    "cron_paused_endpoints",
+                    "Endpoints that get only one event now and then, because they keep failing",
+                ),
+            )?,
             slots_in_use: register(
                 &registry,
                 IntGauge::new("cron_delivery_slots_in_use", "Delivery slots in use now"),
@@ -243,11 +265,7 @@ impl Metrics {
 
     /// Counts runs that never get an attempt.
     pub fn runs_left_out(&self, reason: LeftOut, count: usize) {
-        let label = match reason {
-            LeftOut::Behind => "behind",
-            LeftOut::Update => "update",
-        };
-        let runs = self.runs_left_out.with_label_values(&[label]);
+        let runs = self.runs_left_out.with_label_values(&[reason.as_str()]);
         runs.inc_by(count as u64);
     }
 

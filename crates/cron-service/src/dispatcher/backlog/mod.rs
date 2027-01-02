@@ -134,6 +134,7 @@ pub struct Started {
     /// The last events that have failed at the endpoint, if it is paused and this one
     /// tries it.
     failed_before: Option<Vec<FailedEvent>>,
+    held_until: Option<Timestamp>,
 }
 
 impl Backlog {
@@ -171,10 +172,16 @@ impl Backlog {
         self.len
     }
 
-    /// Whether the event of a schedule that a poll found waits for an attempt. If not,
-    /// it is being delivered, or was a moment ago.
+    /// The number of endpoints that are paused because they keep failing.
+    pub fn paused_endpoints(&self) -> usize {
+        self.pauses.paused()
+    }
+
+    /// Whether the event of a schedule that a poll found waits for this server to
+    /// attempt it. If not, it is being delivered, or was a moment ago, or its endpoint is
+    /// paused.
     pub fn is_waiting(&self, due: &DueItem) -> bool {
-        self.not_now.is_waiting(due, Instant::now())
+        self.not_now.is_waiting(due, Instant::now()) && !self.pauses.is_paused(due)
     }
 
     /// Adds what a poll found.
@@ -291,7 +298,7 @@ impl Backlog {
             }
             let before = self.first_start(&due.target);
             match result {
-                AttemptResult::Answered => self.pauses.answered(&due),
+                AttemptResult::Answered => self.pauses.answered(&due, now),
                 AttemptResult::Failed { event, is_try } => {
                     let vary = |pause| self.random.around(pause);
                     self.pauses.failed(&due, event, is_try, now, vary);
@@ -396,6 +403,7 @@ impl Backlog {
             self.targets.try_take(target)?,
             self.hosts.try_take(&target.host)?,
         );
+        let held_until = self.pauses.held_until(&due);
         let mut failed_before = None;
         if self.pauses.is_paused(&due) {
             let before = self.first_start(target);
@@ -412,6 +420,7 @@ impl Backlog {
             slots: Arc::new(slots),
             results: self.results.clone(),
             failed_before,
+            held_until,
         })
     }
 
@@ -509,6 +518,12 @@ impl Started {
 
     pub fn works_elsewhere(&self) {
         self.add_result(AttemptResult::WorksElsewhere);
+    }
+
+    /// Until when a pause of its endpoint kept this event from starting, if there was one
+    /// lately.
+    pub fn held_until(&self) -> Option<Timestamp> {
+        self.held_until
     }
 
     /// The target has accepted the event, or refused it for good.

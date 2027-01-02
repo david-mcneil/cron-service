@@ -159,7 +159,12 @@ impl Attempts {
             claim_id,
         } = claimed.schedule.progress.state.clone()
         else {
-            self.report_end_without_attempt(&found.schedule, &claimed.schedule.progress, now);
+            self.report_end_without_attempt(
+                started,
+                &found.schedule,
+                &claimed.schedule.progress,
+                now,
+            );
             return Ok(Outcome::Settled);
         };
 
@@ -175,12 +180,12 @@ impl Attempts {
             return Ok(Outcome::Unchanged);
         }
         // The claim is for a later run if the one that was found is too old.
-        self.report_end_without_attempt(&found.schedule, &claimed.schedule.progress, now);
+        self.report_end_without_attempt(started, &found.schedule, &claimed.schedule.progress, now);
         if claimed.schedule.progress.attempts == 1 {
             self.daily_runs.count(&claimed.schedule.tenant, now);
             // The claim may be for a later run than the one that was found.
             let expected = claimed.schedule.expected_start();
-            self.observe_start(found.schedule.expected_start().max(expected), now);
+            self.observe_start(started, found.schedule.expected_start().max(expected), now);
         }
         let sent_at = Instant::now();
         let result = tokio::time::timeout(
@@ -277,13 +282,19 @@ impl Attempts {
     }
 
     /// Reports the run that `ended` had, if the step to `after` gave it up.
-    fn report_end_without_attempt(&self, ended: &Schedule, after: &Progress, now: Timestamp) {
+    fn report_end_without_attempt(
+        &self,
+        started: &Started,
+        ended: &Schedule,
+        after: &Progress,
+        now: Timestamp,
+    ) {
         let Some(result) = ended.end_of_run(after) else {
             return;
         };
         self.metrics.attempt(AttemptOutcome::Expired);
         if ended.progress.attempts == 0 {
-            self.observe_start(ended.expected_start(), now);
+            self.observe_start(started, ended.expected_start(), now);
         }
         tracing::warn!(
             tenant = %ended.tenant,
@@ -292,24 +303,41 @@ impl Attempts {
             error = result.err(),
             "gave up on an event"
         );
-        self.report_left_out(ended, after, now);
+        let expected = ended.expected_start();
+        let reason = match started.held_until() {
+            Some(held) if held > expected => LeftOut::Paused,
+            _ => LeftOut::Behind,
+        };
+        self.report_left_out(reason, ended, after, now);
     }
 
-    fn report_left_out(&self, before: &Schedule, after: &Progress, now: Timestamp) {
+    fn report_left_out(
+        &self,
+        reason: LeftOut,
+        before: &Schedule,
+        after: &Progress,
+        now: Timestamp,
+    ) {
         let count = before.left_out(after, now);
         if count > 0 {
-            self.metrics.runs_left_out(LeftOut::Behind, count);
+            self.metrics.runs_left_out(reason, count);
             tracing::warn!(
                 tenant = %before.tenant,
                 schedule = %before.name,
                 count,
-                "left out runs that came due while the service was behind"
+                reason = reason.as_str(),
+                "left out runs that came due while an earlier one waited"
             );
         }
     }
 
-    fn observe_start(&self, expected: Timestamp, now: Timestamp) {
-        self.metrics.lateness(now.since(expected));
+    /// Records how late an event is attempted or given up. Only what the service could
+    /// have done earlier counts, so the time begins when a pause let the event start.
+    fn observe_start(&self, started: &Started, expected: Timestamp, now: Timestamp) {
+        let possible = started
+            .held_until()
+            .map_or(expected, |held| held.max(expected));
+        self.metrics.lateness(now.since(possible));
     }
 
     /// Stores how an attempt went, which `took` this long.
@@ -325,7 +353,7 @@ impl Attempts {
             return Ok(());
         };
         self.report_attempt(&claimed.schedule, &ended.outcome, &next, error, took);
-        self.report_left_out(&claimed.schedule, &next, ended.at);
+        self.report_left_out(LeftOut::Behind, &claimed.schedule, &next, ended.at);
         self.store_end(due, claimed, next, ended).await
     }
 

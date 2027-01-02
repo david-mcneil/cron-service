@@ -261,9 +261,9 @@ pub struct Claim {
     /// The attempt has to be over by then.
     pub until: Timestamp,
     pub claim_id: ClaimId,
-    /// Whether the event had to wait because others have failed at its endpoint. If its
-    /// run is over, the next one is not attempted right away then, because it is not its
-    /// turn to try the endpoint.
+    /// Whether the event had to wait because others have failed at its endpoint. If it got
+    /// too old, this is why. If its run is over, the next one is not attempted right away
+    /// then, because it is not its turn to try the endpoint.
     pub was_paused: bool,
 }
 
@@ -777,7 +777,10 @@ impl Schedule {
                 State::Scheduled { .. }
                 | State::Delivered { .. }
                 | State::Failed { .. }
-                | State::Canceled { .. } => "the event expired before it could be delivered",
+                | State::Canceled { .. } => match claim.was_paused {
+                    true => "the event expired while its target did not accept events",
+                    false => "the event expired before it could be delivered",
+                },
             }
         } else {
             return Progress {

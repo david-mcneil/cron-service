@@ -461,12 +461,13 @@ Each kind can then have as many servers as it needs, and a flood of calls takes 
 
 | Metric | Type | What it shows |
 |---|---|---|
-| `cron_lateness_seconds` | histogram | How long after its fire time the first attempt of an event started. If an update made it wait for the attempt before it, the time counts from the end of that wait |
-| `cron_oldest_due_seconds` | gauge | How long the longest waiting event has been due |
+| `cron_lateness_seconds` | histogram | How long after its fire time the first attempt of an event started. If an update made it wait for the attempt before it, or its endpoint was paused, the time counts from the end of that wait |
+| `cron_oldest_due_seconds` | gauge | How long the longest waiting event has been due, without those for paused endpoints |
 | `cron_waiting` | gauge | Events in memory that wait for a slot or come due within about two poll intervals. A backlog in the store can be larger |
+| `cron_paused_endpoints` | gauge | Endpoints that this server has paused because they keep failing. An endpoint is one path at a host that a tenant's events go to. One event at a time tries it, and the others wait |
 | `cron_delivery_slots_in_use` | gauge | Delivery slots in use, out of the `delivery_slots` of the server |
 | `cron_attempts_total` | counter by `outcome` | Attempts to deliver, by how they ended |
-| `cron_runs_left_out_total` | counter by `reason` | Runs of recurring schedules whose time came and that were never attempted. `behind`: later ones had come due as well by the time the service got to them. `update`: the caller changed the times first |
+| `cron_runs_left_out_total` | counter by `reason` | Runs of recurring schedules whose time came and that were never attempted. `behind`: later ones had come due as well by the time the service got to them. `paused`: the same, because their endpoint was paused. `update`: the caller changed the times first |
 | `cron_failure_messages_total` | counter by `outcome` | Messages that tell tenants of their failures: `delivered`, or `retried` if the URL did not accept one and it will be sent again |
 | `cron_delivery_seconds` | histogram | How long targets took to answer an attempt, or until it was given up |
 | `cron_shards_held` | gauge | Shards that this server polls |
@@ -482,6 +483,8 @@ Logs go to standard error, as JSON from `serve` and as plain text from `dev`. `R
 
 - **`handled a request`** for each API request except those with an unknown path or an unsupported method, with the tenant if the key was valid, the method, path, status and duration. Of the calls that a server refuses (status 401, 429, or 503 with the reason `SERVER_BUSY`), it logs about one a second for each tenant, and one for all callers without a valid key. The metrics count all of them.
 - **`attempted delivery`** for each attempt, with the tenant, schedule, event ID, host of the target, attempt number, outcome, duration and error. The event ID is also sent to the target, so one ID finds the event on both sides.
+- **`paused an endpoint that keeps failing`** and **`an endpoint that was paused works again`**, with the tenant, the host and the schedule whose event showed it. Every server finds out for itself, so each of them logs this.
+- **`another server can reach an endpoint that fails here`**: the network of this server may be broken. If this comes for many hosts, replace the server.
 - **`sent a failure message`** for each message to a tenant about its failures, with the tenant, the host of its URL, how many failures it names, outcome and error.
 - **`the shards of this server changed`**, with the shards that it now has.
 - **`a tenant has more runs today than was agreed`**, with the tenant, once a day (in UTC). The agreed number is 10,000, and `api.max_runs_per_day` keeps the schedules of a tenant to it. A tenant can still go beyond it with one-time events, because new ones can follow as soon as others have finished. Nothing is refused then. Each server counts only the runs that it starts itself, so it does not notice a tenant that goes over the number on all servers together and on none alone.
@@ -504,10 +507,10 @@ Warnings are problems that the service handles itself, such as a store call that
 | `cron_shards_held`, added up over all servers, stays below 256 | The log lines `the shards of this server changed`, `could not read the shard leases` and `could not write a shard lease` | Servers are missing, or cannot reach the table. Nobody polls the other shards, and their events wait. |
 | `cron_shard_polls_total{result="error"}` grows | The log line `could not poll a shard` | It says what the store answered. |
 | Many attempts fail: `cron_attempts_total` with `retried` or `failed` | `host` and `error` in the lines `attempted delivery` | One host: its operator has to look. Many hosts at once: the network of the service, or its name server. |
-| Events are given up without an attempt: `cron_attempts_total{outcome="expired"}` | Whether events start late, see above | They got older than their caller allows with `MaximumEventAgeInSeconds`, or the next run of their schedule was due. |
+| Events are given up without an attempt: `cron_attempts_total{outcome="expired"}` | The `error` in the lines `gave up on an event`, and whether events start late, see above | They got older than their caller allows with `MaximumEventAgeInSeconds`, or the next run of their schedule was due. If the error says that the target did not accept events, they waited for an endpoint that was paused. |
 | An event did not arrive | `GET /schedules/{Name}`, then its `EventId` in the log | `SCHEDULED` with an error waits for the next attempt. `FAILED` has given up. `DELIVERED` means that the target answered with a status from 200 to 299. |
 | An event arrived twice | Both have the same event ID | This is possible after a crash, or when the outcome of an attempt could not be stored. The log has two lines `attempted delivery`, or a warning in place of one. Targets have to recognize repeats. |
-| Runs are missing: `cron_runs_left_out_total` grows | Its `reason` | `behind`: the service was down or late, and only the latest missed run is made up for. `update`: the caller changed the times. |
+| Runs are missing: `cron_runs_left_out_total` grows | Its `reason` | `behind`: the service was down or late, and only the latest missed run is made up for. `paused`: their target did not accept events for longer than a schedule has between two runs. `update`: the caller changed the times. |
 | A tenant hears nothing of its failures | `GET /failure-messages` with its key, and the lines `sent a failure message` | Status 404: it has given no URL. `LastError`: its URL does not accept the messages. |
 | Callers get status 503 | `cron_store_call_seconds`, and the number of requests | The store fails, or more than `max_concurrent_requests` were in progress. |
 | Callers get status 429 | `tenant` in the lines `handled a request` | This tenant is over its limits, and the others are not affected. To end what it has scheduled, [stop it](#stopping-a-tenant). |

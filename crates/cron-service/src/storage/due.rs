@@ -31,9 +31,8 @@ impl DueItem {
     }
 }
 
-#[cfg(feature = "try-it")]
 impl DueItem {
-    /// The tenant and the name of the schedule.
+    /// The tenant and the name of the schedule, unless this is for messages.
     pub fn schedule(&self) -> Option<(Name, Name)> {
         super::keys::schedule_of(&self.key)
     }
