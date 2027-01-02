@@ -1993,23 +1993,23 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
   <table style="min-width:720px">
     <thead>
       <tr>
-        <th style="width:24%">Part</th>
-        <th style="width:10%">Stage</th>
-        <th style="width:66%">Without it</th>
+        <th style="width:22%">Part</th>
+        <th style="width:30%">Explained in</th>
+        <th style="width:48%">Without it</th>
       </tr>
     </thead>
     <tbody>
       <tr class="g"><th colspan="3">So that no event is lost</th></tr>
-      <tr><td>Table</td><td>1</td><td>A crash would take the schedules with it.</td></tr>
-      <tr><td>Due index</td><td>1</td><td>A server would have to read every schedule to find what is due.</td></tr>
-      <tr><td>Claim, with conditional writes</td><td>2</td><td>Several servers would send the same event, or nobody would repeat one after a crash.</td></tr>
-      <tr><td>New due time after a failure</td><td>3</td><td>An event would be lost whenever its target is down for a moment.</td></tr>
+      <tr><td>Table</td><td><a href="#one">Stage 1: Remembering the event</a></td><td>A crash would take the schedules with it.</td></tr>
+      <tr><td>Due index</td><td><a href="#one">Stage 1: Remembering the event</a></td><td>A server would have to read every schedule to find what is due.</td></tr>
+      <tr><td>Claim, with conditional writes</td><td><a href="#delivery">Stage 2: A server stops halfway</a></td><td>Several servers would send the same event, or nobody would repeat one after a crash.</td></tr>
+      <tr><td>New due time after a failure</td><td><a href="#retries">Stage 3: A target fails</a></td><td>An event would be lost whenever its target is down for a moment.</td></tr>
       <tr class="g"><th colspan="3">So that events are on time, for everybody</th></tr>
-      <tr><td>Shards and leases</td><td>4</td><td>Every server would do the work of all, and more servers would not help.</td></tr>
-      <tr><td>Backlog</td><td>5</td><td>Events would be up to a second late.</td></tr>
-      <tr><td>Slots and turns</td><td>6</td><td>One slow target could stop the events of everybody.</td></tr>
+      <tr><td>Shards and leases</td><td><a href="#shards">Stage 4: Several servers share the work</a></td><td>Every server would do the work of all, and more servers would not help.</td></tr>
+      <tr><td>Backlog</td><td><a href="#ontime">Stage 5: Starting on time</a></td><td>Events would be up to a second late.</td></tr>
+      <tr><td>Slots and turns</td><td><a href="#slots">Stage 6: One slow target, and everybody else</a></td><td>One slow target could stop the events of everybody.</td></tr>
       <tr class="g"><th colspan="3">So that nobody can use the service against others</th></tr>
-      <tr><td>Checks and signatures</td><td>8</td><td>Callers could reach the private network, flood strangers, or send false events.</td></tr>
+      <tr><td>Checks and signatures</td><td><a href="#protection">Stage 8: Callers who mean harm</a></td><td>Callers could reach the private network, flood strangers, or send false events.</td></tr>
     </tbody>
   </table>
 </div>
@@ -2045,6 +2045,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
     <a href="governance/decisions/at-least-once.md">repeats</a>,
     <a href="governance/decisions/due-index.md">the due index</a>,
     <a href="governance/decisions/delivery-slots.md">slots</a>,
+    <a href="governance/decisions/pausing-endpoints.md">pauses</a>,
     <a href="governance/decisions/giving-up.md">retries and missed runs</a>,
     <a href="governance/decisions/failure-messages.md">messages about failures</a>,
     <a href="governance/decisions/shared-fleet.md">one fleet for all tenants</a> and
@@ -2060,7 +2061,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
 
 <h2 id="terms">Terms</h2>
 <p>
-  The code, the logs and the documents use these words with these meanings. The last column says in which stage each of them comes up.
+  The code, the logs and the documents use these words with these meanings. The last column leads to the part of this page that explains each of them.
 </p>
 <div class="scroll">
   <table>
@@ -2068,109 +2069,119 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
       <tr>
         <th>Term</th>
         <th>Meaning</th>
-        <th>Stage</th>
+        <th style="width:32%">Explained in</th>
       </tr>
     </thead>
     <tbody>
       <tr>
         <td>Attempt</td>
         <td>One request to the target, with its outcome.</td>
-        <td>3</td>
+        <td><a href="#retries">Stage 3: A target fails</a></td>
       </tr>
       <tr>
         <td>Backlog</td>
         <td>The events that a server has found and not started, in its memory.</td>
-        <td>5</td>
+        <td><a href="#ontime">Stage 5: Starting on time</a></td>
       </tr>
       <tr>
         <td>Claim</td>
         <td>The right of one server to make one attempt, for a limited time.</td>
-        <td>2</td>
+        <td><a href="#delivery">Stage 2: A server stops halfway</a></td>
       </tr>
       <tr>
         <td>Due time</td>
         <td>When a server has to look at a schedule next: for a first attempt or a retry. It stays the same during the attempt.</td>
-        <td>1</td>
+        <td><a href="#one">Stage 1: Remembering the event</a></td>
+      </tr>
+      <tr>
+        <td>Endpoint</td>
+        <td>One path at a host that a tenant’s events go to, without the query of the URL.</td>
+        <td><a href="#pauses">When an endpoint keeps failing</a></td>
       </tr>
       <tr>
         <td>Event</td>
         <td>The message that a target gets. A repeating schedule has one for each run.</td>
-        <td>1</td>
+        <td><a href="#promise">What the service promises</a></td>
       </tr>
       <tr>
         <td>Failure message</td>
         <td>What a tenant gets when events fail or runs are missed. It names the schedules.</td>
-        <td>3</td>
+        <td><a href="#messages">How a tenant learns of failures</a></td>
       </tr>
       <tr>
         <td>Fire time</td>
         <td>When an event should be sent for the first time. It lies within the window that the caller allows.</td>
-        <td>1</td>
+        <td><a href="#ontime">Stage 5: Starting on time</a></td>
       </tr>
       <tr>
         <td>Lease</td>
         <td>The right of one server to poll one shard, for a limited time.</td>
-        <td>4</td>
+        <td><a href="#shards">Stage 4: Several servers share the work</a></td>
       </tr>
       <tr>
         <td>Message setting</td>
         <td>Where a tenant wants to get its failure messages, and up to when it has been told. One item in the table, or none.</td>
-        <td>3</td>
+        <td><a href="#messages">How a tenant learns of failures</a></td>
+      </tr>
+      <tr>
+        <td>Pause</td>
+        <td>The time in which a server sends an endpoint only one event now and then, because others have failed there.</td>
+        <td><a href="#pauses">When an endpoint keeps failing</a></td>
       </tr>
       <tr>
         <td>Poll</td>
         <td>One query for what is due in one shard.</td>
-        <td>1</td>
+        <td><a href="#one">Stage 1: Remembering the event</a></td>
       </tr>
       <tr>
         <td>Registered target</td>
         <td>A URL that a tenant has confirmed with a code that was sent there. It covers the paths below it.</td>
-        <td>8</td>
+        <td><a href="#addresses">What is checked, and what cannot be</a></td>
       </tr>
       <tr>
         <td>Run</td>
         <td>One time that a rule gives, with all attempts to deliver its event.</td>
-        <td>7</td>
+        <td><a href="#recurring">Stage 7: Schedules that repeat</a></td>
       </tr>
       <tr>
         <td>Schedule</td>
         <td>What a caller asked for: when, where to and what. One item in the table, whether it runs once or repeats.</td>
-        <td>1</td>
+        <td><a href="#promise">What the service promises</a></td>
       </tr>
       <tr>
         <td>Shard</td>
         <td>One of 256 parts of the due index.</td>
-        <td>4</td>
+        <td><a href="#shards">Stage 4: Several servers share the work</a></td>
       </tr>
       <tr>
         <td>Signing secret</td>
         <td>What the targets of one tenant at one scheme, host and port need to check that an event is genuine.</td>
-        <td>8</td>
+        <td><a href="#addresses">What is checked, and what cannot be</a></td>
       </tr>
       <tr>
         <td>Slot</td>
         <td>Permission to have one delivery in progress. Requests to the API have slots too.</td>
-        <td>6</td>
+        <td><a href="#slots">Stage 6: One slow target, and everybody else</a></td>
       </tr>
       <tr>
         <td>Store</td>
         <td>The key-value store under the service: DynamoDB, or memory in development.</td>
-        <td>1</td>
+        <td><a href="#data">What is stored where</a></td>
       </tr>
       <tr>
         <td>Target</td>
         <td>The URL that an event is sent to. For the limits, one tenant’s events to one host count as one target.</td>
-        <td>1</td>
+        <td><a href="#promise">What the service promises</a></td>
       </tr>
       <tr>
         <td>Tenant</td>
         <td>A customer of the service. Its API keys give access to its own schedules only.</td>
-        <td>1</td>
+        <td><a href="#promise">What the service promises</a></td>
       </tr>
       <tr>
         <td>Window</td>
         <td>The time in which the caller allows an event to start.</td>
-        <td>5</td>
+        <td><a href="#ontime">Stage 5: Starting on time</a></td>
       </tr>
     </tbody>
   </table>
