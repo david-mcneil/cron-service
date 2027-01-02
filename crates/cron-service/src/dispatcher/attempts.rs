@@ -18,7 +18,7 @@ use crate::delivery::{Deliver, DeliveryError, HeldSlots};
 use crate::domain::{ClaimId, Progress, Schedule, State, Timestamp, Transition, retry_delay};
 use crate::metrics::{AttemptOutcome, LeftOut, Metrics};
 use crate::random::Random;
-use crate::storage::{DueSchedule, ScheduleStorage, StorageError, StoredSchedule, pick_shard};
+use crate::storage::{DueItem, ScheduleStorage, StorageError, StoredSchedule, pick_shard};
 
 /// How often the outcome of a delivery is written before giving up. Losing it
 /// means that the event is delivered again.
@@ -117,11 +117,7 @@ impl Attempts {
 
     /// The steps of [`Self::make`]: reads the schedule, claims it, calls the
     /// target and stores how that went.
-    async fn try_make(
-        &self,
-        due: &DueSchedule,
-        slots: &HeldSlots,
-    ) -> Result<Outcome, StorageError> {
+    async fn try_make(&self, due: &DueItem, slots: &HeldSlots) -> Result<Outcome, StorageError> {
         let Some(found) = self.schedules.load_due(due).await? else {
             return Ok(Outcome::Settled);
         };
@@ -192,7 +188,7 @@ impl Attempts {
     /// claim is for a later run that has fired as well.
     async fn claim(
         &self,
-        due: &DueSchedule,
+        due: &DueItem,
         found: &StoredSchedule,
     ) -> Result<Option<StoredSchedule>, StorageError> {
         // The schedule was due when it was started. If the clock has been set
@@ -258,7 +254,7 @@ impl Attempts {
     /// Stores how an attempt went, which `took` this long.
     async fn record(
         &self,
-        due: &DueSchedule,
+        due: &DueItem,
         claimed: StoredSchedule,
         ended: EndedAttempt,
         error: Option<String>,
@@ -322,7 +318,7 @@ impl Attempts {
     /// as long as the claim lasts.
     async fn store_end(
         &self,
-        due: &DueSchedule,
+        due: &DueItem,
         claimed: StoredSchedule,
         next: Progress,
         ended: EndedAttempt,

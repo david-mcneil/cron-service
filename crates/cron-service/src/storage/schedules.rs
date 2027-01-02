@@ -11,7 +11,7 @@ use kv::{
     Attributes, Changes, Condition, Cursor, IndexQuery, Key, KvError, KvStore, StoredItem, Version,
 };
 
-use super::due::{DuePage, DueSchedule};
+use super::due::{DueItem, DuePage};
 use super::encoding::{
     decode_item, encode, encode_progress, has_expired, text, to_due, unreadable,
 };
@@ -248,7 +248,7 @@ impl ScheduleStorage {
             })
             .await?;
         Ok(DuePage {
-            schedules: page
+            items: page
                 .entries
                 .into_iter()
                 .filter_map(|entry| to_due(entry, shard))
@@ -258,10 +258,7 @@ impl ScheduleStorage {
     }
 
     /// Reads the current state of a schedule that the due index listed.
-    pub async fn load_due(
-        &self,
-        due: &DueSchedule,
-    ) -> Result<Option<StoredSchedule>, StorageError> {
+    pub async fn load_due(&self, due: &DueItem) -> Result<Option<StoredSchedule>, StorageError> {
         match self.store.get(&due.key).await? {
             Some(item) => Ok(Some(self.decode(item).await?)),
             None => Ok(None),
@@ -321,8 +318,8 @@ mod tests {
     use crate::storage::{DueTarget, SHARD_COUNT};
     use crate::test_support::{seconds, test_schedule, zone};
 
-    fn due(schedule: &Schedule, due_at: i64) -> DueSchedule {
-        DueSchedule {
+    fn due(schedule: &Schedule, due_at: i64) -> DueItem {
+        DueItem {
             key: key(schedule),
             target: DueTarget {
                 tenant: schedule.tenant.clone(),
@@ -333,11 +330,11 @@ mod tests {
         }
     }
 
-    async fn find_due_anywhere(storage: &ScheduleStorage, now: i64) -> Vec<DueSchedule> {
+    async fn find_due_anywhere(storage: &ScheduleStorage, now: i64) -> Vec<DueItem> {
         let mut found = Vec::new();
         for shard in 0..SHARD_COUNT {
             let page = storage.find_due(shard, seconds(now), 10, None).await;
-            found.extend(page.unwrap().schedules);
+            found.extend(page.unwrap().items);
         }
         found
     }
@@ -535,11 +532,11 @@ mod tests {
                 .await
                 .unwrap();
             let page = storage.find_due(shard, seconds(5), 10, None).await;
-            let expected = DueSchedule {
+            let expected = DueItem {
                 shard,
                 ..due(&schedule, 5)
             };
-            assert_eq!(page.unwrap().schedules, vec![expected]);
+            assert_eq!(page.unwrap().items, vec![expected]);
             assert_eq!(find_due_anywhere(&storage, 5).await.len(), 1);
         }
     }

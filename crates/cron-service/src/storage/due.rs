@@ -1,17 +1,17 @@
 //! What a poll of the due index returns.
 //!
-//! An index can be behind the table, so an entry only says that a schedule is
+//! An index can be behind the table, so an entry only says that an item is
 //! probably due. It does include the tenant and the host of the target, because
-//! the limits for both are applied before the schedule is read.
+//! the limits for both are applied before the item is read.
 
 use kv::{Cursor, Key};
 
 use crate::domain::{Name, Timestamp};
 
-/// A schedule that the due index listed. It may have changed since.
+/// An item that the due index listed. It may have changed since.
 /// These sort like the index does: longest due first.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DueSchedule {
+pub struct DueItem {
     pub due_at: Timestamp,
     pub key: Key,
     pub target: DueTarget,
@@ -20,7 +20,7 @@ pub struct DueSchedule {
 }
 
 #[cfg(feature = "try-it")]
-impl DueSchedule {
+impl DueItem {
     /// The tenant and the name of the schedule.
     pub fn schedule(&self) -> Option<(Name, Name)> {
         super::keys::schedule_of(&self.key)
@@ -38,10 +38,10 @@ pub struct DueTarget {
     pub host: String,
 }
 
-/// Some of the due schedules in one shard, longest due first.
+/// Some of the due items in one shard, longest due first.
 #[derive(Debug)]
 pub struct DuePage {
-    pub schedules: Vec<DueSchedule>,
-    /// Where the next page starts, if more schedules may be due.
+    pub items: Vec<DueItem>,
+    /// Where the next page starts, if more may be due.
     pub next: Option<Cursor>,
 }

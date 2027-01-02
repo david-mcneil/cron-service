@@ -7,13 +7,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::Timestamp;
-use crate::storage::{DueSchedule, DueTarget};
+use crate::storage::{DueItem, DueTarget};
 
 /// The waiting schedules of one tenant, by target.
 #[derive(Default)]
 pub struct TenantQueue {
     /// Longest due first. No target has an empty set.
-    by_target: BTreeMap<DueTarget, BTreeSet<DueSchedule>>,
+    by_target: BTreeMap<DueTarget, BTreeSet<DueItem>>,
     /// The number of schedules in all sets together.
     len: usize,
     last_served: Option<DueTarget>,
@@ -21,7 +21,7 @@ pub struct TenantQueue {
 
 impl TenantQueue {
     /// Returns whether it was not there yet.
-    pub fn insert(&mut self, due: DueSchedule) -> bool {
+    pub fn insert(&mut self, due: DueItem) -> bool {
         let queue = self.by_target.entry(due.target.clone()).or_default();
         let is_new = queue.insert(due);
         self.len += usize::from(is_new);
@@ -34,7 +34,7 @@ impl TenantQueue {
     }
 
     /// Takes out the first schedule of a target, which has had its turn then.
-    pub fn serve(&mut self, target: &DueTarget) -> Option<DueSchedule> {
+    pub fn serve(&mut self, target: &DueTarget) -> Option<DueItem> {
         self.last_served = Some(target.clone());
         self.take(target, BTreeSet::pop_first)
     }
@@ -46,15 +46,15 @@ impl TenantQueue {
 
     /// Gives up the schedule of a target that comes due last, to make room. A
     /// later poll finds it again.
-    pub fn pop_last(&mut self, target: &DueTarget) -> Option<DueSchedule> {
+    pub fn pop_last(&mut self, target: &DueTarget) -> Option<DueItem> {
         self.take(target, BTreeSet::pop_last)
     }
 
     fn take(
         &mut self,
         target: &DueTarget,
-        pop: fn(&mut BTreeSet<DueSchedule>) -> Option<DueSchedule>,
-    ) -> Option<DueSchedule> {
+        pop: fn(&mut BTreeSet<DueItem>) -> Option<DueItem>,
+    ) -> Option<DueItem> {
         let queue = self.by_target.get_mut(target)?;
         let due = pop(queue)?;
         if queue.is_empty() {
@@ -98,7 +98,7 @@ impl TenantQueue {
     }
 
     /// The first schedule of each target.
-    pub fn firsts(&self) -> impl Iterator<Item = &DueSchedule> {
+    pub fn firsts(&self) -> impl Iterator<Item = &DueItem> {
         self.by_target.values().filter_map(BTreeSet::first)
     }
 }

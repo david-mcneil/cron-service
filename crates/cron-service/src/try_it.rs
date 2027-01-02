@@ -23,7 +23,7 @@ use crate::domain::{KeyHash, Listed, Name, Schedule, State, Timestamp};
 use crate::metrics::Metrics;
 use crate::parts::{Outside, Parts};
 use crate::random::Random;
-use crate::storage::{DueSchedule, LeaseStorage, SHARD_COUNT, ScheduleStorage, StorageError};
+use crate::storage::{DueItem, LeaseStorage, SHARD_COUNT, ScheduleStorage, StorageError};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -215,7 +215,7 @@ impl Table {
             let mut cursor = None;
             loop {
                 let page = storage.find_due(shard, end_of_time, 1000, cursor).await?;
-                let listed = page.schedules.iter().filter_map(DueSchedule::schedule);
+                let listed = page.items.iter().filter_map(DueItem::schedule);
                 shards.extend(
                     listed.map(|(tenant, name)| ((tenant.to_string(), name.to_string()), shard)),
                 );

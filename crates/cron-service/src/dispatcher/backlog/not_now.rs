@@ -12,14 +12,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::time::Instant;
 
-use crate::storage::DueSchedule;
+use crate::storage::DueItem;
 
 /// Bounds the memory used for entries to be left alone.
 const MAX_REMEMBERED: usize = 50_000;
 
 /// Entries of the due index that must not start now.
 #[derive(Clone, Default)]
-pub struct NotNow(Arc<Mutex<HashMap<DueSchedule, Reason>>>);
+pub struct NotNow(Arc<Mutex<HashMap<DueItem, Reason>>>);
 
 /// Why an entry must not start.
 #[derive(Debug, Clone, Copy)]
@@ -44,13 +44,13 @@ impl Reason {
 
 impl NotNow {
     /// Whether what a poll has found must be left alone at `now`.
-    pub fn contains(&self, due: &DueSchedule, now: Instant) -> bool {
+    pub fn contains(&self, due: &DueItem, now: Instant) -> bool {
         let reason = self.lock().get(due).copied();
         reason.is_some_and(|reason| reason.holds_at(now))
     }
 
     /// Whether its event waits for an attempt, as far as this server knows.
-    pub fn is_waiting(&self, due: &DueSchedule, now: Instant) -> bool {
+    pub fn is_waiting(&self, due: &DueItem, now: Instant) -> bool {
         let reason = self.lock().get(due).copied();
         reason.is_none_or(|reason| match reason {
             Reason::InProgress | Reason::Handled(_) => !reason.holds_at(now),
@@ -59,13 +59,13 @@ impl NotNow {
     }
 
     /// Adds an entry that is being worked on from now on.
-    pub fn start(&self, due: DueSchedule) {
+    pub fn start(&self, due: DueItem) {
         self.lock().insert(due, Reason::InProgress);
     }
 
     /// The work on an entry has ended. It is left alone for the `reason`, if there is
     /// one and there is room to remember it.
-    pub fn end(&self, due: &DueSchedule, reason: Option<Reason>) {
+    pub fn end(&self, due: &DueItem, reason: Option<Reason>) {
         let mut entries = self.lock();
         match reason {
             Some(reason) if entries.len() <= MAX_REMEMBERED => {
@@ -87,7 +87,7 @@ impl NotNow {
         self.lock().is_empty()
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<DueSchedule, Reason>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<DueItem, Reason>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

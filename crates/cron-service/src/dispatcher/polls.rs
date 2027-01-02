@@ -20,7 +20,7 @@ use crate::clock::Clock;
 use crate::domain::Timestamp;
 use crate::metrics::{Metrics, PollResult};
 use crate::random::Random;
-use crate::storage::{Cursor, DuePage, DueSchedule, ScheduleStorage, StorageError};
+use crate::storage::{Cursor, DueItem, DuePage, ScheduleStorage, StorageError};
 
 /// How much sooner than usual the next poll comes while there is more to find
 /// than the last one returned.
@@ -193,7 +193,7 @@ impl Polls {
     /// Waits for a poll to finish and returns what it found. Returns `None` if
     /// no poll is in progress. Nothing is lost if this is dropped early. `backlog`
     /// knows which of them wait.
-    pub async fn next_finished(&mut self, backlog: &Backlog) -> Option<Vec<DueSchedule>> {
+    pub async fn next_finished(&mut self, backlog: &Backlog) -> Option<Vec<DueItem>> {
         let Finished {
             shard,
             started,
@@ -208,13 +208,13 @@ impl Polls {
                 self.metrics.poll(PollResult::Ok);
                 // A page can be full of schedules that are being delivered.
                 if state.next.is_none() || state.first_waiting.is_none() {
-                    let mut found = page.schedules.iter();
+                    let mut found = page.items.iter();
                     let first = found.find(|due| backlog.is_waiting(due));
                     state.first_waiting = first.map(|due| due.due_at);
                 }
                 state.next = page.next;
                 let next = if state.next.is_some() { sooner } else { usual };
-                (page.schedules, next, sooner)
+                (page.items, next, sooner)
             }
             Err(error) => {
                 self.metrics.poll(PollResult::Error);

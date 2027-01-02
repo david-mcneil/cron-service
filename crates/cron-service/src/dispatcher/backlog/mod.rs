@@ -26,7 +26,7 @@ use tokio::time::Instant;
 
 use crate::domain::{Name, Timestamp};
 use crate::slots::{Slot, Slots};
-use crate::storage::{DueSchedule, DueTarget};
+use crate::storage::{DueItem, DueTarget};
 
 use not_now::{NotNow, Reason};
 use tenant_queue::TenantQueue;
@@ -99,7 +99,7 @@ pub type DeliverySlots = (Slot<Name>, Slot<DueTarget>, Slot<String>);
 /// Permission to work on one schedule. Dropping it ends the work, and frees the
 /// slots unless somebody else still has them.
 pub struct Started {
-    pub due: DueSchedule,
+    pub due: DueItem,
     not_now: NotNow,
     /// Why to leave the entry alone after the work has ended.
     afterwards: Option<Reason>,
@@ -140,12 +140,12 @@ impl Backlog {
 
     /// Whether the event of a schedule that a poll found waits for an attempt. If not,
     /// it is being delivered, or was a moment ago.
-    pub fn is_waiting(&self, due: &DueSchedule) -> bool {
+    pub fn is_waiting(&self, due: &DueItem) -> bool {
         self.not_now.is_waiting(due, Instant::now())
     }
 
     /// Adds what a poll found.
-    pub fn add(&mut self, found: impl IntoIterator<Item = DueSchedule>) {
+    pub fn add(&mut self, found: impl IntoIterator<Item = DueItem>) {
         let now = Instant::now();
         for due in found {
             if self.not_now.contains(&due, now) {
@@ -421,8 +421,8 @@ mod tests {
         Backlog::new(limits(per_tenant, per_target, usize::MAX))
     }
 
-    fn due(tenant: &str, id: u32) -> DueSchedule {
-        DueSchedule {
+    fn due(tenant: &str, id: u32) -> DueItem {
+        DueItem {
             due_at: seconds(id.into()),
             key: Key::new(format!("schedule~{tenant}~{id}"), "schedule"),
             target: DueTarget {
@@ -433,7 +433,7 @@ mod tests {
         }
     }
 
-    fn due_at_host(tenant: &str, host: &str, id: u32) -> DueSchedule {
+    fn due_at_host(tenant: &str, host: &str, id: u32) -> DueItem {
         let mut due = due(tenant, id);
         due.target.host = host.to_owned();
         due
@@ -443,7 +443,7 @@ mod tests {
         backlog.dry_shards().any(|dry| dry == shard)
     }
 
-    fn all(found: &[(&str, u32)]) -> Vec<DueSchedule> {
+    fn all(found: &[(&str, u32)]) -> Vec<DueItem> {
         found.iter().map(|(tenant, id)| due(tenant, *id)).collect()
     }
 
@@ -451,7 +451,7 @@ mod tests {
         std::iter::from_fn(|| backlog.next_to_deliver(LATER)).collect()
     }
 
-    fn started(started: &[Started]) -> Vec<DueSchedule> {
+    fn started(started: &[Started]) -> Vec<DueItem> {
         started.iter().map(|started| started.due.clone()).collect()
     }
 
@@ -534,7 +534,7 @@ mod tests {
         backlog.add([first.clone()]);
         assert!(start_all(&mut backlog).is_empty());
 
-        let retry = DueSchedule {
+        let retry = DueItem {
             due_at: seconds(2),
             ..first.clone()
         };
@@ -638,7 +638,7 @@ mod tests {
             waiting: 4,
             ..limits(10, 10, usize::MAX)
         });
-        backlog.add((0..5).map(|id| DueSchedule {
+        backlog.add((0..5).map(|id| DueItem {
             shard: id,
             ..due(&format!("t{id}"), id)
         }));
