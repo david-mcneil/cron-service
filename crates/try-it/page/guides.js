@@ -4,7 +4,7 @@
 // runs, `then` afterward. Both can use what the steps before have kept in `kept`.
 // `mark` has what the text is about, and can name a tab, which is then opened.
 
-const p = (...texts) => texts.map(text => `<p>${text}</p>`).join("");
+const p = (...texts) => texts.filter(Boolean).map(text => `<p>${text}</p>`).join("");
 const at = time => `<b>${clockTime(time)}</b>`;
 const seconds = milliseconds => `${(milliseconds / 1000).toFixed(milliseconds < 10000 ? 1 : 0)} s`;
 const server = number => `server ${number + 1}`;
@@ -266,6 +266,66 @@ const GUIDES = [
         then: kept => p(
           `mail.example works again, and ${kept.delivered === 100 ? "all 100" : kept.delivered} events have arrived. The last one came ${seconds(kept.took)} later. On each server, the first event that was accepted ended the pause, and the others followed at once.`,
           `An event waits like this until it is older than its caller allows, by default one hour. Then it fails, and acme can be told of that.`),
+      },
+    ],
+  },
+  {
+    when: "one server cannot reach a target",
+    span: "15 min",
+    steps: [
+      {
+        mark: ["#server-1", "#target-mail-example"],
+        run: async kept => {
+          setNetwork(1, "mail.example", false); Object.assign(kept, once());
+          for (let n = 1; n <= 60; n++) await createSchedule({ tenant: "acme", name: `mail-${n}`, when: kept.when, url: urlOf("mail.example") });
+          kept.here = session.view.schedules.filter(s => s.name.startsWith("mail-") && session.view.shards[s.shard] === 1).length;
+        },
+        then: kept => p(
+          `The network between server 2 and mail.example is broken. Servers 1 and 3 still reach mail.example, and server 2 still reaches the table.`,
+          `acme has 60 events for mail.example at ${at(kept.due)}. Each is in a random shard, and ${kept.here} of them are in shards of server 2.`),
+      },
+      {
+        mark: ["#servers", "#target-mail-example", "#times"],
+        run: async kept => {
+          await runUntil(hasPassed(kept.due + 3500), 10); setRunning(false);
+          kept.arrived = toMail().filter(e => e.isOk).length; kept.lost = toMail().filter(e => e.server === 1 && e.endedAt).length;
+          showExchange(toMail().find(e => e.server === 1));
+        },
+        then: kept => p(
+          `Servers 1 and 3 have delivered their ${kept.arrived} events.`,
+          `Server 2 made ${kept.lost} attempts, as many as it makes at once to one target of a tenant. It got no connection within 3 seconds and gave them up. Like after any failure, it plans a retry for each event.`),
+      },
+      {
+        mark: ["#times", "#servers"],
+        run: async kept => {
+          const isDone = () => session.view.schedules.filter(s => s.name.startsWith("mail-")).every(s => s.state === "delivered");
+          kept.wasPaused = false; clock.slowsDown = false;
+          await runUntil(() => { kept.wasPaused ||= session.view.servers[1].paused.length > 0; return isDone() || hasPassed(kept.due + 300000)(); }, 10); setRunning(false); clock.slowsDown = true;
+          const accepted = toMail().filter(e => e.isOk);
+          kept.delivered = accepted.length; kept.retried = accepted.filter(e => e.attempt > 1).length;
+          kept.last = Math.max(...accepted.map(e => e.at)) - kept.due;
+        },
+        then: kept => p(
+          `${kept.delivered === 60 ? "All 60" : kept.delivered} events have arrived, the last one ${seconds(kept.last)} after its time. ${kept.retried} of them needed more than one attempt.`,
+          `A retry goes to a <b>random shard</b>. Two times out of three, another server polls that shard, and its attempt arrives. So no server has to know that the network of another one is broken.`,
+          kept.wasPaused ? `After 5 failures server 2 paused mail.example, as if it were down, and its other events waited. Then it saw in the table that others had delivered what had failed here. It ended the pause, so that these events could move on as well.` : ""),
+      },
+      {
+        mark: ["#times", "#servers"],
+        run: async kept => {
+          const every = 5 * 60000, first = Math.ceil(session.view.now / every) * every, all = [];
+          for (let n = 1; n <= 30; n++) all.push(await createSchedule({ tenant: "acme", name: `often-${n}`, when: { ScheduleExpression: "cron(0/5 * * * ? *)" }, url: urlOf("mail.example") }));
+          kept.count = all.filter(e => e.isOk).length;
+          const failed = () => session.exchanges.filter(e => e.schedule?.startsWith("often-") && e.outcome === "not_reached").length;
+          clock.slowsDown = false;
+          await runUntil(hasPassed(first + every / 2), 60); kept.first = failed();
+          await runUntil(hasPassed(first + 1.5 * every), 600); kept.second = failed() - kept.first;
+          await runUntil(hasPassed(first + 2.5 * every), 600); setRunning(false); clock.slowsDown = true; kept.third = failed() - kept.first - kept.second;
+          kept.isGone = !session.view.schedules.some(s => s.name.startsWith("often-") && session.view.shards[s.shard] === 1);
+        },
+        then: kept => p(
+          `acme now also has ${kept.count} schedules that run every 5 minutes. In their first run, ${kept.first} attempts of server 2 failed, in the second ${kept.second}, and in the third ${kept.third}. A schedule stays in the shard that a retry has moved it to, so schedules that repeat leave server 2 by themselves.${kept.isGone ? " In the table, none of their dots is in a cell of server 2 any more." : ""}`,
+          `New events still go to all shards, and about a third of them belong to server 2. They come late until somebody repairs its network or stops it. Its log tells an operator: <code>another server can reach an endpoint that fails here</code>.`),
       },
     ],
   },

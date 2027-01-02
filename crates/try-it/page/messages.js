@@ -23,7 +23,7 @@ function ending(exchange) {
   if (exchange.endedAt === null) return ["wait", "waits"];
   if (exchange.kind === "event") {
     const { outcome } = exchange;
-    return [exchange.isOk ? "ok" : "no", outcome.status ?? { timed_out: "no answer", refused: "no connection", cut_off: "server killed" }[outcome]];
+    return [exchange.isOk ? "ok" : "no", outcome.status ?? { timed_out: "no answer", refused: "no connection", not_reached: "no connection", cut_off: "server killed" }[outcome]];
   }
   return [exchange.isOk ? "ok" : "no", exchange.status ?? "server killed"];
 }

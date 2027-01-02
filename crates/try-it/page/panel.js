@@ -20,7 +20,7 @@ function showHome() {
     <h3>What happens when…</h3>
     <ul>${others.map(one => `<li class="${guide.seen.has(one) ? "seen" : ""}"><button type="button" class="link" data-guide="${GUIDES.indexOf(one)}">${one.when}</button></li>`).join("")}</ul>
     <h3>Try it yourself</h3>
-    <p>Click something in the picture, and what you can do with it appears here. A ${toPick("tenant", "acme", "tenant")} can create schedules. You can stop a ${toPick("server", 0, "server")}, and make a ${toPick("target", "shop.example", "target")} or the ${toPick("table", "all", "table")} fail.</p>`);
+    <p>Click something in the picture, and what you can do with it appears here. A ${toPick("tenant", "acme", "tenant")} can create schedules. You can stop a ${toPick("server", 0, "server")} or break its network, and make a ${toPick("target", "shop.example", "target")} or the ${toPick("table", "all", "table")} fail.</p>`);
 }
 
 const options = (names, chosen) => names.map(name => `<option${String(name) === chosen ? " selected" : ""}>${escape(name)}</option>`).join("");
@@ -141,17 +141,24 @@ const THINGS = {
       about: "All servers do the same work: each takes requests of tenants, and sends the events of its shards.",
       html: act("stop", "Stop it", "As when a new version is installed. It first hands its shards to the other servers, and no event is late.")
         + act("kill", "Kill it", "As in a crash. Nobody polls its shards until its leases have run out, which takes up to 15 seconds.")
+        + `<fieldset><legend>Break its network, so that it cannot reach…</legend>${session.targets.map(({ host }) =>
+          `<label class="pick"><input type="checkbox" name="network" value="${host}"><span>${host}</span></label>`).join("")}<p class="note">The other servers still reach it, and this one still reaches the table.</p></fieldset>`
         + act("metrics", "Read its metrics", "The numbers that an operator would watch."),
       draw(box) {
         const { state } = session.view.servers[number];
         box.querySelector("[data-act=stop]").disabled = state !== "runs";
-        box.querySelector("[data-act=kill]").disabled = state !== "runs" && state !== "stops";
+        box.querySelector("[data-act=kill]").disabled = !isAlive(number);
+        for (const input of box.querySelectorAll("[name=network]")) {
+          input.checked = !isReached(number, input.value);
+          input.disabled = !isAlive(number);
+        }
         box.querySelector("[data-act=metrics]").disabled = state !== "runs";
         return serverText(number);
       },
       acts: {
         stop: () => { command({ do: "stop_server", server: number }); },
         kill: () => { command({ do: "kill_server", server: number }); },
+        network: host => { setNetwork(number, host, !isReached(number, host)); },
         metrics: () => call({ method: "GET", path: "/metrics", server: number }),
       },
     };
@@ -302,7 +309,7 @@ function buildPanel() {
     if (act) doAct(button);
   });
   box.addEventListener("change", ({ target }) => {
-    if (target.type === "radio") return doAct(target, target.value);
+    if (target.type === "radio" || target.type === "checkbox") return doAct(target, target.value);
     if (target.name in chosen) chosen[target.name] = target.value;
   });
 }

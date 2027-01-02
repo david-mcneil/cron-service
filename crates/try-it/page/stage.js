@@ -60,6 +60,12 @@ function serverText(number) {
   }[state];
 }
 
+function networkText(number) {
+  const lost = session.targets.map(target => target.host).filter(host => !isReached(number, host));
+  if (!lost.length || !isAlive(number)) return "";
+  return `<br><span class="no">cannot reach ${lost.length === session.targets.length ? "any target" : list(lost)}</span>`;
+}
+
 function targetText({ host, url, behavior }) {
   if (session.blocked.has(host)) return "blocked by the operator";
   if (!TENANTS.some(tenant => isRegistered(tenant, url))) return "not registered yet";
@@ -77,7 +83,7 @@ function drawStage() {
   }
   view.servers.forEach((server, number) => {
     if (!card("server", number)) $("#servers .cards").append(serverCard(number));
-    setHtml(card("server", number).querySelector(".state"), serverText(number));
+    setHtml(card("server", number).querySelector(".state"), serverText(number) + networkText(number));
     card("server", number).classList.toggle("gone", server.state === "killed" || server.state === "stopped");
   });
   $("#add").hidden = view.servers.length >= MOST_SERVERS;
@@ -108,7 +114,8 @@ function drawStage() {
   }
 }
 
-// Requests on their way, as dots that take real time and not simulated time.
+// Requests on their way, as dots that take real time and not simulated time. One that
+// is lost becomes a cross halfway.
 const packets = [];
 const MOST_PACKETS = 70, TRAVEL = 480;
 
@@ -127,15 +134,15 @@ function animate(exchange, hasEnded) {
     if (exchange.isOk && exchange.method !== "GET") travel(server, table, "--ink", TRAVEL);
     return travel(server, tenant, answered, TRAVEL * 1.6, exchange.isOk ? "dot" : "cross");
   }
-  const target = card("target", hostId(new URL(exchange.url).host));
+  const { host } = new URL(exchange.url), target = card("target", hostId(host));
   if (!hasEnded) {
     clock.lastEvent = exchange.at;
     const isFromTable = exchange.schedule || exchange.failures;
     if (isFromTable) travel(table, server, serverColor(exchange.server));
-    return travel(server, target, serverColor(exchange.server), isFromTable ? TRAVEL * 0.8 : TRAVEL);
+    return travel(server, target, serverColor(exchange.server), isFromTable ? TRAVEL * 0.8 : TRAVEL, isReached(exchange.server, host) ? "dot" : "lost");
   }
   clock.lastEvent = exchange.endedAt;
-  if (exchange.outcome === "cut_off") return;
+  if (exchange.outcome === "cut_off" || exchange.outcome === "not_reached") return;
   travel(target, server, answered, TRAVEL * 1.8, exchange.isOk ? "dot" : "cross");
 }
 
@@ -182,15 +189,16 @@ function drawPackets(time) {
     const { from, to, colorName, shape, start } = packets[n], part = (time - start) / TRAVEL;
     if (part >= 1 || !from.isConnected) { packets.splice(n, 1); continue; }
     if (part < 0) continue;
-    const a = edge(from, to, frame), b = edge(to, from, frame), smooth = part * part * (3 - 2 * part);
+    const isLost = shape === "lost" && part > 0.5, way = isLost ? 0.5 : part;
+    const a = edge(from, to, frame), b = edge(to, from, frame), smooth = way * way * (3 - 2 * way);
     const at = p => ({ x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p });
     const tail = at(Math.max(0, smooth - 0.16)), head = at(smooth);
-    drawing.strokeStyle = drawing.fillStyle = color(colorName);
+    drawing.strokeStyle = drawing.fillStyle = color(isLost ? "--bad" : colorName);
     drawing.lineWidth = 3; drawing.lineCap = "round"; drawing.globalAlpha = 0.45;
     drawing.beginPath(); drawing.moveTo(tail.x, tail.y); drawing.lineTo(head.x, head.y); drawing.stroke();
     drawing.globalAlpha = 1;
     drawing.beginPath();
-    if (shape === "cross") {
+    if (shape === "cross" || isLost) {
       for (const [dx, dy] of [[1, 1], [1, -1]]) { drawing.moveTo(head.x - 5 * dx, head.y - 5 * dy); drawing.lineTo(head.x + 5 * dx, head.y + 5 * dy); }
       drawing.stroke();
     } else { drawing.arc(head.x, head.y, 5.5, 0, 7); drawing.fill(); }

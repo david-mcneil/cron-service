@@ -244,6 +244,39 @@ fn a_target_that_is_silent_or_down_gets_more_attempts() {
     }
 }
 
+#[test]
+fn the_other_servers_send_what_one_cannot() {
+    for is_repaired in [false, true] {
+        let mut page = Page::open();
+        let mut set_network = |works: bool| {
+            page.run(json!({
+                "do": "set_network", "server": 1, "host": "shop.example", "works": works,
+            }));
+        };
+        set_network(false);
+        if is_repaired {
+            set_network(true);
+        }
+        let due = (0..30)
+            .map(|n| page.create(&format!("a{n}")))
+            .max()
+            .unwrap();
+        let view = page.pass(due + 2 * MINUTE - page.now());
+        assert!(view.schedules.iter().all(|s| s.state == "delivered"));
+
+        let servers: Vec<_> = page.sent().map(|(_, server, _)| server).collect();
+        assert!(servers.contains(&1), "{servers:?}");
+        let outcomes = page.outcomes();
+        let accepted = outcomes.iter().filter(|o| **o == Outcome::Status(200));
+        let lost = outcomes.iter().filter(|o| **o == Outcome::NotReached);
+        assert_eq!(accepted.count(), 30);
+        let of_broken = servers
+            .iter()
+            .filter(|server| **server == 1 && !is_repaired);
+        assert_eq!(lost.count(), of_broken.count());
+    }
+}
+
 /// The attributes of the item with this key.
 fn item<'a>(contents: &'a Contents, partition: &str, sort: &str) -> &'a Map<String, Value> {
     let mut items = contents.items.iter();

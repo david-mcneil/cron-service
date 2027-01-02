@@ -3,7 +3,7 @@
 //! No request leaves the page. The page chooses how each host behaves, and gets to
 //! see every request with its outcome.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -17,6 +17,9 @@ use crate::happenings::{Happening, Happenings};
 /// How long a server waits for a target. The same as `delivery.timeout_ms` is by
 /// default.
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a server waits for a connection, as in production.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// What the requests to one host lead to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +46,8 @@ impl Default for TargetBehavior {
 pub struct Targets {
     /// The others behave as by default.
     behaviors: Mutex<HashMap<String, TargetBehavior>>,
+    /// Each is a server with a host that it cannot reach.
+    broken_ways: Mutex<HashSet<(usize, String)>>,
     happenings: Arc<Happenings>,
 }
 
@@ -50,6 +55,7 @@ impl Targets {
     pub fn new(happenings: Arc<Happenings>) -> Self {
         Self {
             behaviors: Mutex::default(),
+            broken_ways: Mutex::default(),
             happenings,
         }
     }
@@ -68,6 +74,23 @@ impl Targets {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         behaviors.get(host).copied().unwrap_or_default()
+    }
+
+    /// Breaks or repairs the network between one server and one host.
+    pub fn set_network(&self, server: usize, host: String, works: bool) {
+        let broken = self.broken_ways.lock();
+        let mut broken = broken.unwrap_or_else(PoisonError::into_inner);
+        if works {
+            broken.remove(&(server, host));
+        } else {
+            broken.insert((server, host));
+        }
+    }
+
+    fn is_reached(&self, server: usize, host: &str) -> bool {
+        let broken = self.broken_ways.lock();
+        let broken = broken.unwrap_or_else(PoisonError::into_inner);
+        !broken.contains(&(server, host.to_owned()))
     }
 }
 
@@ -105,6 +128,11 @@ impl SendRequest for Client {
         // The texts are the ones that a server in production has for this.
         let unanswered = |message: &str| Err(DeliveryError::Temporary(message.to_owned()));
         let (outcome, result) = match self.targets.behavior_of(&host) {
+            _ if !self.targets.is_reached(self.server, &host) => {
+                tokio::time::sleep(CONNECT_TIMEOUT).await;
+                let result = unanswered("could not connect to the target in time");
+                (Outcome::NotReached, result)
+            }
             TargetBehavior::Answers { status, after_ms }
                 if Duration::from_millis(after_ms) < TIMEOUT =>
             {
@@ -134,6 +162,8 @@ pub enum Outcome {
     Status(u16),
     TimedOut,
     Refused,
+    /// The network between the server and the target is broken.
+    NotReached,
     /// The server was killed while it waited.
     CutOff,
 }

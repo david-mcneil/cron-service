@@ -18,6 +18,7 @@ const session = {
   codes: new Map(),   // The codes that targets got, by "tenant url".
   blocked: new Set(), // The hosts that the operator has blocked.
   withoutKey: new Map(), // The tenants without an API key, each with the server that removed it.
+  brokenWays: new Set(), // "server host", for each host that a server cannot reach.
   targets: [],
   listeners: [],      // Called with every new or ended exchange.
   lastId: 0,
@@ -86,6 +87,7 @@ function end(kind, id, at, result) {
   exchange.whenEnded?.(exchange);
 }
 
+const isAlive = server => ["runs", "stops"].includes(session.view.servers[server].state);
 const running = () => session.view.servers.flatMap((server, number) => server.state === "runs" ? [number] : []);
 
 let turn = 0;
@@ -162,11 +164,19 @@ function setTarget(host, behavior) {
   command({ do: "set_target", host, behavior: BEHAVIORS[behavior].command });
 }
 
+const isReached = (server, host) => !session.brokenWays.has(`${server} ${host}`);
+
+// Breaks or repairs the network between one server and one target.
+function setNetwork(server, host, works) {
+  session.brokenWays[works ? "delete" : "add"](`${server} ${host}`);
+  command({ do: "set_network", server, host, works });
+}
+
 // Begins again: servers that have divided the shards, and every tenant with two
 // registered targets.
 async function startAgain(servers = 3) {
   Object.assign(session, {
-    exchanges: [], open: new Map(), requests: new Map(), planned: new Map(), registered: new Set(), codes: new Map(), blocked: new Set(), withoutKey: new Map(),
+    exchanges: [], open: new Map(), requests: new Map(), planned: new Map(), registered: new Set(), codes: new Map(), blocked: new Set(), withoutKey: new Map(), brokenWays: new Set(),
     targets: NEW_TARGETS(), names: 0,
   });
   turn = 0;

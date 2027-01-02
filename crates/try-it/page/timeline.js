@@ -168,6 +168,7 @@ function drawEnd(g, x, y, isOk, size, colors) {
 
 const outcomeText = ({ outcome, endedAt }) => endedAt === null ? "no answer yet"
   : outcome === "timed_out" ? "no answer within 5 seconds" : outcome === "refused" ? "the connection was refused"
+  : outcome === "not_reached" ? "no connection within 3 seconds"
   : outcome === "cut_off" ? "the server was killed" : `status ${outcome.status}`;
 
 function buildTimeline() {

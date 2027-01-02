@@ -66,6 +66,12 @@ pub enum Command {
         host: String,
         behavior: TargetBehavior,
     },
+    /// Breaks or repairs the network between one server and one target.
+    SetNetwork {
+        server: usize,
+        host: String,
+        works: bool,
+    },
     SetStore {
         behavior: StoreBehavior,
     },
@@ -193,6 +199,11 @@ impl World {
                 server.state = ServerState::Killed;
             }
             Command::SetTarget { host, behavior } => self.targets.set_behavior(host, behavior),
+            Command::SetNetwork {
+                server,
+                host,
+                works,
+            } => self.targets.set_network(server, host, works),
             Command::SetStore { behavior } => self.store.set_behavior(behavior),
         }
         self.settle();
