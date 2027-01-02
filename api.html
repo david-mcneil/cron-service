@@ -257,6 +257,17 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
     </tbody>
   </table>
 </div>
+<p>
+  <strong>An event can fail without having been sent.</strong>
+  Waiting for a turn uses up no attempt, but the event gets older.
+  Once it is older than its <code>MaximumEventAgeInSeconds</code>, it fails.
+  So a tenant that has thousands of events for one host at the same moment should not choose a low age, or should give them a window.
+</p>
+<p>
+  <strong>A target has 5 seconds to answer.</strong>
+  After that, the attempt counts as failed, and the event is sent again, even if the target is still working on it.
+  A target that needs longer should store the event, answer with status 202 at once, and do the work afterward.
+</p>
 
 <h2 id="tenants">Calls for tenants</h2>
 <p>

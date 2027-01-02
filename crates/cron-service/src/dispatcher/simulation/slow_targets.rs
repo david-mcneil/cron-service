@@ -98,6 +98,7 @@ fn hanging_targets_of_many_tenants_delay_the_others_less_with_more_slots() {
         case(10, 4000, 5, 16.0),
         case(10, 10_000, 10, 8.0),
         case(20, 10_000, 10, 22.0),
+        case(10, 10_000, 5, 5.0),
         case(20, 10_000, 5, 8.0),
     ];
     std::thread::scope(|scope| {

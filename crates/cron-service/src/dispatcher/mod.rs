@@ -107,10 +107,10 @@ impl Default for Settings {
         Self {
             poll_interval: Duration::from_secs(1),
             poll_limit: 500,
-            delivery_slots: 4000,
+            delivery_slots: 10_000,
             delivery_slots_per_tenant: 50,
             delivery_slots_per_target: 10,
-            delivery_slots_per_host: 1000,
+            delivery_slots_per_host: 2500,
             backlog_limit: 100_000,
             claim_length: Duration::from_secs(30),
             lease_length: Duration::from_secs(15),

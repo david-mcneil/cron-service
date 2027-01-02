@@ -47,7 +47,7 @@ Simulated, with three servers that get 60 events a second for a minute. Each cas
 | A server crashes, targets answer after 2 s | 3,600 | 34, 41 and 42 | 30 s |
 | Targets answer after 11 s, with a timeout of 10 s | 60 | 60, each of them 11 times | 13 to 14 s |
 
-- **A crash repeats what was in progress, and nothing else.** In production that is the number of slots in use on that server: about 270 when it starts 1,333 events a second and targets answer in 0.2 seconds, and up to 4,000 at a full minute. This is calculated.
+- **A crash repeats what was in progress, and nothing else.** In production that is the number of slots in use on that server: about 270 when it starts 1,333 events a second and targets answer in 0.2 seconds, and up to 10,000 at a full minute. This is calculated.
 - **Most repeats will come from slow targets.** They need no fault of the service, and each event comes 11 times. At the end it counts as failed, although the target has handled it every time.
 
 The tests that hold the promise are `every_promise_holds_despite_faults`, `no_sequence_breaks_a_promise_about_a_one_time_event` and `an_event_is_sent_when_the_answer_to_its_claim_is_lost`.
@@ -75,8 +75,7 @@ The tests that hold the promise are `every_promise_holds_despite_faults`, `no_se
 ## Proposed changes
 
 1. Keep at least once, with a claim for each event.
-2. Say in `api.html` what a slow target gets, which only the README does today: an event is sent again after a timeout, even if the target is still working on it. Name the remedy beside it, which is to store the event and to answer 202 at once.
-3. If the timeout is lowered to 5 seconds, as [delivery slots](delivery-slots.md) proposes, more targets are affected. Do both at the same time.
+2. Say in `api.html` what a slow target gets: an event is sent again after a timeout, even if the target is still working on it. Name the remedy beside it, which is to store the event and to answer 202 at once. **Done on 2027-01-02,** together with the shorter timeout of [delivery slots](delivery-slots.md), which affects more targets.
 
 ## When to look at this again
 

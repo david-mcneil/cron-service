@@ -193,7 +193,7 @@ const GUIDES = [
         mark: ["#times"],
         run: async kept => { await runUntil(hasPassed(kept.due + 45000), 10); setRunning(false); kept.waits = session.view.schedules.filter(s => s.name.startsWith("mail-") && s.state === "scheduled").length; },
         then: () => p(
-          `A target has 10 seconds to answer. Then the server gives up the attempt, and its slot goes to the next event. Those that failed are tried again later, with growing pauses.`,
+          `A target has 5 seconds to answer. Then the server gives up the attempt, and its slot goes to the next event. Those that failed are tried again later, with growing pauses.`,
           `Click mail.example and choose <b>accepts it</b>, and all of them arrive.`),
       },
     ],

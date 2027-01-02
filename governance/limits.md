@@ -31,11 +31,11 @@ All of these hold for each server, except L-API-7 and L-API-8. The total of a fl
 | L-API-7 | Runs in a day that the schedules of one tenant with work left can have, on all servers together | `max_runs_per_day = 10000` | L-LOAD-3. Each schedule counts for the most runs that it can have in a day, and one that runs once counts as 1, so this also limits how many there are. A server counts only when what it has allowed itself reaches a tenth of this, so a tenant can go over it by about a tenth for each server. With calls to several servers at the same moment, each of them can allow up to the whole limit, because none sees yet what the others allow. |
 | L-API-8 | Schedules that are stored for one tenant, with the finished ones, on all servers together | `max_stored_schedules = 100000` | L-LOAD-3 with one-time events for the time of L-DEL-11, and L-API-7 on top, are 80,000. The rest is for the days that DynamoDB can take to delete what has expired. Each has at most L-FIX-1, so a tenant can fill about 7 GB. A tenant can go over it like L-API-7. |
 | L-STO-1 | Time for one call to the store | `call_timeout_ms = 2000` | |
-| L-DEL-1 | Time for one attempt, with its connection | `timeout_ms = 10000` | A target that needs longer answers 202 and works afterward |
-| L-DEL-2 | Deliveries in progress | `delivery_slots = 4000` | Each can need a thread and two open files |
+| L-DEL-1 | Time for one attempt, with its connection | `timeout_ms = 5000` | A target that hangs keeps its slots for only this long. One that needs longer answers 202 and works afterward. |
+| L-DEL-2 | Deliveries in progress | `delivery_slots = 10000` | If a tenth of all targets hang at a full minute, the others still start within seconds. Each can need a thread and two open files, and takes about 64 KB of memory, or 243 KB with a large input. |
 | L-DEL-3 | Deliveries in progress for one tenant | `delivery_slots_per_tenant = 50` | One tenant cannot use all of L-DEL-2 |
 | L-DEL-4 | Deliveries in progress for one host of a tenant | `delivery_slots_per_target = 10` | A slow target leaves room for the tenant's others |
-| L-DEL-5 | Deliveries in progress for one host, all tenants together | `delivery_slots_per_host = 1000` | A popular host that is down leaves room for others |
+| L-DEL-5 | Deliveries in progress for one host, all tenants together | `delivery_slots_per_host = 2500` | A popular host that is down leaves room for others |
 | L-DEL-6 | Index entries read by one poll of one shard | `poll_limit = 500` | |
 | L-DEL-7 | Time between polls of a shard | `poll_interval_ms = 1000` | |
 | L-DEL-8 | Length of a claim | `claim_ms = 30000` | Has to outlast L-DEL-1 and four calls of L-STO-1 |

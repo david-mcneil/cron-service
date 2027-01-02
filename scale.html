@@ -130,8 +130,8 @@ label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:1
 <ul>
   <li>
     <strong>Delivery slots.</strong>
-    A server makes up to 4,000 deliveries at the same time.
-    If targets answer in 0.2 seconds, a slot serves five events per second, so a server can start 20,000.
+    A server makes up to 10,000 deliveries at the same time.
+    If targets answer in 0.2 seconds, a slot serves five events per second, so the slots allow 50,000.
   </li>
   <li>
     <strong>The due index.</strong>
@@ -179,6 +179,10 @@ label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:1
     <strong>The machine</strong> has 16 hardware threads, which the servers, the targets and the tool share.
   </li>
 </ul>
+<p>
+  The runs on this page were made with 4,000 delivery slots for each server, the default until 2027-01-02.
+  It is 10,000 now.
+</p>
 <p>
   This leaves out HTTPS, name lookups, the delays of a real network, and targets that fail.
   <a href="#missing">What has not been measured</a> says more about that.
@@ -236,7 +240,7 @@ label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:1
 <h2 id="slots">Slow targets</h2>
 <p>
   A slot is taken until the target has answered, so slow targets lower the ceiling.
-  The arithmetic is simple: events, times the time for one answer, divided by 4,000 slots.
+  The arithmetic is simple: events, times the time for one answer, divided by the number of slots.
 </p>
 <figure>
   <h3>Seconds until the last event had started</h3>
@@ -247,6 +251,12 @@ label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:1
     With fast targets, the processors are.
   </figcaption>
 </figure>
+<p>
+  More slots help with slow targets and not with fast ones.
+  On 2027-01-02, two of these loads ran again with both settings, on 8 hardware threads in place of 16.
+  With 40,000 events and answers in 1 second, the last event started after 9.9 seconds with 4,000 slots, and after 4.3 with 10,000.
+  With 80,000 events and answers in 0.2 seconds, it was about 7 seconds with either.
+</p>
 
 <h2 id="restarts">Restarts and crashes</h2>
 <p>
@@ -293,7 +303,7 @@ label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:1
     <label>Seconds in which all of those should start<input name="within" type="number" min="1" value="30"></label>
     <label>Different hosts among them<input name="hosts" type="number" min="0" value="10000"></label>
     <label>Milliseconds until a target answers<input name="answer" type="number" min="1" value="200"></label>
-    <label>Delivery slots of each server<input name="slots" type="number" min="1" max="10000" value="4000"></label>
+    <label>Delivery slots of each server<input name="slots" type="number" min="1" max="10000" value="10000"></label>
     <label>Index writes per second that AWS allows<input name="quota" type="number" min="1" value="40000"></label>
     <label>Runs per day, in millions<input name="runs" type="number" min="0" value="100"></label>
     <label>Price of a million writes, in dollars<input name="writePrice" type="number" min="0" step="any" value="0.625"></label>
@@ -596,15 +606,15 @@ const ceilings = [
   ["One server with 16 threads (measured)", fastest, "now"],
   ["Due index as it was before, with 64 shards", 16000],
   ["Due index, quota of a new AWS account", 20000],
-  ["Slots of one server", 20000],
-  ["Slots of three servers", 60000],
+  ["Slots of one server", 50000],
   ["Due index with 256 shards", 128000],
+  ["Slots of three servers", 150000],
 ];
 bars("chart-ceilings", {
   label: "Ceilings in events per second.",
   rows: ceilings.map(([name, value, color]) => ({ name, values: [value], color, note: "events per second" })),
   series: [{ name: "Events per second", color: "before" }], legend: [["Calculated", "before"], ["Measured", "now"]],
-  max: 150000, ticks: [0, 50000, 100000], format: (value) => number(value),
+  max: 170000, ticks: [0, 50000, 100000, 150000], format: (value) => number(value),
   axis: "Events per second", reference: { value: 4000, name: "4,000: the load at peak times, spread evenly" },
 });
 table("chart-ceilings", ["Ceiling", "Events per second"], ceilings.map(([name, value]) => [name, number(value)]));

@@ -45,7 +45,7 @@ max_runs_per_day = 10000
 max_stored_schedules = 100000
 
 [delivery]
-timeout_ms = 10000 # How long a target may take to answer, including the connection.
+timeout_ms = 5000 # How long a target may take to answer, including the connection.
 allow_any_address = false # For development: allows http:// and private addresses.
 require_registered_targets = true # Tenants have to show that a target is theirs, see POST /targets.
 only_allowed_hosts = false # With true, events go only to hosts that an operator has allowed, see /admin/hosts.
@@ -57,10 +57,10 @@ retention_days = 7 # How long a finished schedule can be read.
 [dispatcher]
 poll_interval_ms = 1000
 poll_limit = 500 # Index entries read per shard and poll, at most 1000.
-delivery_slots = 4000 # Deliveries at once. Each can need a thread and two open files.
+delivery_slots = 10000 # Deliveries at once, at most 10000. Each can need a thread and two open files.
 delivery_slots_per_tenant = 50 # Must be less than delivery_slots.
 delivery_slots_per_target = 10 # For each host that a tenant's events go to.
-delivery_slots_per_host = 1000 # For all tenants together. Must be less than delivery_slots.
+delivery_slots_per_host = 2500 # For all tenants together. Must be less than delivery_slots.
 backlog_limit = 100000 # Events in memory that are due and wait for a slot. The others are found again later.
 claim_ms = 30000 # Must outlast a delivery and four store calls.
 lease_ms = 15000 # The longest time a shard goes unpolled after a crash, plus a third. At least six store calls.

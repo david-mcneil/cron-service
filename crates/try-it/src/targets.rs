@@ -16,7 +16,7 @@ use crate::happenings::{Happening, Happenings};
 
 /// How long a server waits for a target. The same as `delivery.timeout_ms` is by
 /// default.
-const TIMEOUT: Duration = Duration::from_secs(10);
+const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the requests to one host lead to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

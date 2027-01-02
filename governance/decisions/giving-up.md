@@ -35,7 +35,7 @@ The service cannot tell them apart. Every attempt also uses a delivery slot and 
 
 ## Evidence
 
-**How long a target can be down before a one-time event fails.** Calculated from the waits in `retry.rs`, for a target that refuses at once. If it hangs, each attempt adds 10 seconds.
+**How long a target can be down before a one-time event fails.** Calculated from the waits in `retry.rs`, for a target that refuses at once. If it hangs, each attempt adds 5 seconds.
 
 | Retries | Shortest | Half of the events | Longest |
 |---|---|---|---|
@@ -44,7 +44,7 @@ The service cannot tell them apart. Every attempt also uses a delivery slot and 
 | 20, if the waits could grow to an hour | 4.6 hours | 6.9 hours | 9.1 hours |
 | 185, the most in EventBridge Scheduler, with our waits | 7 hours | 11 hours | 15 hours |
 
-**What more retries cost.** An event whose target hangs uses a slot for 10 seconds with every attempt: 110 seconds in all with 10 retries, 210 with 20, and 1,860 with 185. Many retries therefore make the weakness in [delivery slots](delivery-slots.md) worse, and longer waits do not.
+**What more retries cost.** An event whose target hangs uses a slot for 5 seconds with every attempt: 55 seconds in all with 10 retries, 105 with 20, and 930 with 185. Many retries therefore make the weakness in [delivery slots](delivery-slots.md) worse, and longer waits do not.
 
 **Runs that were missed.** The tests `only_the_latest_missed_run_is_made_up_for` and `runs_that_an_outage_leaves_out_are_counted` show what happens. An outage of 10 minutes costs a schedule that runs every minute 9 runs.
 

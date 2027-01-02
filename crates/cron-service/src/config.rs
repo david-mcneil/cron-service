@@ -152,7 +152,7 @@ pub struct DeliverySettings {
 impl Default for DeliverySettings {
     fn default() -> Self {
         Self {
-            timeout: Duration::from_secs(10),
+            timeout: Duration::from_secs(5),
             allow_any_address: false,
             blocked_addresses: Vec::new(),
             only_allowed_hosts: false,
@@ -334,6 +334,7 @@ fn parse_signing_keys(keys: &[String]) -> Result<Vec<SigningKey>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::page;
 
     const EXAMPLE: &str = include_str!("../../../config.example.toml");
 
@@ -432,6 +433,21 @@ mod tests {
         Config::try_from(file).unwrap_err().to_string()
     }
 
+    /// Whoever builds a target relies on this time.
+    #[test]
+    fn the_documents_say_how_long_a_target_has_to_answer() {
+        let seconds = DeliverySettings::default().timeout.as_secs();
+        let sentence = format!("A target has {seconds} seconds to answer.");
+        for file in [
+            "api.html",
+            "architecture.html",
+            "README.md",
+            "crates/try-it/page/guides.js",
+        ] {
+            assert!(page(file).contains(&sentence), "{file}");
+        }
+    }
+
     /// The example shows every default, so its values have to match.
     #[test]
     fn the_example_file_is_valid_and_shows_the_defaults() {
@@ -471,10 +487,11 @@ mod tests {
         assert!(with_store("[store]\nkind = \"memory\"\ntable = \"t\"\n").is_err());
     }
 
+    /// By default, a delivery takes up to 5 seconds and a store call up to 2.
     #[test]
     fn a_claim_has_to_outlast_a_delivery() {
         let message =
-            error_after(|config| config.dispatcher.claim_length = Duration::from_secs(14));
+            error_after(|config| config.dispatcher.claim_length = Duration::from_secs(5 + 4 * 2));
         assert!(message.contains("claim_ms"), "{message}");
     }
 
