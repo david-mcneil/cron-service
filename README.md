@@ -106,6 +106,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 - `Input` has at most 64 KB. For the rate limit, creating or updating a schedule counts as one request for every 8 KB of it.
 - An event that fires late because its create call arrived late still gets its full `MaximumEventAgeInSeconds`.
 - Without a `RetryPolicy`, an event is attempted up to 11 times, spread over about 7 to 14 minutes plus the time that the attempts take. `MaximumRetryAttempts` can be up to 20.
+- If 5 different events in a row fail at the same path of a host, each server [pauses](governance/decisions/pausing-endpoints.md) it. One event at a time tries the path, later on once a minute, and the others wait without using up attempts. They are sent once it works again, and those that get older than `MaximumEventAgeInSeconds` fail.
 - With `MaximumRetryAttempts` set to 0, an event is attempted at most once. If a server crashes just before it sends the event, the event fails without having been sent.
 - Repeating a create call with the same `ClientToken` returns the existing schedule. After a timeout or status 503, repeat the call. Once the schedule has been [updated](#updating-a-schedule), a repeat gets status 409.
 - A finished schedule can be read for 7 days, and its name can be used again after that.

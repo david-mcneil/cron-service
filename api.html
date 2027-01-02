@@ -268,6 +268,13 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
   After that, the attempt counts as failed, and the event is sent again, even if the target is still working on it.
   A target that needs longer should store the event, answer with status 202 at once, and do the work afterward.
 </p>
+<p>
+  <strong>A path that keeps failing gets fewer requests.</strong>
+  If 5 different events in a row fail at the same path of a host, in a way that leads to a retry, each server pauses it: one event at a time tries the path, after 5 seconds at first, and once a minute later on.
+  The others wait and use up no attempts.
+  They are sent once the path accepts an event, or refuses one for good.
+  This has no setting, and it does not affect other paths of the host or other tenants.
+</p>
 
 <h2 id="tenants">Calls for tenants</h2>
 <p>

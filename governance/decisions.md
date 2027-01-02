@@ -12,6 +12,7 @@ The tables below have one line for each decision. One that is hard to change, or
 | [The due index is the queue](decisions/due-index.md) | Proposed | D-AGT-2 |
 | [Missed runs, retries and giving up](decisions/giving-up.md) | Proposed | D-AGT-3 |
 | [Messages about failures](decisions/failure-messages.md) | Accepted | D-ENG-14, D-GAP-10 |
+| [Pausing endpoints that keep failing](decisions/pausing-endpoints.md) | Accepted | D-ENG-15 |
 | [At least once](decisions/at-least-once.md) | Proposed | D-AGT-1 |
 | [One fleet and one table](decisions/shared-fleet.md) | Proposed | D-GAP-5, D-GAP-6 |
 | [Signing secrets](decisions/signing-secrets.md) | Proposed | D-AGT-10, D-GAP-3 |

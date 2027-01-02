@@ -23,7 +23,7 @@ A delivery slot is permission to have one delivery in progress. An event needs f
 
 An event without a slot waits in the memory of the server. Waiting writes nothing and uses up no attempt. When a slot becomes free, tenants take turns, and within a tenant the target with the fewest deliveries in progress goes first.
 
-All four limits are fixed numbers in the configuration. None of them adapts to what the server observes, and each server applies them by itself.
+All four limits are fixed numbers in the configuration. None of them adapts to what the server observes, and each server applies them by itself. An endpoint that keeps failing gets less than they allow, see [pausing endpoints](pausing-endpoints.md).
 
 ## What speaks for it
 
@@ -74,7 +74,7 @@ A trial that is not in the repository also had a limit for slow targets, which a
 
 Only targets that hang cost this much. A refused connection or an error status ends the delivery at once.
 
-One-time events are worse, because of their retries. By default an event gets 11 attempts within about 15 minutes, which is 55 seconds of a slot if all of them hang. At the peak load of L-LOAD-2, spread evenly, and with three servers, all slots are in use once about 13% of the events have gone to hanging targets for 15 minutes. With 4,000 slots and a timeout of 10 seconds it was about 2.5%. This is calculated.
+One-time events are worse, because of their retries. By default an event gets 11 attempts within about 15 minutes, which is 55 seconds of a slot if all of them hang. If at least 5 events for the same path fail, the server [pauses](pausing-endpoints.md) it since 2027-01-02, and all of them together use at most one slot. At the peak load of L-LOAD-2, spread evenly, and with three servers, all slots are in use once about 13% of the events have gone to hanging targets for 15 minutes. With 4,000 slots and a timeout of 10 seconds it was about 2.5%. This is calculated.
 
 ### Real HTTP, without hanging targets
 
@@ -143,7 +143,7 @@ Turns go by the name of the tenant. In a trial with healthy targets and nothing 
 | Approach | What it would improve | Why it is not chosen |
 |---|---|---|
 | More slots, and a shorter timeout | Many slow targets together: 20% of hanging targets cost nothing noticeable | **Done on 2027-01-02.** Targets that need 5 to 10 seconds have to answer 202 first. |
-| A limit for all slow targets together | The same, for longer outages and larger shares | Kept for later. It adds something that the server remembers about targets, and does nothing in the first minute. |
+| A limit for all slow targets together | The same, for longer outages and larger shares | Kept for later. It does nothing in the first minute. [Pauses](pausing-endpoints.md) do a part of this since 2027-01-02, for paths with several events. |
 | A concurrency or a rate that the tenant chooses for its target | 10 would no longer have to fit everybody. Cloud Tasks and EventBridge API destinations have such a setting. | Another setting to understand, and nobody has asked. Good if tenants do. |
 | Limits that adapt to each target | No number to choose | Hard to predict and to test. [limits.md](../limits.md) says that no limit adapts to load, so the worst case is known in advance. |
 | Letting a tenant use free slots of others | Faster bursts | The slots come back only after up to 5 seconds if the target hangs, and the target gets a load that nobody agreed to. |

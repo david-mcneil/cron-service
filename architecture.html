@@ -1490,17 +1490,49 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
   If many tenants have targets that hang at the same time, they can still use up all slots together, and then everybody’s events are late.
   <a href="governance/decisions/delivery-slots.md">The record on slots</a> says how many it takes, and what could be done.
 </p>
+<h3 id="pauses">When an endpoint keeps failing</h3>
+<p>
+  Slots protect the others from a slow target.
+  The target itself can need protection too.
+  Say that <code>acme</code> has 100 reminders for 13:00, and the program behind <code>shop.example/reminders</code> is down.
+  Every event would find that out for itself, with every attempt that it has.
+  That makes 1,100 requests in a quarter of an hour, and then all 100 events have failed.
+</p>
+<p>
+  So a server draws a conclusion for all of them.
+  If 5 different events in a row fail at the same <strong>endpoint</strong>, which is one path at a host that a tenant’s events go to, the server <strong>pauses</strong> it.
+  From then on, one event at a time tries whether it works again: after 5 seconds, then 10, 20 and 40, and then once a minute.
+  The others wait in the due index and use up no attempts.
+  As soon as the endpoint accepts an event, all of them can start.
+  One that gets older than its caller allows while it waits fails without another request.
+  In this example, the three servers send 190 requests in an hour, and the events outlast the outage if it ends within that hour.
+</p>
+<p>
+  An endpoint is a path and not a whole host, because <code>shop.example/prices</code> may belong to another program, which works.
+  Each server decides by itself and keeps this in memory.
+  <a href="governance/decisions/pausing-endpoints.md">The record on pauses</a> says what else was considered.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> One server loses its connection to the internet, but still reaches the table. To it, every endpoint seems to be down. What would go wrong, and how can it notice? <em>Show an answer</em></summary>
+  <p>It would pause all of them, and hold back the events in its shards that the other servers could deliver.</p>
+  <p>An event that has failed moves to another shard, which another server probably polls. So the server looks in the table whether one of the last events that failed here has been accepted since. If so, the endpoint works, and the server ends the pause. Its events then fail here once, and go to the others.</p>
+</details>
+<details class="ask">
+  <summary><strong>Question.</strong> Why does it take 5 different events, and not 5 failures? <em>Show an answer</em></summary>
+  <p>An event can be the cause itself, for example because the target cannot handle its input. It then fails at every attempt, and the other events must not wait for it.</p>
+</details>
 <details class="ask">
   <summary><strong>Question.</strong> <code>acme</code> has 3,000 events for 13:00, all for one host that answers within 0.2 seconds. Three servers share them evenly. When does the last one start? <em>Show an answer</em></summary>
   <p>On each server, 10 slots can serve this host, and each slot makes 5 deliveries per second. That is 50 per second for a server and 150 for all three, so the last event starts after about 20 seconds.</p>
   <p>This is the price of the protection, and the tenant that sends so much at one moment pays it. It can allow a window, or an operator can raise the limit if the host can take more.</p>
 </details>
 <table class="item">
-  <caption>The item, with the host of the target</caption>
+  <caption>The item, with the host and the path of the target</caption>
   <tbody>
     <tr><th>name</th><td>tenant <code>acme</code>, schedule <code>reminder-17</code></td></tr>
     <tr><th>what was asked for</th><td>at 13:00, send the text to <code>https://shop.example/reminders</code></td></tr>
     <tr class="add"><th>host <span class="tag">new</span></th><td><code>shop.example</code>. The due index has it too, so a server can apply the limits before it reads the item.</td></tr>
+    <tr class="add"><th>hash of the path <span class="tag">new</span></th><td>stands for <code>/reminders</code>. The due index has it too, so a server can leave out the events for a paused endpoint.</td></tr>
     <tr><th>due time, shard, state</th><td>as before</td></tr>
   </tbody>
 </table>
@@ -4094,6 +4126,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td>
           Retries wait up to 1, 2, 4, 8 seconds and so on, with a limit of 5 minutes.
           Each wait is shortened at random by up to half.
+          If 5 different events in a row fail at the same path, the server <a href="#pauses">pauses</a> this endpoint: one event at a time tries it, and the others wait.
         </td>
         <td>
           Stops after the allowed attempts.
@@ -4101,9 +4134,8 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
           A tenant that has given a URL for messages is <a href="#messages">told</a>.
         </td>
         <td>
-          <strong>By default an event fails after 11 attempts, which is 7 to 14 minutes of waiting.</strong>
-          For longer outages, raise <code>MaximumRetryAttempts</code>.
-          Its limit of 20 covers about an hour.
+          <strong>By default an event fails after 11 attempts, which is 7 to 14 minutes of waiting, or after an hour if its endpoint is paused.</strong>
+          For longer outages, raise <code>MaximumRetryAttempts</code>, whose limit of 20 covers about an hour, and <code>MaximumEventAgeInSeconds</code>.
           The retries of a recurring schedule stop earlier if its next run fires.
         </td>
       </tr>

@@ -15,6 +15,7 @@ The service cannot tell them apart. Every attempt also uses a delivery slot and 
 | Case | What happens |
 |---|---|
 | An attempt fails, and another one could help | The event is tried again after about 1 second, then 2, 4 and so on, and after at most 5 minutes. By default there are 10 retries. |
+| 5 different events for the same path fail in a row | The server [pauses](pausing-endpoints.md) this endpoint. The events wait without using up attempts, until it works again or they are too old. |
 | The attempts are used up, or the event is older than `MaximumEventAgeInSeconds`, by default one hour | The event fails. |
 | The next run of the same schedule comes due | The run before it gets no more attempts. |
 | The service was down, and several runs have been missed | Only the latest one is made up for, if it is not too old. |
@@ -28,13 +29,13 @@ The service cannot tell them apart. Every attempt also uses a delivery slot and 
 
 ## What speaks against it
 
-- **A short outage of a target loses events.** With the default, a target that is down for a quarter of an hour loses its one-time events.
+- **A short outage of a target loses events that are few.** With the default, one that is down for a quarter of an hour loses its one-time events, if fewer than 5 wait for the same path. More of them wait for up to an hour.
 - **The age that a caller can choose promises too much.** It goes up to 24 hours, and the 20 retries that are allowed are used up after about an hour.
 - **A daily run can be lost to an outage of the service.** If the service is down for longer than the age, by default one hour, the run is left out, and the next one is a day later.
 
 ## Evidence
 
-**How long a target can be down before a one-time event fails.** Calculated from the waits in `retry.rs`, for a target that refuses at once. If it hangs, each attempt adds 5 seconds.
+**How long a target can be down before a one-time event fails.** Calculated from the waits in `retry.rs`, for a target that refuses at once and has too few events to be paused. If it hangs, each attempt adds 5 seconds.
 
 | Retries | Shortest | Half of the events | Longest |
 |---|---|---|---|
@@ -53,7 +54,7 @@ The service cannot tell them apart. Every attempt also uses a delivery slot and 
 
 | What they see | When | What tells them |
 |---|---|---|
-| A one-time event never arrives | The target was down for more than about 10 minutes | A failure message, if they have given a URL for it. The list of failures, for 7 days. |
+| A one-time event never arrives | The target was down for more than about 10 minutes, or for more than an hour if its path was paused | A failure message, if they have given a URL for it. The list of failures, for 7 days. |
 | A nightly job did not run | It failed 11 times, or the service was down for more than an hour | The same |
 | Runs are missing after an outage | Always, except for the latest one | The same. The log and a metric tell the operator. |
 
@@ -62,6 +63,7 @@ The service cannot tell them apart. Every attempt also uses a delivery slot and 
 | Approach | What it would improve | Why it is not chosen |
 |---|---|---|
 | Longer waits and more retries by default | An event survives an outage of some hours | **Proposed below.** |
+| Pausing paths that keep failing | Events outlast an hour without more requests | **Done,** see [pausing endpoints](pausing-endpoints.md). |
 | As many retries as EventBridge Scheduler allows, 185 | The same | 17 times the slots and the writes for an event whose target stays down |
 | Making up for all runs that were missed | Nothing is left out | A schedule that runs every minute would get 600 runs at once after 10 hours. Targets seldom want that. |
 | A choice for each schedule, all runs or the latest | Both kinds of jobs get what they need | Another setting, and nobody has asked. |
@@ -71,7 +73,7 @@ The service cannot tell them apart. Every attempt also uses a delivery slot and 
 ## Proposed changes
 
 1. Keep the rule that only the latest missed run is made up for.
-2. Let the waits grow to one hour in place of 5 minutes, and make 20 retries and an age of 24 hours the default. Half of the events then survive an outage of almost 7 hours. An event whose target stays down uses twice as many slots and writes as now. Recurring schedules keep giving way to their next run.
+2. Let the waits grow to one hour in place of 5 minutes, and make 20 retries and an age of 24 hours the default. Half of the events then survive an outage of almost 7 hours. Where a path is paused, the age alone decides, and the retries are only for paths with few events. An event whose target stays down uses twice as many slots and writes as now. Recurring schedules keep giving way to their next run.
 3. **Done on 2027-01-02.** `GET /schedules?State=FAILED` also lists recurring schedules with a run that failed or was missed.
 4. **Done on 2027-01-02.** A tenant can have [messages about failures](failure-messages.md) sent to a URL.
 
