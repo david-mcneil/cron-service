@@ -149,8 +149,8 @@ label{font-size:.9rem;color:var(--mut);display:block}input{display:block;width:1
   <p class="sub">The lowest one that applies is the limit.</p>
   <div id="chart-ceilings"></div>
   <figcaption>
-    The due index has 256 shards since this work, and had 64 before.
-    With 64, it would have been the limit for a full minute even after AWS had raised the quota.
+    The due index has 256 shards since this work. Before, it had 64, and an event took four writes to it in place of two.
+    It would then have been the limit for a full minute even after AWS had raised the quota.
   </figcaption>
 </figure>
 <p>
@@ -593,18 +593,18 @@ const seconds = (value) => `${number(value, 1)} s`;
 // Where the ceilings are.
 const fastest = Math.round(80000 / (runs["peak-80000"].ms_after_the_minute.last / 1000) / 100) * 100;
 const ceilings = [
-  ["Due index, quota of a new AWS account", 10000],
   ["One server with 16 threads (measured)", fastest, "now"],
-  ["Due index with 64 shards, as before", 16000],
+  ["Due index as it was before, with 64 shards", 16000],
+  ["Due index, quota of a new AWS account", 20000],
   ["Slots of one server", 20000],
   ["Slots of three servers", 60000],
-  ["Due index with 256 shards", 64000],
+  ["Due index with 256 shards", 128000],
 ];
 bars("chart-ceilings", {
   label: "Ceilings in events per second.",
   rows: ceilings.map(([name, value, color]) => ({ name, values: [value], color, note: "events per second" })),
   series: [{ name: "Events per second", color: "before" }], legend: [["Calculated", "before"], ["Measured", "now"]],
-  max: 70000, ticks: [0, 20000, 40000, 60000], format: (value) => number(value),
+  max: 150000, ticks: [0, 50000, 100000], format: (value) => number(value),
   axis: "Events per second", reference: { value: 4000, name: "4,000: the load at peak times, spread evenly" },
 });
 table("chart-ceilings", ["Ceiling", "Events per second"], ceilings.map(([name, value]) => [name, number(value)]));
