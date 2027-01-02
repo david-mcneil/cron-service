@@ -93,8 +93,7 @@ impl Attempts {
                 tracing::error!(%error, "skipped a due schedule");
                 started.leave_alone_for(UNREADABLE_PAUSE);
             }
-            // The schedule is still in the due index, or will be once the claim
-            // runs out, so a later poll finds it again.
+            // The schedule is still in the due index, so a later poll finds it again.
             Err(error @ (StorageError::Unavailable(_) | StorageError::Invalid(_))) => {
                 tracing::warn!(%error, "could not handle a due schedule");
                 tokio::time::sleep(self.random.around(self.failure_pause)).await;
