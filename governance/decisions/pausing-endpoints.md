@@ -30,7 +30,7 @@ A server remembers which endpoints keep failing. An **endpoint** is one path at 
 
 Each server finds this out for itself, and keeps it in memory. Nothing of it is stored, and no server asks another.
 
-**A server can be wrong about an endpoint.** If its own network is broken and it still reaches the table, every endpoint seems to be down. Without a further rule it would hold back the events in its shards, which the other servers could deliver. An event that has failed moves to another shard at random, and most of the time another server polls that one. So after a failed try, the server looks whether one of the last 5 events that failed here has been accepted since. If so, the endpoint works, and the events that wait here get their attempt, fail, and go to the others.
+**A server can be wrong about an endpoint.** If its own network is broken and it still reaches the table, every endpoint seems to be down. Without a further rule it would hold back the events in its shards, which the other servers could deliver. An event that has failed moves to a shard that another server polls. So after a failed try, the server looks whether one of the last 5 events that failed here has been accepted since. If so, the endpoint works, and the events that wait here get their attempt, fail, and go to the others.
 
 ## What speaks for it
 
@@ -76,7 +76,7 @@ Three servers, and 100 schedules of one tenant that run at the start of every ho
 |---|---|---|
 | Another path at the same host gets an event every minute | From the second minute on, all of them start within a second of their time. At the start of the hour, requests that hang have all slots of the host for 5 seconds. | `an_endpoint_that_is_down_delays_no_others_at_its_host` |
 | Three schedules whose events always fail, and a fourth that works, on the same path | The fourth is never late. | `a_few_bad_events_delay_no_others` |
-| One of three servers reaches no target | It attempts its events all the same, and the others deliver them. At most 15 of 1,000 events fail, as without pauses. | `a_server_without_a_network_does_not_fail_its_events` |
+| One of three servers reaches no target | It attempts its events all the same, and the others deliver them. One retry is enough for each of 1,000 events. | `a_server_without_a_network_does_not_fail_its_events` |
 | Any order of polls, starts and ends, with failures at random | No limit is passed, and no event that could start is left waiting. | `limits_hold_and_no_slot_stays_idle` |
 | Every order in which two servers, a caller and the store can act on a schedule, where a server may have paused the endpoint | All promises about attempts hold. | `every_sequence.rs` |
 
