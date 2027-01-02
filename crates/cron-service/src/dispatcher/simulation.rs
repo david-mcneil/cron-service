@@ -1435,12 +1435,17 @@ async fn check_sharing(seed: u64) {
     assert!(difference <= 1, "seed {seed}: {shares:?}");
 }
 
-/// A target that a server cannot reach, like every other.
-struct Unreachable;
+/// The targets, for a server that can reach none of them.
+#[derive(Default)]
+struct Unreachable {
+    /// The events that it has attempted.
+    events: Mutex<Vec<EventId>>,
+}
 
 #[async_trait]
 impl Deliver for Unreachable {
-    async fn deliver(&self, _: &Schedule, _: HeldSlots) -> Result<(), DeliveryError> {
+    async fn deliver(&self, schedule: &Schedule, _: HeldSlots) -> Result<(), DeliveryError> {
+        self.events.lock().unwrap().push(schedule.event_id());
         let message = "could not connect to the target";
         Err(DeliveryError::Temporary(message.to_owned()))
     }
@@ -1450,7 +1455,8 @@ impl Deliver for Unreachable {
     }
 }
 
-/// One of three servers has no network. Its events are retried by the others.
+/// One of three servers has no network. Another one makes the next attempt for each of
+/// its events, so a single retry is enough.
 #[tokio::test(start_paused = true)]
 async fn a_server_without_a_network_does_not_fail_its_events() {
     let world = World::new(1, true);
@@ -1458,30 +1464,71 @@ async fn a_server_without_a_network_does_not_fail_its_events() {
     let event = |index: usize| name(&format!("event{index}"));
     for index in 0..1000 {
         let mut request = test_request(seconds(1000));
-        request.retry.max_retries = 4;
+        request.retry.max_retries = 1;
         service
             .create(name("acme"), event(index), request, None)
             .await
             .unwrap();
     }
     let _good = [(); 2].map(|()| world.start_server(large_server()));
-    let _bad = world.start_server_with(Arc::new(Unreachable), large_server());
+    let unreachable = Arc::new(Unreachable::default());
+    let _bad = world.start_server_with(unreachable.clone(), large_server());
     sleep_until(&world, seconds(1400)).await;
 
-    let (mut failed, mut retried) = (0, 0);
     for index in 0..1000 {
         let schedule = service.get(&name("acme"), &event(index)).await.unwrap();
-        retried += usize::from(schedule.progress.attempts > 1);
-        match schedule.progress.state {
-            State::Delivered { .. } => {}
-            State::Failed { .. } => failed += 1,
-            _ => panic!("not finished: {schedule:?}"),
-        }
+        let is_delivered = matches!(schedule.progress.state, State::Delivered { .. });
+        assert!(is_delivered, "{schedule:?}");
     }
-    assert!(retried > 200, "the bad server had only {retried} events");
-    // With a third of the shards, the bad server makes all five attempts of about
-    // 5 events in 1000.
-    assert!(failed <= 15, "{failed} events failed");
+    let attempted = unreachable.events.lock().unwrap().len();
+    assert!(
+        attempted > 200,
+        "the bad server had only {attempted} events"
+    );
+}
+
+/// A retry can go to a shard of a server that has just crashed. It waits there until the
+/// other server has taken over that shard, and no longer.
+#[tokio::test(start_paused = true)]
+async fn a_retry_waits_no_longer_than_for_a_takeover() {
+    let world = World::new(1, true);
+    let service = world.service();
+    let events = || (0..200).map(|index| name(&format!("event{index}")));
+    for event in events() {
+        let mut request = test_request(seconds(1000));
+        request.timing = at_once(1000);
+        request.retry.max_retries = 10;
+        // With a path for each, no failure of one event holds back another.
+        request.target.url.set_path(event.as_str());
+        let created = service.create(name("acme"), event, request, None);
+        created.await.unwrap();
+    }
+    let (crashing, _) = world.start_server(large_server());
+    let _staying = world.start_server(large_server());
+    world.target.bad_events.lock().unwrap().extend(events());
+    sleep_until(&world, seconds(995)).await;
+    crashing.abort();
+    sleep_until(&world, seconds(1003)).await;
+    world.target.bad_events.lock().unwrap().clear();
+    sleep_until(&world, seconds(1100)).await;
+
+    let attempts = world.target.attempts.lock().unwrap();
+    let has_failed = |a: &Attempt| matches!(a.result, Some(Err(_)));
+    let failed: HashSet<_> = attempts
+        .iter()
+        .filter(|a| has_failed(a))
+        .map(|a| &a.schedule)
+        .collect();
+    assert!(failed.len() > 50, "only {} events failed", failed.len());
+    let retries = attempts
+        .iter()
+        .filter(|a| !has_failed(a) && failed.contains(&a.schedule));
+    let starts: Vec<_> = retries.map(|a| a.started.since(seconds(995))).collect();
+    assert_eq!(starts.len(), failed.len());
+    // The leases run out after 15 seconds. The other server looks about every 5 seconds,
+    // and then polls.
+    let last = starts.into_iter().max().unwrap();
+    assert!(last <= Duration::from_secs(22), "{last:?} after the crash");
 }
 
 /// Adding a server while there is a backlog adds its slots to the others'.

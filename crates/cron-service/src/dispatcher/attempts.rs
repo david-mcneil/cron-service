@@ -11,11 +11,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{Notify, OwnedSemaphorePermit};
+use tokio::sync::{Notify, OwnedSemaphorePermit, watch};
 use tokio::time::Instant;
 
 use super::backlog::{FailedEvent, Started};
 use super::daily_runs::DailyRuns;
+use super::shards::HeldShards;
 use crate::clock::Clock;
 use crate::delivery::{Deliver, DeliveryError, HeldSlots};
 use crate::domain::{
@@ -25,7 +26,7 @@ use crate::domain::{
 use crate::failure_messages::FailureMessages;
 use crate::metrics::{AttemptOutcome, LeftOut, Metrics};
 use crate::random::Random;
-use crate::storage::{DueItem, ScheduleStorage, StorageError, StoredSchedule, pick_shard};
+use crate::storage::{DueItem, ScheduleStorage, StorageError, StoredSchedule, pick_other_shard};
 
 /// How often the outcome of a delivery is written before giving up. Losing it
 /// means that the event is delivered again.
@@ -52,6 +53,8 @@ pub struct Attempts {
     pub slots_freed: Arc<Notify>,
     pub daily_runs: DailyRuns,
     pub messages: FailureMessages,
+    /// The shards of this server, which its retries avoid.
+    pub held: watch::Receiver<HeldShards>,
 }
 
 /// What became of an entry of the due index.
@@ -387,6 +390,15 @@ impl Attempts {
         );
     }
 
+    /// A shard for a retry, which another server polls if there is one. Otherwise a
+    /// server that cannot reach a target, for example because of its network, could make
+    /// all the attempts of an event. This is the same after every failure, so nobody has
+    /// to find out on which side the trouble is.
+    fn retry_shard(&self) -> u32 {
+        let held = self.held.borrow().at(self.clock.now());
+        pick_other_shard(&held, self.random.fraction())
+    }
+
     /// Stores that `claimed` goes on to `next`. Tries again if that fails, for
     /// as long as the claim lasts.
     async fn store_end(
@@ -396,10 +408,6 @@ impl Attempts {
         next: Progress,
         ended: EndedAttempt,
     ) -> Result<(), StorageError> {
-        // A retry goes to a random shard, which another server probably polls.
-        // Otherwise a server that cannot reach any target, for example because
-        // of its network, would make all the attempts of its events and fail.
-        let retry_shard = pick_shard(self.random.fraction());
         let (mut current, mut next) = (claimed, next);
         let mut attempt = 1;
         loop {
@@ -408,7 +416,7 @@ impl Attempts {
                 Err(error) => Err(error),
                 Ok(()) if next.is_retry() => {
                     self.schedules
-                        .update_and_move(&current, next.clone(), retry_shard)
+                        .update_and_move(&current, next.clone(), self.retry_shard())
                         .await
                 }
                 Ok(()) => self.schedules.update(&current, next.clone()).await,

@@ -12,7 +12,7 @@
 //! Each server finds this out for itself and forgets it when it stops. That costs a few
 //! more requests, and no writes to the store. A server can also be wrong: if its own
 //! network is broken, every endpoint seems to be down. An event that has failed goes to
-//! another server most of the time. If that one could deliver it, the endpoint works, and
+//! another server, if there is one. If that one could deliver it, the endpoint works, and
 //! this server must not hold back the others.
 
 use std::collections::{BTreeMap, VecDeque};

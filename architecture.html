@@ -1020,7 +1020,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
     <tr><th>name</th><td>tenant <code>acme</code>, schedule <code>reminder-17</code></td></tr>
     <tr><th>what was asked for</th><td>at 13:00, send the text to <code>https://shop.example/reminders</code></td></tr>
     <tr><th>due time</th><td>13:00:00.871</td></tr>
-    <tr class="add"><th>shard <span class="tag">new</span></th><td>201. For a retry, the schedule moves to a random shard, so that another server will probably make the next attempt.</td></tr>
+    <tr class="add"><th>shard <span class="tag">new</span></th><td>201. For a retry, the schedule moves to a random shard among those that this server does not hold. So another server makes the next attempt, if there is one.</td></tr>
     <tr><th>state, attempts, last error</th><td>as before</td></tr>
   </tbody>
 </table>
@@ -1515,7 +1515,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
 <details class="ask">
   <summary><strong>Question.</strong> One server loses its connection to the internet, but still reaches the table. To it, every endpoint seems to be down. What would go wrong, and how can it notice? <em>Show an answer</em></summary>
   <p>It would pause all of them, and hold back the events in its shards that the other servers could deliver.</p>
-  <p>An event that has failed moves to another shard, which another server probably polls. So the server looks in the table whether one of the last events that failed here has been accepted since. If so, the endpoint works, and the server ends the pause. Its events then fail here once, and go to the others.</p>
+  <p>An event that has failed moves to a shard that another server polls. So the server looks in the table whether one of the last events that failed here has been accepted since. If so, the endpoint works, and the server ends the pause. Its events then fail here once, and go to the others.</p>
 </details>
 <details class="ask">
   <summary><strong>Question.</strong> Why does it take 5 different events, and not 5 failures? <em>Show an answer</em></summary>
@@ -2349,7 +2349,9 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
 <p>
   The due index has 256 shards.
   A hash of its tenant and name puts each new schedule in one of them.
-  If an attempt fails and is to be repeated, the schedule moves to a random shard, so that another server probably makes the next attempt.
+  If an attempt fails and is to be repeated, the schedule moves to a random shard among those that the server does not hold.
+  The server that polls it makes the next attempt. Nobody has to tell it, because it finds the schedule like any other that is due.
+  A server on its own holds all shards, and then the schedule can move to any.
   A server polls only the shards it holds a lease on.
   All running servers have an equal share of the shards, give or take one.
 </p>
@@ -4286,14 +4288,15 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td>A server runs but cannot reach any target</td>
         <td>
           The attempts it makes fail, and if connections hang, the other events in its shards wait.
-          With three servers and only 4 retries, up to about 1% of events get all their attempts from that server and fail.
-          With the default of 10 retries, that is very unlikely.
+          Another server makes the next attempt, so most of its events arrive some seconds late.
+          If hundreds wait for the same target, they take minutes.
+          An event without any retry fails.
         </td>
         <td>
-          Every retry goes to a random shard, and so probably to another server.
+          Every retry goes to a shard that the server does not hold, and so to another server.
           A connection that takes more than 3 seconds is given up.
         </td>
-        <td>An alert on failed attempts by server, and more retries for events that matter.</td>
+        <td>An alert on failed attempts by server, and at least one retry for events that matter.</td>
       </tr>
       <tr>
         <td>Server clocks disagree</td>

@@ -51,7 +51,7 @@ use kv::{
 
 pub use api_keys::{AddKeyOutcome, ApiKeyStorage, KEY_PARTS};
 pub use due::{DueItem, DuePage, DueTarget};
-pub use encoding::pick_shard;
+pub use encoding::{pick_other_shard, pick_shard};
 pub use error::StorageError;
 pub use host_rules::HostRuleStorage;
 /// Callers get these from this module and hand them back unread, so they need

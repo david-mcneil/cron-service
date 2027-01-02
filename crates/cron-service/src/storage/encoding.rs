@@ -4,6 +4,7 @@
 //! file has to follow the rules for that in [`super`]. Nothing here calls the
 //! store.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use kv::{Attributes, Changes, Cursor, IndexEntry, KvError, StoredItem};
@@ -322,6 +323,15 @@ pub fn pick_shard(fraction: f64) -> u32 {
     ((fraction * f64::from(SHARDS_IN_USE)) as u32).min(SHARDS_IN_USE - 1)
 }
 
+/// Like [`pick_shard`], but one that is not among those `held`, unless these are all.
+pub fn pick_other_shard(held: &BTreeSet<u32>, fraction: f64) -> u32 {
+    let others = (0..SHARDS_IN_USE).filter(|shard| !held.contains(shard));
+    let others: Vec<u32> = others.collect();
+    let index = (fraction * others.len() as f64) as usize;
+    let other = others.get(index).or(others.last());
+    other.copied().unwrap_or_else(|| pick_shard(fraction))
+}
+
 fn state_name(state: &State) -> &'static str {
     match state {
         State::Scheduled { .. } => "scheduled",
@@ -454,6 +464,21 @@ mod tests {
             .collect();
         assert_eq!(picked, (0..SHARDS_IN_USE).collect());
         assert_eq!(pick_shard(1.0), SHARDS_IN_USE - 1);
+    }
+
+    #[test]
+    fn every_shard_can_be_picked_that_is_not_held() {
+        let all: BTreeSet<_> = (0..SHARDS_IN_USE).collect();
+        let picked_beside = |held: &BTreeSet<u32>| -> BTreeSet<u32> {
+            let fractions = (0..=1000).map(|i| f64::from(i) / 1000.0);
+            fractions.map(|f| pick_other_shard(held, f)).collect()
+        };
+        for held in [0..0, 0..85, 85..171, 171..256, 1..256] {
+            let held: BTreeSet<_> = held.collect();
+            assert_eq!(picked_beside(&held), &all - &held);
+        }
+        // A server on its own has no other shards to choose from.
+        assert_eq!(picked_beside(&all), all);
     }
 
     #[test]

@@ -107,7 +107,7 @@ const GUIDES = [
         then: kept => p(
           `Status 503 can pass, so the service tries again. The pauses were ${list(kept.gaps)}.`,
           `The longest possible pause doubles after each attempt, from 1 second up to 5 minutes. The service picks a random time between half of it and all of it. Many events that failed together then do not all come back at the same moment.`,
-          `The dashed circle is the next retry, at ${at(stored("patient").at)}. A retry goes to a random shard, which another server probably polls. So if the network of one server is broken, it does not make all the attempts of an event.`),
+          `The dashed circle is the next retry, at ${at(stored("patient").at)}. A retry goes to a shard that another server polls, if there is one. So if the network of one server is broken, it makes only one of the attempts of an event.`),
       },
       {
         mark: ["#times", "#target-shop-example"],
@@ -288,11 +288,12 @@ const GUIDES = [
         mark: ["#servers", "#target-mail-example", "#times"],
         run: async kept => {
           await runUntil(hasPassed(kept.due + 3500), 10); setRunning(false);
-          kept.arrived = toMail().filter(e => e.isOk).length; kept.lost = toMail().filter(e => e.server === 1 && e.endedAt).length;
+          const accepted = toMail().filter(e => e.isOk);
+          kept.own = accepted.filter(e => e.attempt === 1).length; kept.others = accepted.length - kept.own; kept.lost = toMail().filter(e => e.server === 1 && e.endedAt).length;
           showExchange(toMail().find(e => e.server === 1));
         },
         then: kept => p(
-          `Servers 1 and 3 have delivered their ${kept.arrived} events.`,
+          `Servers 1 and 3 have delivered the ${kept.own} events of their own shards${kept.others ? `, and already ${kept.others} that server 2 could not deliver` : ""}.`,
           `Server 2 made ${kept.lost} attempts, as many as it makes at once to one target of a tenant. It got no connection within 3 seconds and gave them up. Like after any failure, it plans a retry for each event.`),
       },
       {
@@ -307,7 +308,7 @@ const GUIDES = [
         },
         then: kept => p(
           `${kept.delivered === 60 ? "All 60" : kept.delivered} events have arrived, the last one ${seconds(kept.last)} after its time. ${kept.retried} of them needed more than one attempt.`,
-          `A retry goes to a <b>random shard</b>. Two times out of three, another server polls that shard, and its attempt arrives. So no server has to know that the network of another one is broken.`,
+          `A retry always goes to a shard that <b>another server</b> polls, and that one makes the next attempt. This is the same after every failure, so no server has to find out whose network is broken.`,
           kept.wasPaused ? `After 5 failures server 2 paused mail.example, as if it were down, and its other events waited. Then it saw in the table that others had delivered what had failed here. It ended the pause, so that these events could move on as well.` : ""),
       },
       {

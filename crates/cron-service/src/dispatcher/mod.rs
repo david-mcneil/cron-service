@@ -195,6 +195,8 @@ pub struct Dependencies {
 pub struct Dispatcher {
     settings: Settings,
     leases: ShardLeases,
+    /// The shards that `leases` has at the moment.
+    held: watch::Sender<HeldShards>,
     polls: Polls,
     attempts: Arc<Attempts>,
     backlog: Backlog,
@@ -229,6 +231,7 @@ impl Dispatcher {
             metrics: metrics.clone(),
             covered: Covered::default(),
         };
+        let held = watch::Sender::default();
         let attempts = Arc::new(Attempts {
             schedules: schedules.clone(),
             target,
@@ -241,6 +244,7 @@ impl Dispatcher {
             slots_freed: Arc::new(Notify::new()),
             daily_runs: DailyRuns::default(),
             messages,
+            held: held.subscribe(),
         });
         let limits = Limits {
             slots_per_tenant: settings.delivery_slots_per_tenant,
@@ -250,6 +254,7 @@ impl Dispatcher {
         };
         Self {
             leases: ShardLeases::new(leases, settings.lease_length, clock.clone(), random.clone()),
+            held,
             polls: Polls::new(
                 schedules,
                 settings.poll_interval,
@@ -289,6 +294,7 @@ impl Dispatcher {
         let Self {
             settings,
             leases,
+            held: held_sender,
             mut polls,
             attempts,
             mut backlog,
@@ -298,7 +304,7 @@ impl Dispatcher {
             #[cfg(feature = "try-it")]
             paused_targets,
         } = self;
-        let (held_sender, mut held_leases) = watch::channel(HeldShards::default());
+        let mut held_leases = held_sender.subscribe();
 
         let work = async {
             // Dropping the set aborts its tasks.
