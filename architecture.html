@@ -1595,11 +1595,10 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
   So far, everybody wanted the service to work.
   But a caller chooses how much it sends, and also which address the service calls, from inside its own private network.
 </p>
-<details class="ask">
-  <summary><strong>Question.</strong> You have an API key for this service and want to do harm. Which URLs would you try as a target? <em>Show an answer</em></summary>
-  <p>The best one is probably <code>http://169.254.169.254/</code>. On AWS, a server finds its own credentials at this address, and nobody outside the server can reach it. Next come the addresses of other systems in the private network, such as an admin page without a password.</p>
-  <p>You could also choose the URL of somebody you dislike, and have thousands of requests sent there that seem to come from this service.</p>
-</details>
+<p>
+  So the service needs limits on what a caller sends, and rules about where events may go.
+  A target must not be inside the private network, and it must belong to the tenant.
+</p>
 <p>Most of what is added here are checks, before anything is stored and again before an event is sent.</p>
 <figure>
   <div class="scroll">
@@ -1793,7 +1792,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
 </p>
 <details class="ask">
   <summary><strong>Question.</strong> The service looks up the host of a new schedule, and it has a public address. Is it then safe to send the event at 13:00? <em>Show an answer</em></summary>
-  <p>No. The owner of the host name can change its address at any time, for example at 12:59, to <code>169.254.169.254</code>.</p>
+  <p>No. By then, the name can lead to another address.</p>
   <p>The service therefore checks the address to which it is about to connect, at every attempt, and then connects to exactly this address.</p>
 </details>
 <h3>A target that belongs to somebody else</h3>
@@ -2556,48 +2555,40 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
 <h4>Which addresses can be a target</h4>
 <p>
   Only <code>https</code> URLs, and only public addresses.
-  Private networks, the machine itself, and the metadata service of a cloud provider, which hands out credentials, are refused, in every way of writing them.
+  Everything inside a private network, on the machine itself or in the internal services of a cloud provider is refused.
 </p>
 <div class="scroll">
   <table>
     <thead>
       <tr>
-        <th>What a caller could try</th>
-        <th>What the service does</th>
+        <th>What is checked or limited</th>
+        <th>When, and how</th>
       </tr>
     </thead>
     <tbody>
       <tr>
-        <td>A URL with a private address, such as <code>https://127.0.0.1/</code> or <code>https://0x7f.1/</code></td>
-        <td>Refuses the schedule. The address is checked in the form that is really used, after the URL has been parsed.</td>
+        <td>The address in a URL</td>
+        <td>When a schedule is accepted, in the form that is really used, after the URL has been parsed.</td>
       </tr>
       <tr>
-        <td>A name that leads to a private address, such as <code>localhost</code></td>
-        <td>Fails the attempt before connecting. The message is the same as for a name that does not exist, so it reveals nothing about the network.</td>
+        <td>The address that a host name leads to</td>
+        <td>At every attempt, before connecting. The connection then uses exactly the address that was checked.</td>
       </tr>
       <tr>
-        <td>A name that leads to a public address first, and to a private one later</td>
-        <td>Checks the addresses that the connection then uses, for every attempt. There is no gap between the check and its use.</td>
+        <td>Redirects</td>
+        <td>Are not followed.</td>
       </tr>
       <tr>
-        <td>A target that redirects to a private address</td>
-        <td>Does not follow redirects.</td>
+        <td>The answer of a target</td>
+        <td>Only its status code is kept. The rest is discarded, and reading stops after 64 KB or one second.</td>
       </tr>
       <tr>
-        <td>Reading the answer of a system that the caller cannot reach</td>
-        <td>Keeps only the status code. The rest of the answer is discarded.</td>
+        <td>What a caller chooses in the request to a target</td>
+        <td>The URL, the body, and the name of the schedule, which has a small set of allowed characters. All other headers are set by the service.</td>
       </tr>
       <tr>
-        <td>Adding headers to the request</td>
-        <td>Not possible. The caller chooses only the URL and the body, and the name of the schedule, which has a small set of allowed characters.</td>
-      </tr>
-      <tr>
-        <td>A target that never finishes its answer</td>
-        <td>Stops reading after 64 KB or one second.</td>
-      </tr>
-      <tr>
-        <td>Very large requests</td>
-        <td>Limits the text of an event to 64 KB and the URL to 2,048 characters.</td>
+        <td>Sizes</td>
+        <td>The text of an event has at most 64 KB, and the URL at most 2,048 characters.</td>
       </tr>
     </tbody>
   </table>
