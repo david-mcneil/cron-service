@@ -255,11 +255,23 @@ pub enum State {
     },
 }
 
+/// What a server asks for when it wants to make an attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claim {
+    /// The attempt has to be over by then.
+    pub until: Timestamp,
+    pub claim_id: ClaimId,
+    /// Whether the event had to wait because others have failed at its endpoint. If its
+    /// run is over, the next one is not attempted right away then, because it is not its
+    /// turn to try the endpoint.
+    pub was_paused: bool,
+}
+
 /// Everything that can happen to a schedule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Transition {
     /// A server found the schedule due and wants to attempt delivery.
-    Claim { until: Timestamp, claim_id: ClaimId },
+    Claim(Claim),
     /// The target accepted the event.
     Accept,
     /// The attempt failed and may be repeated at `retry_at`.
@@ -318,18 +330,18 @@ impl Schedule {
     pub fn apply(&self, transition: Transition, now: Timestamp) -> Result<Progress, Refusal> {
         let progress = &self.progress;
         match (&progress.state, transition) {
-            (State::Scheduled { due_at: next }, Transition::Claim { until, claim_id })
+            (State::Scheduled { due_at: next }, Transition::Claim(claim))
             | (
                 State::Delivering {
                     claimed_until: next,
                     ..
                 },
-                Transition::Claim { until, claim_id },
+                Transition::Claim(claim),
             ) => {
                 if now < *next {
                     return Err(Refusal::NotDue);
                 }
-                Ok(self.start_attempt(until, claim_id, now))
+                Ok(self.start_attempt(claim, now))
             }
 
             (State::Delivering { .. }, Transition::Accept) => Ok(self.end_run(None, now)),
@@ -391,7 +403,7 @@ impl Schedule {
             (_, Some(replaced)) if replaced.claim_id == *claim_id => {
                 let error = match outcome {
                     Transition::Fail { error, .. } | Transition::Reject { error } => Some(error),
-                    Transition::Claim { .. }
+                    Transition::Claim(_)
                     | Transition::Accept
                     | Transition::Cancel
                     | Transition::Stop => None,
@@ -497,8 +509,25 @@ impl Schedule {
     /// the next one within the same second.
     pub fn event_id(&self) -> EventId {
         match &self.progress.run {
-            Some(run) => format!("{}-{}", self.id, run.time.as_millis()).into(),
+            Some(run) => self.event_id_of_run(run.time),
             None => self.id.to_string().into(),
+        }
+    }
+
+    fn event_id_of_run(&self, time: Timestamp) -> EventId {
+        format!("{}-{}", self.id, time.as_millis()).into()
+    }
+
+    /// Whether the target is known to have accepted this event. Of a recurring schedule,
+    /// only the present run and the one before it are known.
+    pub fn has_accepted(&self, event: &EventId) -> bool {
+        let run = self.progress.run.as_ref();
+        match run.and_then(|run| run.last.as_ref()) {
+            Some(last) if self.event_id_of_run(last.time) == *event => last.error.is_none(),
+            _ => {
+                let is_delivered = matches!(self.progress.state, State::Delivered { .. });
+                is_delivered && self.event_id() == *event
+            }
         }
     }
 
@@ -728,7 +757,7 @@ impl Schedule {
     /// What a claim does to the progress. Another attempt starts, unless there
     /// have been enough or the event is too old. In that case its run ends, and
     /// a recurring schedule goes on to its next one.
-    fn start_attempt(&self, until: Timestamp, claim_id: ClaimId, now: Timestamp) -> Progress {
+    fn start_attempt(&self, claim: Claim, now: Timestamp) -> Progress {
         let progress = &self.progress.without_replaced();
         // Attempts are counted when they start. A delivery that crashes its
         // server every time therefore still runs out of attempts.
@@ -754,8 +783,8 @@ impl Schedule {
             return Progress {
                 attempts: progress.attempts + 1,
                 ..progress.with_state(State::Delivering {
-                    claimed_until: until,
-                    claim_id,
+                    claimed_until: claim.until,
+                    claim_id: claim.claim_id,
                 })
             };
         };
@@ -763,11 +792,11 @@ impl Schedule {
         match ended.state {
             // The next run has fired as well. It is neither too old nor has it
             // been attempted, so this goes no deeper.
-            State::Scheduled { due_at } if due_at <= now => Self {
+            State::Scheduled { due_at } if due_at <= now && !claim.was_paused => Self {
                 progress: ended,
                 ..self.clone()
             }
-            .start_attempt(until, claim_id, now),
+            .start_attempt(claim, now),
             State::Scheduled { .. }
             | State::Delivering { .. }
             | State::Delivered { .. }
@@ -955,10 +984,11 @@ mod tests {
     }
 
     fn claim() -> Transition {
-        Transition::Claim {
+        Transition::Claim(Claim {
             until: seconds(NOW + 30),
             claim_id: "new".to_owned().into(),
-        }
+            was_paused: false,
+        })
     }
 
     fn fail() -> Transition {
@@ -1217,6 +1247,21 @@ mod tests {
     }
 
     #[test]
+    fn a_schedule_knows_whether_its_last_events_were_accepted() {
+        let first = after(&recurring(), claim(), NOW + 5);
+        let event = first.event_id();
+        assert!(!first.has_accepted(&event));
+        assert!(after(&first, Transition::Accept, NOW + 6).has_accepted(&event));
+        assert!(!after(&first, reject(), NOW + 6).has_accepted(&event));
+
+        let once = delivering(NOW);
+        let event = once.event_id();
+        assert!(after(&once, Transition::Accept, NOW).has_accepted(&event));
+        assert!(!after(&once, reject(), NOW).has_accepted(&event));
+        assert!(!after(&once, Transition::Accept, NOW).has_accepted(&"other".to_owned().into()));
+    }
+
+    #[test]
     fn a_run_is_followed_by_the_next() {
         let first = after(&recurring(), claim(), NOW + 5);
         assert_eq!(first.event_id().as_str(), "ids-1000000");
@@ -1273,6 +1318,24 @@ mod tests {
         // The run has not fired yet, although its time has come.
         let claimed = after(&schedule, claim(), NOW + 903);
         assert_eq!(run_of(&claimed).0, NOW + 600);
+    }
+
+    /// Otherwise a hundred schedules with a paused endpoint would all have to wait for
+    /// their turn to try it, and only then learn that a run had failed.
+    #[test]
+    fn a_run_that_is_over_during_a_pause_ends_without_an_attempt_of_the_next() {
+        let claim = Transition::Claim(Claim {
+            until: seconds(NOW + 1000),
+            claim_id: "new".to_owned().into(),
+            was_paused: true,
+        });
+        let ended = after(&recurring(), claim.clone(), NOW + 305);
+        assert_eq!((run_of(&ended).0, ended.progress.attempts), (NOW + 300, 0));
+        assert_eq!(told(&ended).unwrap().0, NOW + 305);
+        assert_eq!(ended.progress.due_at(), Some(seconds(NOW + 305)));
+        // The next one is not over, and gets its attempt when it is its turn.
+        let next = after(&ended, claim, NOW + 306);
+        assert_eq!((run_of(&next).0, next.progress.attempts), (NOW + 300, 1));
     }
 
     #[test]

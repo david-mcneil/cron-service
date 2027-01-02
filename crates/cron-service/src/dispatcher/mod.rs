@@ -70,7 +70,8 @@ use shards::{HeldShards, ShardLeases};
 const MOST_DELIVERY_SLOTS: usize = 10_000;
 
 /// Every limit is fixed by configuration. None of them adapts to what the
-/// dispatcher observes, so its worst-case load on the store is known.
+/// dispatcher observes, so its worst-case load on the store is known. Only an
+/// endpoint that keeps failing gets less than they allow, see [`backlog`].
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -236,6 +237,12 @@ impl Dispatcher {
             daily_runs: DailyRuns::default(),
             messages,
         });
+        let limits = Limits {
+            slots_per_tenant: settings.delivery_slots_per_tenant,
+            slots_per_target: settings.delivery_slots_per_target,
+            slots_per_host: settings.delivery_slots_per_host,
+            waiting: settings.backlog_limit,
+        };
         Self {
             leases: ShardLeases::new(leases, settings.lease_length, clock.clone(), random.clone()),
             polls: Polls::new(
@@ -243,16 +250,11 @@ impl Dispatcher {
                 settings.poll_interval,
                 settings.poll_limit,
                 clock.clone(),
-                random,
+                random.clone(),
                 metrics.clone(),
             ),
             attempts,
-            backlog: Backlog::new(Limits {
-                slots_per_tenant: settings.delivery_slots_per_tenant,
-                slots_per_target: settings.delivery_slots_per_target,
-                slots_per_host: settings.delivery_slots_per_host,
-                waiting: settings.backlog_limit,
-            }),
+            backlog: Backlog::new(limits, random),
             delivery_slots: Arc::new(Semaphore::new(settings.delivery_slots)),
             settings,
             clock,
@@ -314,7 +316,7 @@ impl Dispatcher {
                 // With no slot free, only the end of a delivery can start the
                 // next one. Not looking then matters when many tenants wait.
                 let next_due = (delivery_slots.available_permits() > 0)
-                    .then(|| backlog.next_due(now))
+                    .then(|| backlog.next_start(now))
                     .flatten()
                     .map(|due_at| Instant::now() + due_at.since(now));
                 let next_poll = polls.next_start(&backlog);

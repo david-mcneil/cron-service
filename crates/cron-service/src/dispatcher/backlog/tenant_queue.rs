@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::domain::Timestamp;
 use crate::storage::{DueItem, DueTarget};
 
 /// The waiting schedules of one tenant, by target.
@@ -33,10 +32,15 @@ impl TenantQueue {
         self.len
     }
 
-    /// Takes out the first schedule of a target, which has had its turn then.
-    pub fn serve(&mut self, target: &DueTarget) -> Option<DueItem> {
-        self.last_served = Some(target.clone());
-        self.take(target, BTreeSet::pop_first)
+    pub fn contains(&self, due: &DueItem) -> bool {
+        let queue = self.by_target.get(&due.target);
+        queue.is_some_and(|queue| queue.contains(due))
+    }
+
+    /// Takes out a schedule, whose target has had its turn then.
+    pub fn serve(&mut self, due: &DueItem) {
+        self.last_served = Some(due.target.clone());
+        self.remove(due);
     }
 
     /// Whether the turn goes to others before `target`.
@@ -44,24 +48,15 @@ impl TenantQueue {
         self.last_served.as_ref() >= Some(target)
     }
 
-    /// Gives up the schedule of a target that comes due last, to make room. A
-    /// later poll finds it again.
-    pub fn pop_last(&mut self, target: &DueTarget) -> Option<DueItem> {
-        self.take(target, BTreeSet::pop_last)
-    }
-
-    fn take(
-        &mut self,
-        target: &DueTarget,
-        pop: fn(&mut BTreeSet<DueItem>) -> Option<DueItem>,
-    ) -> Option<DueItem> {
-        let queue = self.by_target.get_mut(target)?;
-        let due = pop(queue)?;
+    /// Takes out a schedule. If that was to make room, a later poll finds it again.
+    pub fn remove(&mut self, due: &DueItem) {
+        let Some(queue) = self.by_target.get_mut(&due.target) else {
+            return;
+        };
+        self.len -= usize::from(queue.remove(due));
         if queue.is_empty() {
-            self.by_target.remove(target);
+            self.by_target.remove(&due.target);
         }
-        self.len -= 1;
-        Some(due)
     }
 
     /// How many schedules wait for one target. The backlog limits this, so that
@@ -80,25 +75,12 @@ impl TenantQueue {
     }
 
     /// Those that have something waiting.
-    #[cfg(test)]
     pub fn targets(&self) -> impl Iterator<Item = &DueTarget> {
         self.by_target.keys()
     }
 
-    /// When the first schedule of a target comes due.
-    pub fn first_due(&self, target: &DueTarget) -> Option<Timestamp> {
-        Some(self.by_target.get(target)?.first()?.due_at)
-    }
-
-    /// Those that have something due at `now`.
-    pub fn due_targets(&self, now: Timestamp) -> impl Iterator<Item = &DueTarget> {
-        self.firsts()
-            .filter(move |due| due.due_at <= now)
-            .map(|due| &due.target)
-    }
-
-    /// The first schedule of each target.
-    pub fn firsts(&self) -> impl Iterator<Item = &DueItem> {
-        self.by_target.values().filter_map(BTreeSet::first)
+    /// What waits for a target, longest due first.
+    pub fn items(&self, target: &DueTarget) -> impl DoubleEndedIterator<Item = &DueItem> {
+        self.by_target.get(target).into_iter().flatten()
     }
 }

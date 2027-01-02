@@ -140,14 +140,19 @@ impl FailureMessages {
     }
 
     /// Looks for failures that the tenant has not been told of, and sends a message about
-    /// them. The due index has said that this is due, and may be out of date.
-    pub async fn check(&self, tenant: &Name, slots: &HeldSlots) -> Result<(), StorageError> {
+    /// them. Returns what came of it. The due index has said that this is due, and may be
+    /// out of date.
+    pub async fn check(
+        &self,
+        tenant: &Name,
+        slots: &HeldSlots,
+    ) -> Result<CheckOutcome, StorageError> {
         let Some(found) = self.settings.get(tenant).await? else {
-            return Ok(());
+            return Ok(CheckOutcome::NothingToTell);
         };
         let checked_at = self.clock.now();
         let Some(claimed) = found.setting.claimed(checked_at, self.claim_length) else {
-            return Ok(());
+            return Ok(CheckOutcome::NothingToTell);
         };
         let claimed = self.put(tenant, claimed, &found).await?;
         let report = self.untold(tenant, &claimed.setting, checked_at).await?;
@@ -156,7 +161,9 @@ impl FailureMessages {
         } else {
             self.send(tenant, &claimed.setting, report, slots).await
         };
-        self.store_end(tenant, claimed, checked_at, &outcome).await
+        self.store_end(tenant, claimed, checked_at, &outcome)
+            .await?;
+        Ok(outcome)
     }
 
     /// The failures that a check at `checked_at` has to tell of.

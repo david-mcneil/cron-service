@@ -10,6 +10,7 @@
 //! ```
 
 mod failure_messages;
+mod pauses;
 mod slow_targets;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -247,6 +248,10 @@ struct RecordingTarget {
     /// Refuses every event, or every failure message.
     refuses_events: AtomicBool,
     refuses_messages: AtomicBool,
+    /// The paths where it answers nobody.
+    hanging_paths: Mutex<HashSet<String>>,
+    /// The schedules whose events it cannot handle, although it works.
+    bad_events: Mutex<HashSet<Name>>,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
     healthy: bool,
@@ -268,6 +273,8 @@ impl RecordingTarget {
             messages: Mutex::default(),
             refuses_events: AtomicBool::new(false),
             refuses_messages: AtomicBool::new(false),
+            hanging_paths: Mutex::default(),
+            bad_events: Mutex::default(),
             clock,
             random,
             healthy,
@@ -277,7 +284,7 @@ impl RecordingTarget {
     }
 
     /// Takes its time and then answers, or does not.
-    async fn answer(&self, tenant: &Name, host: &str) -> Result<(), DeliveryError> {
+    async fn answer(&self, tenant: &Name, target: &Target) -> Result<(), DeliveryError> {
         let choice = if self.healthy {
             0.0
         } else {
@@ -286,7 +293,12 @@ impl RecordingTarget {
         let fixed = self.answer_times.lock().unwrap().get(tenant).copied();
         let delay = fixed.unwrap_or_else(|| self.longest_answer.mul_f64(self.random.fraction()));
         tokio::time::sleep(delay).await;
-        if host.starts_with(HANGING) {
+        let hangs = self
+            .hanging_paths
+            .lock()
+            .unwrap()
+            .contains(target.url.path());
+        if hangs || target.host().starts_with(HANGING) {
             std::future::pending::<()>().await;
         }
         match choice {
@@ -321,10 +333,13 @@ impl Deliver for RecordingTarget {
             });
             attempts.len() - 1
         };
-        let host = schedule.request.target.host();
-        let mut result = self.answer(&schedule.tenant, host).await;
+        let target = &schedule.request.target;
+        let mut result = self.answer(&schedule.tenant, target).await;
         if self.refuses_events.load(Relaxed) {
             result = Err(DeliveryError::Permanent("status 400".to_owned()));
+        }
+        if self.bad_events.lock().unwrap().contains(&schedule.name) {
+            result = Err(DeliveryError::Temporary("status 500".to_owned()));
         }
         let mut attempts = self.attempts.lock().unwrap();
         attempts[index].ended = Some(self.clock.now());
@@ -349,7 +364,7 @@ impl Deliver for RecordingTarget {
             });
             messages.len() - 1
         };
-        self.answer(tenant, message.host()).await?;
+        self.answer(tenant, message).await?;
         if self.refuses_messages.load(Relaxed) {
             return Err(DeliveryError::Temporary("status 503".to_owned()));
         }
@@ -1004,7 +1019,9 @@ async fn work_left_behind_by_deliveries_counts_toward_the_limits() {
 #[tokio::test(start_paused = true)]
 async fn a_slot_that_is_freed_late_is_used_at_once() {
     let world = World::new(1, true);
-    create_many(&world, "lingering", 10, 1000).await;
+    // One more, and the server would pause the endpoint, because all of them fail.
+    const COUNT: usize = 4;
+    create_many(&world, "lingering", COUNT, 1000).await;
     let target = Arc::new(LingeringTarget {
         lingers: Duration::from_millis(200),
         clock: world.clock.clone(),
@@ -1020,10 +1037,10 @@ async fn a_slot_that_is_freed_late_is_used_at_once() {
     sleep_until(&world, seconds(990)).await;
     let _server = world.start_server_with(target, one_at_a_time);
     // Each takes at most 0.3 seconds with its store calls.
-    sleep_until(&world, seconds(1004)).await;
+    sleep_until(&world, seconds(1002)).await;
     let text = world.metrics.render().unwrap();
-    let retried = "cron_attempts_total{outcome=\"retried\"} 10";
-    assert!(text.contains(retried), "{text}");
+    let retried = format!(r#"cron_attempts_total{{outcome="retried"}} {COUNT}"#);
+    assert!(text.contains(&retried), "{text}");
 }
 
 /// A clock that is set back once, by a tenth of a second.
@@ -1641,7 +1658,8 @@ async fn a_tenant_with_a_backlog_does_not_block_others() {
 }
 
 /// Some targets of a tenant never answer, and have far more events than there
-/// are slots. Returns how late the 60 events for its other target start.
+/// are slots. Returns how late the 60 events for its other target start. Each event
+/// has a path of its own, so nothing is paused and only the slots count.
 async fn delays_beside_hanging_targets(hanging: usize, per_target: usize) -> Vec<Duration> {
     let world = World::with_target(1, true, Duration::from_millis(100));
     let service = world.service();
@@ -1649,6 +1667,7 @@ async fn delays_beside_hanging_targets(hanging: usize, per_target: usize) -> Vec
         let mut request = test_request(seconds(time));
         request.timing = at_once(time);
         request.target.url.set_host(Some(host)).unwrap();
+        request.target.url.set_path(&event);
         let created = service.create(name("acme"), name(&event), request, None);
         created.await.unwrap();
     };
@@ -1845,7 +1864,11 @@ fn every(rule: &str, window_minutes: u32) -> Timing {
 
 /// Runs recurring schedules through a time of faults, crashes and updates, then
 /// through one without, and cancels them.
+///
+/// The target fails a third of all attempts. With every second seed, all schedules send
+/// to the same path, which is paused now and then. With the others, each has its own.
 async fn simulate_recurring(seed: u64) {
+    let has_pauses = seed.is_multiple_of(2);
     let world = World::new(seed, false);
     let service = world.service();
     let tenant = name("acme");
@@ -1856,6 +1879,9 @@ async fn simulate_recurring(seed: u64) {
             world.sleep_up_to(Duration::from_secs(20)).await;
             let mut request = test_request(seconds(0));
             request.timing = every(rule, window_minutes);
+            if !has_pauses {
+                request.target.url.set_path(schedule.as_str());
+            }
             let token = Some("token".to_owned().try_into().unwrap());
             until_answered(|| {
                 service.create(
@@ -1927,11 +1953,19 @@ async fn simulate_recurring(seed: u64) {
             .iter()
             .filter(|attempt| attempt.schedule == schedule.name)
             .collect();
+        // Events for a paused endpoint may be late, and some are left out.
+        let calm = (!has_pauses).then_some(calm);
         check_runs(seed, &schedule, &attempts, calm);
     }
 }
 
-fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Timestamp, Timestamp)) {
+/// `calm` is a time in which every run has to start, and on time.
+fn check_runs(
+    seed: u64,
+    schedule: &Schedule,
+    attempts: &[&Attempt],
+    calm: Option<(Timestamp, Timestamp)>,
+) {
     let mut per_run: HashMap<&str, u32> = HashMap::new();
     for attempt in attempts {
         let context = format!("seed {seed}: {attempt:#?}");
@@ -1953,7 +1987,9 @@ fn check_runs(seed: u64, schedule: &Schedule, attempts: &[&Attempt], calm: (Time
         assert!(ended <= pair[1].started, "overlapping: {context}");
         assert!(pair[0].fire_at <= pair[1].fire_at, "wrong order: {context}");
     }
-    // While nothing fails, no run is left out.
+    let Some(calm) = calm else {
+        return;
+    };
     let Timing::Recurring(recurrence) = &schedule.request.timing else {
         panic!("it is recurring");
     };

@@ -42,8 +42,8 @@ pub use recurrence::{FirstRun, Recurrence, Rule};
 pub use registered_target::{RegisteredTarget, Registration};
 pub use retry::{MAX_AGE_SECONDS, MAX_RETRIES, RetryPolicy, retry_delay};
 pub use schedule::{
-    MAX_INPUT_BYTES, PastRun, Progress, Refusal, Request, RequestError, Schedule, State, Target,
-    Transition,
+    Claim, MAX_INPUT_BYTES, PastRun, Progress, Refusal, Request, RequestError, Schedule, State,
+    Target, Transition,
 };
 #[cfg(test)]
 pub use schedule::{ReplacedRun, Run};

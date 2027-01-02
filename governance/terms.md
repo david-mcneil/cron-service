@@ -9,6 +9,7 @@ The words of this service. Code, logs, documents and conversations use them with
 | Backlog | The events that a server has found and not started | `Backlog` |
 | Claim | The right of one server to make one attempt, for a limited time | `Transition::Claim`, `ClaimId` |
 | Due time | When a server has to look at a schedule next. It stays the same during an attempt. | `due_at` |
+| Endpoint | One path at a host that a tenant's events go to, without the query of the URL. Pauses are for one endpoint. | `path_hash` |
 | Event | The message that a target gets | `EventId` |
 | Failure message | What a tenant gets when events fail or runs are missed. It names the schedules and goes to the URL of the message setting. | |
 | Fire time | When an event should be sent for the first time | `fire_at` |
@@ -16,6 +17,7 @@ The words of this service. Code, logs, documents and conversations use them with
 | Lease | The right of one server to poll one shard, for a limited time | `Lease` |
 | Message setting | Where a tenant wants to get its failure messages. A tenant has one or none. | `MessageSetting` |
 | Origin | The scheme, host and port of a URL | |
+| Pause | The time in which a server sends an endpoint only one event now and then, because others have failed there | `Pauses` |
 | Poll | One query for what is due in one shard | `Polls` |
 | Progress | How far the service has got with a schedule | `Progress` |
 | Registered target | A URL that a tenant has named, and confirmed with the code that was sent there. It covers the paths below it. | `RegisteredTarget` |

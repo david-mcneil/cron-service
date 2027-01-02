@@ -198,7 +198,7 @@ mod tests {
 
     use super::super::test_support::*;
     use super::*;
-    use crate::domain::{Failure, Progress, Recurrence, State, Timing, Transition};
+    use crate::domain::{Claim, Failure, Progress, Recurrence, State, Timing, Transition};
     use crate::test_support::{seconds, test_schedule};
 
     const FAILED: Listed = Listed::Failed { since: None };
@@ -293,10 +293,11 @@ mod tests {
         storage.create(&schedule, seconds(0)).await.unwrap();
         let steps = [
             (
-                Transition::Claim {
+                Transition::Claim(Claim {
                     until: seconds(1030),
                     claim_id: "c".to_owned().into(),
-                },
+                    was_paused: false,
+                }),
                 0,
             ),
             (Transition::Reject { error: "no".into() }, 1),

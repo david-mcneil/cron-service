@@ -16,12 +16,12 @@
 //! schedule was read. A server whose copy is out of date can therefore do nothing
 //! but read it again, so here it always has the newest one.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 
 use super::*;
 use crate::domain::{
-    ClaimId, EventId, FirstRun, Progress, Recurrence, Schedule, State, Timestamp, Timing,
+    Claim, ClaimId, EventId, FirstRun, Progress, Recurrence, Schedule, State, Timestamp, Timing,
     Transition,
 };
 use crate::test_support::{seconds, test_schedule};
@@ -83,9 +83,18 @@ enum Call {
 /// Something that changes a schedule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Change {
-    Claim { number: u8 },
-    End { claimed: Stored, answer: Answer },
-    PutBack { found: Stored },
+    /// `was_paused` says whether the server had paused the endpoint.
+    Claim {
+        number: u8,
+        was_paused: bool,
+    },
+    End {
+        claimed: Stored,
+        answer: Answer,
+    },
+    PutBack {
+        found: Stored,
+    },
     Call(Call),
 }
 
@@ -296,11 +305,12 @@ impl Search {
             ..schedule.clone()
         };
         let changed = match change {
-            Change::Claim { number } => {
-                let claim = Transition::Claim {
+            Change::Claim { number, was_paused } => {
+                let claim = Transition::Claim(Claim {
                     until: at(now + CLAIM_TICKS),
                     claim_id: claim_id(number),
-                };
+                    was_paused,
+                });
                 schedule.apply(claim, at(now)).ok().map(progress)
             }
             Change::End { claimed, answer } => {
@@ -457,17 +467,24 @@ impl Search {
                 let due_at = self.schedule(found).progress.due_at();
                 let is_due = due_at.is_some_and(|due_at| due_at <= at(world.now));
                 let number = self.unused_claim(&world);
-                let Some(next) = self.after(found, Change::Claim { number }, world.now) else {
-                    return;
-                };
-                self.check_claim(index, found, next);
-                self.write(index, world, server, next, is_due, |write| match write {
-                    Write::Done => Step::Start {
-                        found: Some(found),
-                        claimed: next,
-                    },
-                    Write::DoneWithoutAnswer | Write::Late => Step::CheckClaim { found, next },
-                });
+                // A pause only makes a difference if the run that was found is over.
+                let claims: BTreeSet<_> = [false, true]
+                    .into_iter()
+                    .filter_map(|was_paused| {
+                        let claim = Change::Claim { number, was_paused };
+                        self.after(found, claim, world.now)
+                    })
+                    .collect();
+                for next in claims {
+                    self.check_claim(index, found, next);
+                    self.write(index, world, server, next, is_due, |write| match write {
+                        Write::Done => Step::Start {
+                            found: Some(found),
+                            claimed: next,
+                        },
+                        Write::DoneWithoutAnswer | Write::Late => Step::CheckClaim { found, next },
+                    });
+                }
             }
             Step::CheckClaim { found, next } => {
                 after.servers[server] = if self.has_progress_of(world.stored, next) {

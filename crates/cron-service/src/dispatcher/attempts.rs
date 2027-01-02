@@ -14,11 +14,13 @@ use std::time::Duration;
 use tokio::sync::{Notify, OwnedSemaphorePermit};
 use tokio::time::Instant;
 
-use super::backlog::Started;
+use super::backlog::{FailedEvent, Started};
 use super::daily_runs::DailyRuns;
 use crate::clock::Clock;
 use crate::delivery::{Deliver, DeliveryError, HeldSlots};
-use crate::domain::{ClaimId, Progress, Schedule, State, Timestamp, Transition, retry_delay};
+use crate::domain::{
+    CheckOutcome, Claim, ClaimId, Progress, Schedule, State, Timestamp, Transition, retry_delay,
+};
 use crate::failure_messages::FailureMessages;
 use crate::metrics::{AttemptOutcome, LeftOut, Metrics};
 use crate::random::Random;
@@ -92,9 +94,13 @@ impl Attempts {
         let result = if started.due.is_for_messages() {
             let tenant = &started.due.target.tenant;
             let checked = self.messages.check(tenant, &slots).await;
-            checked.map(|()| Outcome::Settled)
+            // One that was not accepted has its own rule for when to try again.
+            if checked == Ok(CheckOutcome::Accepted) {
+                started.target_answered();
+            }
+            checked.map(|_| Outcome::Settled)
         } else {
-            self.try_make(&started.due, &slots).await
+            self.try_make(&started, &slots).await
         };
         match result {
             Ok(Outcome::Settled) => started.settled(),
@@ -130,7 +136,12 @@ impl Attempts {
 
     /// The steps of [`Self::make`]: reads the schedule, claims it, calls the
     /// target and stores how that went.
-    async fn try_make(&self, due: &DueItem, slots: &HeldSlots) -> Result<Outcome, StorageError> {
+    async fn try_make(
+        &self,
+        started: &Started,
+        slots: &HeldSlots,
+    ) -> Result<Outcome, StorageError> {
+        let due = &started.due;
         let Some(found) = self.schedules.load_due(due).await? else {
             return Ok(Outcome::Settled);
         };
@@ -139,7 +150,7 @@ impl Attempts {
         {
             return Ok(Outcome::Claimed(claimed_until));
         }
-        let Some(claimed) = self.claim(due, &found).await? else {
+        let Some(claimed) = self.claim(started, &found).await? else {
             return Ok(Outcome::Settled);
         };
         let now = self.clock.now();
@@ -171,14 +182,20 @@ impl Attempts {
             let expected = claimed.schedule.expected_start();
             self.observe_start(found.schedule.expected_start().max(expected), now);
         }
-        let started = Instant::now();
+        let sent_at = Instant::now();
         let result = tokio::time::timeout(
             self.delivery_timeout,
             self.target.deliver(&claimed.schedule, slots.clone()),
         )
         .await
         .unwrap_or_else(|_| Err(DeliveryError::no_answer()));
-        let took = started.elapsed();
+        let took = sent_at.elapsed();
+        let has_failed = matches!(result, Err(DeliveryError::Temporary(_)));
+        if has_failed {
+            started.target_failed(claimed.schedule.event_id());
+        } else {
+            started.target_answered();
+        }
         self.metrics.delivery(took);
         let now = self.clock.now();
         let attempts = claimed.schedule.progress.attempts;
@@ -190,6 +207,9 @@ impl Attempts {
             at: now,
         };
         self.record(due, claimed, ended, error, took).await?;
+        if has_failed && self.was_delivered_elsewhere(started.failed_before()).await {
+            started.works_elsewhere();
+        }
         Ok(Outcome::Settled)
     }
 
@@ -198,15 +218,20 @@ impl Attempts {
     /// claim is for a later run that has fired as well.
     async fn claim(
         &self,
-        due: &DueItem,
+        started: &Started,
         found: &StoredSchedule,
     ) -> Result<Option<StoredSchedule>, StorageError> {
+        let due = &started.due;
         // The schedule was due when it was started. If the clock has been set
         // back a little since then, it still is.
         let now = self.clock.now().max(due.due_at);
         let until = now.plus(self.claim_length);
         let claim_id: ClaimId = self.random.id();
-        let transition = Transition::Claim { until, claim_id };
+        let transition = Transition::Claim(Claim {
+            until,
+            claim_id,
+            was_paused: started.is_try(),
+        });
         let Ok(next) = found.schedule.apply(transition, now) else {
             return Ok(None);
         };
@@ -225,6 +250,20 @@ impl Attempts {
             result => result?,
         };
         Ok(Some(claimed))
+    }
+
+    /// Whether another server has delivered one of the events that have `failed` here. If
+    /// so, it is this server that cannot reach their target.
+    async fn was_delivered_elsewhere(&self, failed: &[FailedEvent]) -> bool {
+        for FailedEvent { due, event } in failed {
+            let found = self.schedules.load_due(due).await;
+            if let Ok(Some(found)) = found
+                && found.schedule.has_accepted(event)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Has the tenant told if `schedule` has failed once it goes on to `next`. This comes

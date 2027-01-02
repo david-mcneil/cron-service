@@ -271,12 +271,13 @@ mod tests {
             Arc::new(Random::from_seed(1)),
             metrics.clone(),
         );
-        let mut backlog = Backlog::new(Limits {
+        let limits = Limits {
             slots_per_tenant: 1,
             slots_per_target: 1,
             slots_per_host: 1,
             waiting: 1,
-        });
+        };
+        let mut backlog = Backlog::new(limits, Arc::new(Random::from_seed(1)));
         let shows = |age: &str| {
             let line = format!("cron_oldest_due_seconds {age}\n");
             metrics.render().unwrap().contains(&line)

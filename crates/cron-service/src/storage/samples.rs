@@ -12,9 +12,9 @@ use kv::{IndexQuery, KvStore, MemoryStore, PartitionQuery, StoredItem, Value};
 
 use super::*;
 use crate::domain::{
-    ApiKey, FirstRun, HostAccess, HostRule, KeyHash, MessageProgress, MessageSetting, Recurrence,
-    RegisteredTarget, Registration, Request, RetryPolicy, Schedule, ServerId, Target, Timestamp,
-    Timing, Transition, Window, Zone,
+    ApiKey, Claim, FirstRun, HostAccess, HostRule, KeyHash, MessageProgress, MessageSetting,
+    Recurrence, RegisteredTarget, Registration, Request, RetryPolicy, Schedule, ServerId, Target,
+    Timestamp, Timing, Transition, Window, Zone,
 };
 use crate::test_support::{name, page, texts, zone};
 
@@ -87,10 +87,11 @@ impl Sample {
         outcome: Transition,
         end: Timestamp,
     ) {
-        let claim = Transition::Claim {
+        let claim = Transition::Claim(Claim {
             until: start.plus(Duration::from_secs(30)),
             claim_id: id("claim"),
-        };
+            was_paused: false,
+        });
         let is_retry = matches!(outcome, Transition::Fail { .. });
         let found = self.get(schedule_name).await;
         let claimed = found.schedule.apply(claim, start).unwrap();

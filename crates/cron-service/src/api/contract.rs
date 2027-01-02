@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::test_server::{Answer, NOON, TestServer};
 use super::{INPUT_PER_REQUEST, MAX_BODY_BYTES, READS_PER_REQUEST, Settings, admin};
 use crate::dispatcher;
-use crate::domain::{CheckOutcome, KeyHash, RegisteredTarget, Registration, Transition};
+use crate::domain::{CheckOutcome, Claim, KeyHash, RegisteredTarget, Registration, Transition};
 use crate::storage::{MessageSettingStorage, ScheduleStorage, TargetStorage};
 use crate::targets::MAX_TARGETS;
 use crate::test_support::{name, page, texts};
@@ -158,10 +158,11 @@ pub async fn seen() -> BTreeMap<String, Seen> {
         let path = format!("/schedules/{schedule_name}");
         calls.call(create, &path, body).await;
     }
-    let claim = Transition::Claim {
+    let claim = Transition::Claim(Claim {
         until: NOON.plus(HOUR + Duration::from_secs(30)),
         claim_id: "claim".to_owned().into(),
-    };
+        was_paused: false,
+    });
     calls
         .deliver("delivering", std::slice::from_ref(&claim))
         .await;
@@ -471,10 +472,11 @@ async fn schedules_in_every_state() -> Vec<Value> {
     calls.call("POST", "/schedules/a", body).await;
     let mut shown = vec![calls.seen["POST"].answer.clone()];
     let now = NOON.plus(HOUR);
-    let claim = Transition::Claim {
+    let claim = Transition::Claim(Claim {
         until: now.plus(Duration::from_secs(30)),
         claim_id: "claim".to_owned().into(),
-    };
+        was_paused: false,
+    });
     let error = "refused".to_owned();
     let retry_at = now;
     let fail = Transition::Fail {

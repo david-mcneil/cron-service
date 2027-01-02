@@ -313,7 +313,7 @@ mod tests {
     use super::super::test_support::*;
     use super::*;
     use crate::domain::{
-        Failure, PastRun, Recurrence, ReplacedRun, Run, State, Timing, Transition,
+        Claim, Failure, PastRun, Recurrence, ReplacedRun, Run, State, Timing, Transition,
     };
     use crate::storage::{DueTarget, SHARD_COUNT};
     use crate::test_support::{seconds, test_schedule, zone};
@@ -445,10 +445,11 @@ mod tests {
         overwrite(&store, &schedule, attribute::LEASE_OWNER, "x".into()).await;
         let before = store.get(&key(&schedule)).await.unwrap().unwrap();
 
-        let claim = Transition::Claim {
+        let claim = Transition::Claim(Claim {
             until: seconds(1030),
             claim_id: "c".to_owned().into(),
-        };
+            was_paused: false,
+        });
         let transitions = [(claim, 1000), (Transition::Accept, 1001)];
         for (transition, now) in transitions {
             let stored = get(&storage, "a", now).await.unwrap();
@@ -494,10 +495,11 @@ mod tests {
             };
             // The second one is for when the first has run out.
             for now in [1010, 1040] {
-                let claim = Transition::Claim {
+                let claim = Transition::Claim(Claim {
                     until: seconds(now + 30),
                     claim_id: "c".to_owned().into(),
-                };
+                    was_paused: false,
+                });
                 apply(claim, now).await;
                 assert_eq!(due_at().await, Some(first));
                 assert_eq!(find_due_anywhere(&storage, now).await.len(), 1);

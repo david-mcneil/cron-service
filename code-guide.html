@@ -202,18 +202,18 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 <pre data-from="crates/cron-service/src/domain/schedule.rs">pub fn apply(&amp;self, transition: Transition, now: Timestamp) -> Result&lt;Progress, Refusal> {
     let progress = &amp;self.progress;
     match (&amp;progress.state, transition) {
-        (State::Scheduled { due_at: next }, Transition::Claim { until, claim_id })
+        (State::Scheduled { due_at: next }, Transition::Claim(claim))
         | (
             State::Delivering {
                 claimed_until: next,
                 ..
             },
-            Transition::Claim { until, claim_id },
+            Transition::Claim(claim),
         ) => {
             if now &lt; *next {
                 return Err(Refusal::NotDue);
             }
-            Ok(self.start_attempt(until, claim_id, now))
+            Ok(self.start_attempt(claim, now))
         }
 
         (State::Delivering { .. }, Transition::Accept) => Ok(self.end_run(None, now)),
@@ -420,7 +420,7 @@ Err(StorageError::Conflict.into())</pre>
     return Ok(Outcome::Settled);
 };
 // …
-let Some(claimed) = self.claim(due, &amp;found).await? else {
+let Some(claimed) = self.claim(started, &amp;found).await? else {
     return Ok(Outcome::Settled);
 };
 // …
@@ -432,6 +432,7 @@ let result = tokio::time::timeout(
 .unwrap_or_else(|_| Err(DeliveryError::no_answer()));
 // …
 self.record(due, claimed, ended, error, took).await?;
+// …
 Ok(Outcome::Settled)</pre>
 <p class="from">From <a href="crates/cron-service/src/dispatcher/attempts.rs"><code>dispatcher/attempts.rs</code></a></p>
 <ul>
@@ -481,6 +482,7 @@ Ok(Outcome::Settled)</pre>
     Keep what was found in memory, and start a task for the next schedule whenever a slot is free.
     Tenants take turns, and each tenant, target and host has a limit.
     So has the whole backlog, and what does not fit is found again by a later poll.
+    If events for the same path of a host keep failing, only one at a time starts there.
     Waiting changes nothing in the store.<span class="where"><a href="crates/cron-service/src/dispatcher/backlog/mod.rs"><code>dispatcher/backlog/mod.rs · add, next_to_deliver</code></a></span>
   </li>
   <li>Read the schedule again, because the index can be out of date.<span class="where"><a href="crates/cron-service/src/dispatcher/attempts.rs"><code>dispatcher/attempts.rs · try_make</code></a></span></li>
@@ -840,7 +842,7 @@ tokio::select! {
         <text class="d" x="534" y="277">attempts: claim, deliver,</text>
         <text class="d" x="534" y="295">store the outcome</text>
         <text class="d" x="534" y="313">backlog: what is waiting,</text>
-        <text class="d" x="534" y="331">turns and limits</text>
+        <text class="d" x="534" y="331">turns, limits and pauses</text>
       </a>
       <a href="#delivery">
         <rect class="b r" x="810" y="140" width="230" height="100" rx="7"/>
@@ -1239,6 +1241,10 @@ tokio::select! {
         <td>What polls still find although it is being delivered or has just been dealt with.</td>
       </tr>
       <tr>
+        <td><a href="crates/cron-service/src/dispatcher/backlog/pauses.rs"><code>backlog/pauses.rs</code></a></td>
+        <td>Which endpoints keep failing, and when the next event can try one of them.</td>
+      </tr>
+      <tr>
         <td><a href="crates/cron-service/src/dispatcher/attempts.rs"><code>attempts.rs</code></a></td>
         <td>One attempt from beginning to end, and what is logged and counted about it.</td>
       </tr>
@@ -1540,6 +1546,7 @@ tokio::select! {
           Extend this one when you change the dispatcher.
           <code>few_events_are_late_while_servers_are_replaced</code> measures lateness during a deployment.
           <a href="crates/cron-service/src/dispatcher/simulation/slow_targets.rs"><code>slow_targets.rs</code></a> measures what slow targets cost the others.
+          <a href="crates/cron-service/src/dispatcher/simulation/pauses.rs"><code>pauses.rs</code></a> has targets that are down for a while.
         </td>
       </tr>
       <tr>

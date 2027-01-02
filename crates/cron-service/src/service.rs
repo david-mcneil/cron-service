@@ -478,7 +478,7 @@ mod tests {
     use super::*;
     use crate::delivery::{AllowedAddresses, TargetNotAllowed, TargetPolicy};
     use crate::domain::{
-        HostAccess, KeyHash, MAX_AGE_SECONDS, MAX_INPUT_BYTES, MAX_RETRIES, MAX_URL_LENGTH,
+        Claim, HostAccess, KeyHash, MAX_AGE_SECONDS, MAX_INPUT_BYTES, MAX_RETRIES, MAX_URL_LENGTH,
         Recurrence, RegisteredTarget, Registration, State,
     };
     use crate::host_rules::HostRules;
@@ -795,10 +795,11 @@ mod tests {
         fixture.clock.set(seconds(1100));
         let until = seconds(1200);
         fixture
-            .apply(Transition::Claim {
+            .apply(Transition::Claim(Claim {
                 until,
                 claim_id: "claim".to_owned().into(),
-            })
+                was_paused: false,
+            }))
             .await;
         assert_eq!(
             fixture.cancel().await,
@@ -859,10 +860,11 @@ mod tests {
     }
 
     fn claim(until: i64) -> Transition {
-        Transition::Claim {
+        Transition::Claim(Claim {
             until: seconds(until),
             claim_id: "claim".to_owned().into(),
-        }
+            was_paused: false,
+        })
     }
 
     #[tokio::test]

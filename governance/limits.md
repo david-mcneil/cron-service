@@ -1,6 +1,6 @@
 # Limits
 
-Everything that the service uses or accepts has a limit. The limits are fixed by configuration or in the code, and none of them adapts to load, so the worst case is known in advance.
+Everything that the service uses or accepts has a limit. The limits are fixed by configuration or in the code, and none of them adapts to load, so the worst case is known in advance. An endpoint that keeps failing gets even less than they allow (L-FIX-58).
 
 The column "Source" is copied from the code or from `config.example.toml`. `check.py` fails if they differ, so a limit cannot change without a change here. It also fails if the code of the service has a number or a duration as a constant that this file does not name.
 
@@ -105,6 +105,11 @@ All of these hold for each server, except L-API-7 and L-API-8. The total of a fl
 | L-FIX-55 | How long to wait after a message that was not accepted, at first and at most | `FIRST_WAIT: Duration = Duration::from_secs(60)`, `LONGEST_WAIT: Duration = Duration::from_secs(60 * 60)` | A URL that is down for days costs little, and one that works again gets its message within an hour. |
 | L-FIX-56 | Failures that one message names | `MAX_NAMED: usize = 20` | Each costs a read. The list of failures has all of them. |
 | L-FIX-57 | How long a server remembers that a tenant has no URL for messages | `REMEMBERED_ABSENCE: Duration = Duration::from_secs(60)` | Otherwise each failure would cost a read. The first check after the tenant has given a URL covers this time. |
+| L-FIX-58 | Different events that have to fail in a row before a server pauses their endpoint | `FAILURES_BEFORE_PAUSE: usize = 5` | One event that fails by itself may be the cause, and already waits longer after each attempt. With L-DEL-4 at 10, an endpoint that hangs is paused after its first 10 events. |
+| L-FIX-59 | Time until one event tries a paused endpoint: at first, and at most | `FIRST_PAUSE: Duration = Duration::from_secs(5)`, `LONGEST_PAUSE: Duration = Duration::from_secs(60)` | B-DEL-12. Events start about a minute after their endpoint works again, at the latest. Each server makes at most about 60 tries an hour. |
+| L-FIX-60 | How long a server remembers an endpoint after its last failure | `REMEMBERED: Duration = Duration::from_secs(10 * 60)` | Longer than L-FIX-59, so an endpoint is not forgotten while events wait for it |
+| L-FIX-61 | How long a server does not pause an endpoint again after another server could reach it | `NO_PAUSE: Duration = Duration::from_secs(60)` | The network of this server may be broken. In this time, the events that have waited get an attempt and then go to the others. |
+| L-FIX-62 | Failing endpoints that one server remembers | `MOST_ENDPOINTS: usize = 50_000` | Calculated: about 60 MB if one event has failed at each, as with an ID in the path, and at most 250 MB with several events and the longest names. What fails beyond that is not paused, and each event has only its own retries. |
 
 These constants are no limits, or only the code notices them. They can change without an engineer: `ACCEPT_PAUSE`, `CHANGE_ATTEMPTS`, `CLEANUP_INTERVAL`, `COUNTED_AT_ONCE`, `DAY`, `DAY_IN_SECONDS`, `DEFAULT_RESULTS`, `DELETED_PER_CALL`, `HANDOVER_CHECK_INTERVAL`, `KEY_PARTS`, `LEFTOVERS_PER_REFRESH`, `LEFTOVER_AFTER`, `MAX_JOIN_AGE`, `MAX_LAST_WRITE`, `MAX_LOGGED_PATH`, `MAX_WAIT`, `MINUTE`, `MIN_CLEANUP`, `MIN_CLEANUP_PAUSE`, `MOST_REQUESTS`, `OTHER_BLOCKING_THREADS`, `PATH_HASH_LENGTH`, `REMEMBERED_TENANTS`, `REST_OF_ONE_EVENT`, `REST_OF_RECURRING`, `SHARDS_IN_USE`, `WRITE_STEP`.
 
