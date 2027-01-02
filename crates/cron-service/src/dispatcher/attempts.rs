@@ -4,6 +4,9 @@
 //! makes an attempt at the same time, send the event to its target, and store
 //! the outcome. At each step the store may fail, or somebody may have changed
 //! the schedule in between. This file decides what happens then.
+//!
+//! The due index also lists when to look for failures that a tenant has not been told
+//! of. That takes a slot like an attempt, and `failure_messages` does the work.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,6 +19,7 @@ use super::daily_runs::DailyRuns;
 use crate::clock::Clock;
 use crate::delivery::{Deliver, DeliveryError, HeldSlots};
 use crate::domain::{ClaimId, Progress, Schedule, State, Timestamp, Transition, retry_delay};
+use crate::failure_messages::FailureMessages;
 use crate::metrics::{AttemptOutcome, LeftOut, Metrics};
 use crate::random::Random;
 use crate::storage::{DueItem, ScheduleStorage, StorageError, StoredSchedule, pick_shard};
@@ -29,7 +33,8 @@ const RECORD_ATTEMPTS: u32 = 3;
 const UNREADABLE_PAUSE: Duration = Duration::from_secs(10 * 60);
 
 /// The part of a server that makes the attempts. Each call makes one, for one
-/// schedule. Who gets a turn, and how many run at once, is up to the dispatcher.
+/// schedule, or looks for the failures of one tenant. Who gets a turn, and how many run
+/// at once, is up to the dispatcher.
 pub struct Attempts {
     pub schedules: Arc<ScheduleStorage>,
     pub target: Arc<dyn Deliver>,
@@ -43,6 +48,7 @@ pub struct Attempts {
     /// Is told whenever slots have become free.
     pub slots_freed: Arc<Notify>,
     pub daily_runs: DailyRuns,
+    pub messages: FailureMessages,
 }
 
 /// What became of an entry of the due index.
@@ -83,19 +89,26 @@ impl Attempts {
     /// not depend on how much is due.
     pub async fn make(&self, started: Started, server_slot: OwnedSemaphorePermit) {
         let slots = self.hold(server_slot, &started);
-        match self.try_make(&started.due, &slots).await {
+        let result = if started.due.is_for_messages() {
+            let tenant = &started.due.target.tenant;
+            let checked = self.messages.check(tenant, &slots).await;
+            checked.map(|()| Outcome::Settled)
+        } else {
+            self.try_make(&started.due, &slots).await
+        };
+        match result {
             Ok(Outcome::Settled) => started.settled(),
             Ok(Outcome::Claimed(until)) => started.claimed_for(until.since(self.clock.now())),
             // After a conflict, another server or a caller has changed it. An
             // update by the caller can leave it due at the same time.
             Ok(Outcome::Unchanged) | Err(StorageError::Conflict) => {}
             Err(error @ StorageError::Unreadable { .. }) => {
-                tracing::error!(%error, "skipped a due schedule");
+                tracing::error!(%error, "skipped an item that is due");
                 started.leave_alone_for(UNREADABLE_PAUSE);
             }
             // The schedule is still in the due index, so a later poll finds it again.
             Err(error @ (StorageError::Unavailable(_) | StorageError::Invalid(_))) => {
-                tracing::warn!(%error, "could not handle a due schedule");
+                tracing::warn!(%error, "could not handle an item that is due");
                 tokio::time::sleep(self.random.around(self.failure_pause)).await;
             }
         }
@@ -164,10 +177,7 @@ impl Attempts {
             self.target.deliver(&claimed.schedule, slots.clone()),
         )
         .await
-        .unwrap_or_else(|_| {
-            let message = "the target did not answer in time".to_owned();
-            Err(DeliveryError::Temporary(message))
-        });
+        .unwrap_or_else(|_| Err(DeliveryError::no_answer()));
         let took = started.elapsed();
         self.metrics.delivery(took);
         let now = self.clock.now();
@@ -200,6 +210,8 @@ impl Attempts {
         let Ok(next) = found.schedule.apply(transition, now) else {
             return Ok(None);
         };
+        // The run that was found may be too old, and then it has failed.
+        self.plan_message(&found.schedule, &next).await?;
         let claimed = match self.schedules.update(found, next.clone()).await {
             Err(StorageError::Unavailable(reason)) => {
                 // The claim may have been stored. Its ID tells it from those of
@@ -213,6 +225,16 @@ impl Attempts {
             result => result?,
         };
         Ok(Some(claimed))
+    }
+
+    /// Has the tenant told if `schedule` has failed once it goes on to `next`. This comes
+    /// before that is stored, see [`FailureMessages::expect_failure`].
+    async fn plan_message(&self, schedule: &Schedule, next: &Progress) -> Result<(), StorageError> {
+        let failed_at = next.failed_at();
+        if failed_at.is_some() && failed_at != schedule.progress.failed_at() {
+            self.messages.expect_failure(&schedule.tenant).await?;
+        }
+        Ok(())
     }
 
     /// Reports the run that `ended` had, if the step to `after` gave it up.
@@ -330,12 +352,15 @@ impl Attempts {
         let (mut current, mut next) = (claimed, next);
         let mut attempt = 1;
         loop {
-            let updated = if next.is_retry() {
-                self.schedules
-                    .update_and_move(&current, next.clone(), retry_shard)
-                    .await
-            } else {
-                self.schedules.update(&current, next.clone()).await
+            let planned = self.plan_message(&current.schedule, &next).await;
+            let updated = match planned {
+                Err(error) => Err(error),
+                Ok(()) if next.is_retry() => {
+                    self.schedules
+                        .update_and_move(&current, next.clone(), retry_shard)
+                        .await
+                }
+                Ok(()) => self.schedules.update(&current, next.clone()).await,
             };
             let Err(mut error) = updated else {
                 return Ok(());

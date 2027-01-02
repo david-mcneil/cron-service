@@ -9,9 +9,10 @@
 //! SIMULATION_SEED=17 cargo test -p cron-service simulation
 //! ```
 
+mod failure_messages;
 mod slow_targets;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::UNIX_EPOCH;
@@ -29,11 +30,13 @@ use super::*;
 use crate::clock::TokioClock;
 use crate::delivery::{DeliveryError, HeldSlots};
 use crate::domain::{
-    EventId, Listed, Name, Recurrence, Schedule, State, Timestamp, Timing, Window,
+    EventId, Listed, Name, Recurrence, Schedule, State, Target, Timestamp, Timing, Window,
 };
 use crate::service::{ScheduleService, ServiceError};
 use crate::storage::{SHARD_COUNT, table_schema};
 use crate::test_support::{name, seconds, test_request, test_targets};
+
+use failure_messages::{SentMessage, ask_for_messages, next_check};
 
 const SEEDS: u64 = 40;
 const SCHEDULES: usize = 40;
@@ -88,6 +91,9 @@ struct Counts {
     index_queries: AtomicU64,
     schedule_reads: AtomicU64,
     schedule_writes: AtomicU64,
+    /// Of message settings.
+    setting_reads: AtomicU64,
+    setting_writes: AtomicU64,
 }
 
 impl FaultyStore {
@@ -165,6 +171,9 @@ impl KvStore for FaultyStore {
         if key.partition.starts_with("schedule~") {
             self.counts.schedule_reads.fetch_add(1, Relaxed);
         }
+        if key.partition.starts_with("failure-messages~") {
+            self.counts.setting_reads.fetch_add(1, Relaxed);
+        }
         self.call(self.inner.get(key)).await
     }
 
@@ -192,6 +201,9 @@ impl KvStore for FaultyStore {
         attributes: Attributes,
         condition: Condition,
     ) -> Result<Version, KvError> {
+        if key.partition.starts_with("failure-messages~") {
+            self.counts.setting_writes.fetch_add(1, Relaxed);
+        }
         self.write(key, self.inner.put(key, attributes, condition))
             .await
     }
@@ -231,6 +243,10 @@ struct Attempt {
 /// A target that records every call, and is healthy or not at random.
 struct RecordingTarget {
     attempts: Mutex<Vec<Attempt>>,
+    messages: Mutex<Vec<SentMessage>>,
+    /// Refuses every event, or every failure message.
+    refuses_events: AtomicBool,
+    refuses_messages: AtomicBool,
     clock: Arc<dyn Clock>,
     random: Arc<Random>,
     healthy: bool,
@@ -238,6 +254,49 @@ struct RecordingTarget {
     longest_answer: Duration,
     /// How long an answer to one of these tenants takes instead.
     answer_times: Mutex<HashMap<Name, Duration>>,
+}
+
+impl RecordingTarget {
+    fn new(
+        clock: Arc<dyn Clock>,
+        random: Arc<Random>,
+        healthy: bool,
+        longest_answer: Duration,
+    ) -> Self {
+        Self {
+            attempts: Mutex::default(),
+            messages: Mutex::default(),
+            refuses_events: AtomicBool::new(false),
+            refuses_messages: AtomicBool::new(false),
+            clock,
+            random,
+            healthy,
+            longest_answer,
+            answer_times: Mutex::default(),
+        }
+    }
+
+    /// Takes its time and then answers, or does not.
+    async fn answer(&self, tenant: &Name, host: &str) -> Result<(), DeliveryError> {
+        let choice = if self.healthy {
+            0.0
+        } else {
+            self.random.fraction()
+        };
+        let fixed = self.answer_times.lock().unwrap().get(tenant).copied();
+        let delay = fixed.unwrap_or_else(|| self.longest_answer.mul_f64(self.random.fraction()));
+        tokio::time::sleep(delay).await;
+        if host.starts_with(HANGING) {
+            std::future::pending::<()>().await;
+        }
+        match choice {
+            c if c < 0.60 => Ok(()),
+            c if c < 0.85 => Err(DeliveryError::Temporary("status 503".to_owned())),
+            c if c < 0.90 => Err(DeliveryError::Permanent("status 400".to_owned())),
+            // Never answers, so the server has to give up.
+            _ => std::future::pending().await,
+        }
+    }
 }
 
 #[async_trait]
@@ -262,33 +321,40 @@ impl Deliver for RecordingTarget {
             });
             attempts.len() - 1
         };
-        let choice = if self.healthy {
-            0.0
-        } else {
-            self.random.fraction()
-        };
-        let fixed = self
-            .answer_times
-            .lock()
-            .unwrap()
-            .get(&schedule.tenant)
-            .copied();
-        let delay = fixed.unwrap_or_else(|| self.longest_answer.mul_f64(self.random.fraction()));
-        tokio::time::sleep(delay).await;
-        if schedule.request.target.host().starts_with(HANGING) {
-            std::future::pending::<()>().await;
+        let host = schedule.request.target.host();
+        let mut result = self.answer(&schedule.tenant, host).await;
+        if self.refuses_events.load(Relaxed) {
+            result = Err(DeliveryError::Permanent("status 400".to_owned()));
         }
-        let result = match choice {
-            c if c < 0.60 => Ok(()),
-            c if c < 0.85 => Err(DeliveryError::Temporary("status 503".to_owned())),
-            c if c < 0.90 => Err(DeliveryError::Permanent("status 400".to_owned())),
-            // Never answers, so the server has to give up.
-            _ => std::future::pending().await,
-        };
         let mut attempts = self.attempts.lock().unwrap();
         attempts[index].ended = Some(self.clock.now());
         attempts[index].result = Some(result.clone());
         result
+    }
+
+    async fn tell(
+        &self,
+        tenant: &Name,
+        message: &Target,
+        _id: &str,
+        _slots: HeldSlots,
+    ) -> Result<(), DeliveryError> {
+        let index = {
+            let mut messages = self.messages.lock().unwrap();
+            messages.push(SentMessage {
+                tenant: tenant.clone(),
+                sent: self.clock.now(),
+                body: serde_json::from_str(&message.input).unwrap(),
+                is_accepted: false,
+            });
+            messages.len() - 1
+        };
+        self.answer(tenant, message.host()).await?;
+        if self.refuses_messages.load(Relaxed) {
+            return Err(DeliveryError::Temporary("status 503".to_owned()));
+        }
+        self.messages.lock().unwrap()[index].is_accepted = true;
+        Ok(())
     }
 }
 
@@ -331,14 +397,12 @@ impl World {
                 slow_shard: Mutex::default(),
                 counts: Counts::default(),
             }),
-            target: Arc::new(RecordingTarget {
-                attempts: Mutex::default(),
-                clock: clock.clone(),
-                random: random.clone(),
+            target: Arc::new(RecordingTarget::new(
+                clock.clone(),
+                random.clone(),
                 healthy,
                 longest_answer,
-                answer_times: Mutex::default(),
-            }),
+            )),
             delivery_timeout: DELIVERY_TIMEOUT,
             metrics: Metrics::new().unwrap(),
             server_clock: clock.clone(),
@@ -350,6 +414,10 @@ impl World {
     fn storage(&self) -> Arc<ScheduleStorage> {
         let retention = Duration::from_secs(7 * 24 * 60 * 60);
         Arc::new(ScheduleStorage::new(self.store.clone(), retention))
+    }
+
+    fn message_settings(&self) -> MessageSettingStorage {
+        MessageSettingStorage::new(self.store.clone())
     }
 
     fn service(&self) -> ScheduleService {
@@ -378,6 +446,7 @@ impl World {
             Dependencies {
                 schedules: self.storage(),
                 leases: LeaseStorage::new(self.store.clone()),
+                message_settings: self.message_settings(),
                 target,
                 delivery_timeout: self.delivery_timeout,
                 clock: self.server_clock.clone(),
@@ -433,6 +502,7 @@ struct Outcome {
     /// The names in the lists of failed schedules.
     listed_as_failed: Vec<Name>,
     attempts: Vec<Attempt>,
+    messages: Vec<SentMessage>,
 }
 
 /// Creates schedules, cancels some of them, and runs unreliable servers until
@@ -444,6 +514,9 @@ async fn simulate(seed: u64) -> Outcome {
     let schedule_name = |index: usize| name(&format!("s{index}"));
 
     let client = async {
+        for tenant in ["acme", "globex"] {
+            ask_for_messages(&world, tenant, "messages.example").await;
+        }
         for index in 0..SCHEDULES {
             let start = seconds((world.random.fraction() * 600.0) as i64);
             until_answered(|| {
@@ -484,7 +557,11 @@ async fn simulate(seed: u64) -> Outcome {
             let finished = schedules.iter().all(|s| s.progress.finished_at().is_some());
             // Also long enough for the indexes to catch up.
             tokio::time::sleep(Duration::from_secs(30)).await;
-            if finished {
+            let checks = [
+                next_check(&world, "acme").await,
+                next_check(&world, "globex").await,
+            ];
+            if finished && checks == [None, None] {
                 return (schedules, list_failed(&service).await);
             }
             assert!(
@@ -500,10 +577,12 @@ async fn simulate(seed: u64) -> Outcome {
         _ = servers => unreachable!("servers run forever"),
     };
     let attempts = world.target.attempts.lock().unwrap().clone();
+    let messages = world.target.messages.lock().unwrap().clone();
     Outcome {
         schedules,
         listed_as_failed,
         attempts,
+        messages,
     }
 }
 
@@ -539,6 +618,22 @@ fn check(outcome: &Outcome) {
         outcome.listed_as_failed, failed,
         "the wrong ones are listed"
     );
+    let has_failed = |schedule: &&Schedule| matches!(schedule.progress.state, State::Failed { .. });
+    let failed = outcome.schedules.iter().filter(has_failed);
+    let failed: BTreeSet<_> = failed
+        .map(|schedule| (schedule.tenant.clone(), schedule.name.clone()))
+        .collect();
+    let messages = outcome.messages.iter();
+    let told: BTreeSet<_> = messages
+        .filter(|message| message.is_accepted)
+        .flat_map(|message| {
+            message
+                .names()
+                .into_iter()
+                .map(|name| (message.tenant.clone(), name))
+        })
+        .collect();
+    assert_eq!(told, failed, "the tenants were told of the wrong ones");
 
     for schedule in &outcome.schedules {
         let attempts: Vec<_> = outcome
@@ -871,6 +966,10 @@ impl Deliver for LingeringTarget {
             drop(slots);
         });
         Err(DeliveryError::Temporary("could not connect".to_owned()))
+    }
+
+    async fn tell(&self, _: &Name, _: &Target, _: &str, _: HeldSlots) -> Result<(), DeliveryError> {
+        panic!("nobody has asked for messages")
     }
 }
 
@@ -1229,14 +1328,12 @@ async fn check_handover(seed: u64, lease_answers: Duration) {
     }
     sleep_until(&world, seconds(970)).await;
     // Records what the one that stops has sent.
-    let own = Arc::new(RecordingTarget {
-        attempts: Mutex::default(),
-        clock: world.clock.clone(),
-        random: world.random.clone(),
-        healthy: true,
-        longest_answer: world.target.longest_answer,
-        answer_times: Mutex::default(),
-    });
+    let own = Arc::new(RecordingTarget::new(
+        world.clock.clone(),
+        world.random.clone(),
+        true,
+        world.target.longest_answer,
+    ));
     let (stopping, stop) = world.start_server_with(own.clone(), large_server());
     let _staying = [(); 2].map(|()| world.start_server(large_server()));
     sleep_until(&world, seconds(1020)).await;
@@ -1329,6 +1426,10 @@ impl Deliver for Unreachable {
     async fn deliver(&self, _: &Schedule, _: HeldSlots) -> Result<(), DeliveryError> {
         let message = "could not connect to the target";
         Err(DeliveryError::Temporary(message.to_owned()))
+    }
+
+    async fn tell(&self, _: &Name, _: &Target, _: &str, _: HeldSlots) -> Result<(), DeliveryError> {
+        panic!("nobody has asked for messages")
     }
 }
 

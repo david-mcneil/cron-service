@@ -12,11 +12,12 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use url::{Position, Url};
+use url::Url;
 
 use super::{
     ClaimId, ClientToken, EventId, Failure, FirstRun, MAX_AGE_SECONDS, MAX_RETRIES, MAX_URL_LENGTH,
     Name, Recurrence, RetryPolicy, ScheduleId, Timestamp, Timing, Window, WindowError, Zone,
+    host_and_port,
 };
 
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -139,7 +140,7 @@ pub struct Target {
 impl Target {
     /// The host that is called, with the port if it is not the usual one.
     pub fn host(&self) -> &str {
-        &self.url[Position::BeforeHost..Position::AfterPort]
+        host_and_port(&self.url)
     }
 }
 

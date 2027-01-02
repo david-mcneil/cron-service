@@ -10,7 +10,8 @@ use url::Url;
 
 use crate::clock::Clock;
 use crate::domain::{MessageSetting, Name};
-use crate::storage::{MessageSettingStorage, StorageError};
+use crate::random::Random;
+use crate::storage::{MessageSettingStorage, StorageError, pick_shard};
 use crate::targets::{TargetProblem, Targets};
 
 /// How often a change is tried again when something else changes the setting at the
@@ -22,6 +23,7 @@ pub struct MessageSettings {
     storage: MessageSettingStorage,
     targets: Arc<Targets>,
     clock: Arc<dyn Clock>,
+    random: Arc<Random>,
 }
 
 #[derive(Debug, Error)]
@@ -39,11 +41,13 @@ impl MessageSettings {
         storage: MessageSettingStorage,
         targets: Arc<Targets>,
         clock: Arc<dyn Clock>,
+        random: Arc<Random>,
     ) -> Self {
         Self {
             storage,
             targets,
             clock,
+            random,
         }
     }
 
@@ -63,12 +67,14 @@ impl MessageSettings {
             let current = self.storage.get(tenant).await?;
             let setting = match &current {
                 Some(stored) if stored.setting.url == url => return Ok(stored.setting.clone()),
-                Some(stored) => stored.setting.with_url(url.clone()),
+                Some(stored) => stored.setting.with_url(url.clone(), self.clock.now()),
                 None => MessageSetting::new(url.clone(), self.clock.now()),
             };
-            match self.storage.put(tenant, &setting, current.as_ref()).await {
+            let shard = pick_shard(self.random.fraction());
+            let current = current.as_ref();
+            match self.storage.put(tenant, setting, current, shard).await {
                 Err(StorageError::Conflict) => {}
-                result => return Ok(result.map(|()| setting)?),
+                result => return Ok(result?.setting),
             }
         }
         Err(StorageError::Conflict.into())
@@ -111,6 +117,7 @@ mod tests {
             MessageSettingStorage::new(store.clone()),
             Arc::new(test_targets(store, needs_registered_targets)),
             Arc::new(TokioClock::starting_at(seconds(1000))),
+            Arc::new(Random::from_seed(1)),
         )
     }
 

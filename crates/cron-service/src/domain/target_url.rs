@@ -1,6 +1,6 @@
 //! Reads the URL of a target as a caller wrote it.
 
-use url::Url;
+use url::{Position, Url};
 
 use super::RequestError;
 
@@ -27,6 +27,12 @@ pub fn parse_url(text: &str) -> Result<Url, RequestError> {
         .then(|| text.parse().ok())
         .flatten()
         .ok_or(RequestError::UrlInvalid)
+}
+
+/// The host of a URL, with the port if it is not the usual one. The limits for a target
+/// and for a host go by this.
+pub fn host_and_port(url: &Url) -> &str {
+    &url[Position::BeforeHost..Position::AfterPort]
 }
 
 #[cfg(test)]

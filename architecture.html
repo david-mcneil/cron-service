@@ -3420,6 +3420,37 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td>Number</td>
         <td>When the rule was set.</td>
       </tr>
+      <tr class="g">
+        <th colspan="3">Message setting</th>
+      </tr>
+      <tr>
+        <td><code>targetUrl</code>, <code>targetHost</code></td>
+        <td>String</td>
+        <td>
+          The URL that the messages go to, and its host.
+          The due index carries the host, as for a schedule.
+        </td>
+      </tr>
+      <tr>
+        <td><code>createdAt</code></td>
+        <td>Number</td>
+        <td>When the tenant first gave a URL.</td>
+      </tr>
+      <tr>
+        <td><code>dueShard</code>, <code>dueAt</code></td>
+        <td>Number</td>
+        <td>
+          When a server has to look for failures next, and the shard of the due index that lists it.
+          Only if something has failed, or the URL is new.
+        </td>
+      </tr>
+      <tr>
+        <td><code>progress</code></td>
+        <td>String</td>
+        <td>
+          As JSON, up to when the tenant has been told of failures, and how the last messages went.
+        </td>
+      </tr>
     </tbody>
   </table>
 </div>
@@ -3442,7 +3473,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td><code>due</code></td>
         <td><code>dueShard</code>, number</td>
         <td><code>dueAt</code>, number</td>
-        <td>The dispatcher, to find due events.</td>
+        <td>The dispatcher, to find due events and the tenants that have to be told of failures.</td>
       </tr>
       <tr>
         <td><code>failed</code></td>
@@ -3724,9 +3755,13 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td><code>failure-messages~acme</code><br><code>setting</code></td>
         <td>
           <div><code>createdAt</code> <code>1797242910000</code><span class="at">14 December, 10:08:30</span></div>
+          <div><code>dueAt</code> <code>1798722790000</code><span class="at">31 December, 13:13:10</span></div>
+          <div><code>dueShard</code> <code>73</code></div>
+          <div><code>progress</code> <code>{"told_until":1797243001000,"due_at":1798722790000,"needed_at":1798720890000,"refusals":5,"last_error":"the target answered with status 503"}</code></div>
+          <div><code>targetHost</code> <code>shop.example</code></div>
           <div><code>targetUrl</code> <code>https://shop.example/hooks/failures</code></div>
         </td>
-        <td>Where acme wants to be told of failures. The confirmed target above covers this URL.</td>
+        <td>Where acme wants to be told of failures. The confirmed target above covers this URL. It has refused five messages about invoice-9, with status 503, so a server tries again at 13:13:10.</td>
       </tr>
       <tr>
         <td>Input</td>
@@ -3745,6 +3780,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
   <code>daily-report</code> is in three of them, because it has work left.
   <code>reminder-17</code> is only in <code>created</code>, so no poll finds it again.
   <code>invoice-9</code> is also in <code>failed</code>, where its tenant can look for it.
+  The message setting is in <code>due</code>, because a message has to be sent.
 </p>
 <div class="scroll">
   <table style="min-width:900px">
@@ -3758,6 +3794,13 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
       </tr>
     </thead>
     <tbody>
+      <tr>
+        <td><code>due</code></td>
+        <td><code>73</code></td>
+        <td><code>1798722790000</code><span class="at">31 December, 13:13:10</span></td>
+        <td><code>failure-messages~acme</code></td>
+        <td><code>shop.example</code></td>
+      </tr>
       <tr>
         <td><code>due</code></td>
         <td><code>73</code></td>

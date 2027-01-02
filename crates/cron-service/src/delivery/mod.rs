@@ -15,7 +15,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use thiserror::Error;
 
-use crate::domain::Schedule;
+use crate::domain::{Name, Schedule, Target};
 
 #[cfg(feature = "server")]
 pub use http::{HttpClient, Settings};
@@ -33,6 +33,16 @@ pub trait Deliver: Send + Sync {
     /// Makes one attempt to deliver the event that is due. The dispatcher
     /// decides whether another one follows.
     async fn deliver(&self, schedule: &Schedule, slots: HeldSlots) -> Result<(), DeliveryError>;
+
+    /// Makes one attempt to tell a tenant of its failures. `message` is where that goes
+    /// and what it says, and `id` identifies it to the receiver.
+    async fn tell(
+        &self,
+        tenant: &Name,
+        message: &Target,
+        id: &str,
+        slots: HeldSlots,
+    ) -> Result<(), DeliveryError>;
 }
 
 /// The room that a delivery takes up in the limits of the server. It is free
@@ -53,4 +63,11 @@ pub enum DeliveryError {
     /// The target understood the event and refused it.
     #[error("{0}")]
     Permanent(String),
+}
+
+impl DeliveryError {
+    /// What a caller reports that has stopped waiting.
+    pub fn no_answer() -> Self {
+        Self::Temporary("the target did not answer in time".to_owned())
+    }
 }

@@ -12,9 +12,9 @@ use kv::{IndexQuery, KvStore, MemoryStore, PartitionQuery, StoredItem, Value};
 
 use super::*;
 use crate::domain::{
-    ApiKey, FirstRun, HostAccess, HostRule, KeyHash, MessageSetting, Recurrence, RegisteredTarget,
-    Registration, Request, RetryPolicy, Schedule, ServerId, Target, Timestamp, Timing, Transition,
-    Window, Zone,
+    ApiKey, FirstRun, HostAccess, HostRule, KeyHash, MessageProgress, MessageSetting, Recurrence,
+    RegisteredTarget, Registration, Request, RetryPolicy, Schedule, ServerId, Target, Timestamp,
+    Timing, Transition, Window, Zone,
 };
 use crate::test_support::{name, page, texts, zone};
 
@@ -300,8 +300,20 @@ async fn store_the_rest(sample: &Sample, shard: u32) {
     let setting = MessageSetting {
         url: "https://shop.example/hooks/failures".parse().unwrap(),
         created_at: at("2026-12-14T10:08:30Z"),
+        progress: MessageProgress {
+            // The first check found nothing. Then an invoice failed, and the tenant could
+            // not be told.
+            told_until: at("2026-12-14T10:10:01Z"),
+            due_at: Some(at("2026-12-31T13:13:10Z")),
+            needed_at: at("2026-12-31T12:41:30Z"),
+            refusals: 5,
+            last_accepted_at: None,
+            last_error: Some("the target answered with status 503".to_owned()),
+        },
     };
-    settings.put(&name("acme"), &setting, None).await.unwrap();
+    let acme = name("acme");
+    let put = settings.put(&acme, setting, None, shard);
+    put.await.unwrap();
 }
 
 /// The key of an item, and its attributes with their values.

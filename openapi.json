@@ -52,6 +52,7 @@
         "type": "object"
       },
       "FailureBody": {
+        "description": "The latest failure of a schedule. It is the same in a message and in an answer of the API.",
         "properties": {
           "Attempts": {
             "minimum": 0,
@@ -82,6 +83,14 @@
         "properties": {
           "CreationTime": {
             "description": "When the tenant first set a URL. Another URL does not change it.",
+            "type": "string"
+          },
+          "LastError": {
+            "description": "Why the last message was not accepted. Left out if it was.",
+            "type": "string"
+          },
+          "LastMessageTime": {
+            "description": "When a message was last accepted, with a 2xx answer. Left out until then.",
             "type": "string"
           },
           "Url": {
@@ -221,6 +230,65 @@
         },
         "required": [
           "Schedules"
+        ],
+        "type": "object"
+      },
+      "MessageBody": {
+        "description": "What one message says.",
+        "properties": {
+          "Failures": {
+            "description": "The latest failures, at most 20, the latest first. Each is the LastFailure of a schedule, with its name.",
+            "items": {
+              "$ref": "#/components/schemas/NamedFailureBody"
+            },
+            "type": "array"
+          },
+          "HasMore": {
+            "description": "Whether more has failed than the message names. GET /schedules?State=FAILED lists all.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "Failures",
+          "HasMore"
+        ],
+        "type": "object"
+      },
+      "NamedFailureBody": {
+        "description": "The latest failure of a schedule. It is the same in a message and in an answer of the API.",
+        "properties": {
+          "Attempts": {
+            "description": "How often its event was sent. 0 for MISSED.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "LastError": {
+            "description": "What the last attempt failed with. Left out if runs were missed after one that went well.",
+            "type": "string"
+          },
+          "MissedRuns": {
+            "description": "How many runs of a recurring schedule were never sent. Left out if there are none.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "Name": {
+            "description": "The name of the schedule.",
+            "type": "string"
+          },
+          "Reason": {
+            "$ref": "#/components/schemas/FailureReason",
+            "description": "FAILED if the target did not accept the event, and MISSED if it was never sent, for example because the service was down."
+          },
+          "ScheduleTime": {
+            "description": "The time of the run.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "Name",
+          "Reason",
+          "ScheduleTime",
+          "Attempts"
         ],
         "type": "object"
       },
@@ -1578,5 +1646,31 @@
     {
       "key": []
     }
-  ]
+  ],
+  "webhooks": {
+    "failureMessage": {
+      "post": {
+        "operationId": "receiveFailureMessage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "The tenant knows"
+          },
+          "default": {
+            "description": "The message is sent again later"
+          }
+        },
+        "summary": "Tells a tenant which schedules have failed"
+      }
+    }
+  }
 }

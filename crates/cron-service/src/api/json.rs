@@ -14,9 +14,10 @@ use url::Url;
 use super::error::ApiError;
 use super::strict_json;
 use crate::domain::{
-    ClientToken, EventId, Failure, ListPosition, Listed, Name, PastRun, Request, RetryPolicy,
-    Schedule, SchedulePage, State, Target, Timestamp, WrittenTiming, Zone, parse_url,
+    ClientToken, EventId, ListPosition, Listed, Name, PastRun, Request, RetryPolicy, Schedule,
+    SchedulePage, State, Target, Timestamp, WrittenTiming, Zone, parse_url,
 };
+use crate::failure_messages::FailureBody;
 use crate::service::Stopped;
 use crate::signing::SigningSecret;
 
@@ -418,45 +419,6 @@ struct LastRunBody {
     last_error: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(rename_all = "UPPERCASE")]
-enum FailureReason {
-    /// The target did not accept the event.
-    Failed,
-    /// The event was never sent.
-    Missed,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(rename_all = "PascalCase")]
-struct FailureBody {
-    reason: FailureReason,
-    schedule_time: String,
-    attempts: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    missed_runs: Option<u32>,
-}
-
-impl From<Failure> for FailureBody {
-    fn from(failure: Failure) -> Self {
-        Self {
-            reason: if failure.is_missed() {
-                FailureReason::Missed
-            } else {
-                FailureReason::Failed
-            },
-            schedule_time: failure.time.to_string(),
-            attempts: failure.attempts,
-            last_error: failure.error,
-            missed_runs: (failure.missed_runs > 0).then_some(failure.missed_runs),
-        }
-    }
-}
-
 impl From<PastRun> for LastRunBody {
     fn from(run: PastRun) -> Self {
         Self {
@@ -538,7 +500,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::domain::{Run, Timing, Window};
+    use crate::domain::{Failure, Run, Timing, Window};
     use crate::test_support::{test_request, test_schedule};
 
     fn valid() -> Value {

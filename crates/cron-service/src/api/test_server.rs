@@ -1,5 +1,5 @@
-//! A server for the tests of the whole API. It delivers no events, so every call to
-//! the store comes from a call to the API and can be counted.
+//! A server for the tests of the whole API. It delivers no events unless a test wants
+//! that, so every call to the store comes from a call to the API and can be counted.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,11 +9,13 @@ use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use kv::MemoryStore;
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 use crate::clock::TokioClock;
 use crate::config::Config;
 use crate::delivery::{DeliveryError, HeldSlots, OutgoingRequest, SendRequest};
+use crate::dispatcher::Dispatcher;
 use crate::domain::{KeyHash, Timestamp};
 use crate::metrics::Metrics;
 use crate::parts::{Outside, Parts};
@@ -39,8 +41,14 @@ pub const NOON: Timestamp = Timestamp::from_millis(1_799_064_000_000);
 /// Answers every request to a target.
 pub struct Client {
     pub status: Mutex<StatusCode>,
-    /// The body of the last request.
-    pub body: Mutex<String>,
+    requests: Mutex<Vec<OutgoingRequest>>,
+}
+
+impl Client {
+    /// The last request that it got.
+    pub fn last(&self) -> OutgoingRequest {
+        self.requests.lock().unwrap().last().unwrap().clone()
+    }
 }
 
 #[async_trait]
@@ -50,7 +58,7 @@ impl SendRequest for Client {
         request: OutgoingRequest,
         _slots: HeldSlots,
     ) -> Result<StatusCode, DeliveryError> {
-        *self.body.lock().unwrap() = request.body;
+        self.requests.lock().unwrap().push(request);
         Ok(*self.status.lock().unwrap())
     }
 }
@@ -58,6 +66,7 @@ impl SendRequest for Client {
 /// The key "acme" belongs to the tenant with that name, and "admin" to an operator.
 pub struct TestServer {
     router: Router,
+    dispatcher: Option<Dispatcher>,
     metrics: Metrics,
     pub client: Arc<Client>,
     pub store: Arc<MemoryStore>,
@@ -77,7 +86,7 @@ impl TestServer {
         let metrics = Metrics::new().unwrap();
         let client = Arc::new(Client {
             status: Mutex::new(StatusCode::OK),
-            body: Mutex::default(),
+            requests: Mutex::default(),
         });
         let outside = Outside {
             store: store.clone(),
@@ -92,10 +101,17 @@ impl TestServer {
         added.await.unwrap();
         Self {
             router: parts.router,
+            dispatcher: Some(parts.dispatcher),
             metrics,
             client,
             store,
         }
+    }
+
+    /// Delivers events from now on.
+    pub fn start_dispatcher(&mut self) {
+        let dispatcher = self.dispatcher.take().unwrap();
+        tokio::spawn(dispatcher.run(CancellationToken::new()));
     }
 
     /// Makes a call a second after the last one, so that the tenant stays within its

@@ -10,7 +10,7 @@ use kv::{Attributes, Changes, Cursor, IndexEntry, KvError, StoredItem};
 use serde::{Deserialize, Serialize};
 
 use super::due::{DueItem, DueTarget};
-use super::keys::{input_key, schedule_of};
+use super::keys::{input_key, schedule_of, tenant_of_due};
 use super::{SHARDS_IN_USE, StorageError, attribute, to_attributes};
 use crate::domain::{
     ClientToken, Name, Progress, Request, Schedule, ScheduleId, State, Timestamp, Timing,
@@ -263,9 +263,8 @@ pub fn has_expired(item: &StoredItem, now: Timestamp) -> bool {
 /// The key names the tenant and the index carries the target's host, so a
 /// server can apply the limits of both without reading the schedule.
 pub fn to_due(entry: IndexEntry, shard: u32) -> Option<DueItem> {
-    let (Some((tenant, _)), Some(due_at)) = (schedule_of(&entry.key), entry.sort.as_integer())
-    else {
-        tracing::warn!(key = ?entry.key, "the due index lists something that is not a schedule");
+    let (Some(tenant), Some(due_at)) = (tenant_of_due(&entry.key), entry.sort.as_integer()) else {
+        tracing::warn!(key = ?entry.key, "the due index lists something that is never due");
         return None;
     };
     let host = entry

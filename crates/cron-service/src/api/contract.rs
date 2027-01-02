@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use super::test_server::{Answer, NOON, TestServer};
 use super::{INPUT_PER_REQUEST, MAX_BODY_BYTES, READS_PER_REQUEST, Settings, admin};
 use crate::dispatcher;
-use crate::domain::{KeyHash, RegisteredTarget, Registration, Transition};
-use crate::storage::{ScheduleStorage, TargetStorage};
+use crate::domain::{CheckOutcome, KeyHash, RegisteredTarget, Registration, Transition};
+use crate::storage::{MessageSettingStorage, ScheduleStorage, TargetStorage};
 use crate::targets::MAX_TARGETS;
 use crate::test_support::{name, page, texts};
 
@@ -102,7 +102,7 @@ pub async fn seen() -> BTreeMap<String, Seen> {
     let register = "POST /targets";
     let target = json!({ "Url": "https://shop.example/" });
     calls.call(register, "/targets", target.clone()).await;
-    let message = calls.server.client.body.lock().unwrap().clone();
+    let message = calls.server.client.last().body;
     let message: Value = serde_json::from_str(&message).unwrap();
     let confirm = "POST /targets/confirm";
     for (url, code) in [
@@ -130,6 +130,21 @@ pub async fn seen() -> BTreeMap<String, Seen> {
     for url in [PRIVATE, "https://unknown.example/", HOOK] {
         let body = json!({ "Url": url });
         calls.call(messages, "/failure-messages", body).await;
+    }
+    // One message has been accepted and the next one has not.
+    let outcomes = [
+        CheckOutcome::Accepted,
+        CheckOutcome::NotAccepted {
+            error: "status 503".to_owned(),
+        },
+    ];
+    let settings = MessageSettingStorage::new(calls.server.store.clone());
+    for outcome in outcomes {
+        let tenant = name("acme");
+        let stored = settings.get(&tenant).await.unwrap().unwrap();
+        let after = stored.setting.after_check(NOON, &outcome, NOON);
+        let put = settings.put(&tenant, after, Some(&stored), 1);
+        put.await.unwrap();
     }
     for method in ["GET", "DELETE", "GET"] {
         let call = format!("{method} /failure-messages");
@@ -427,7 +442,7 @@ fn known_fields(answer: &Answer) -> BTreeSet<String> {
     names.map(str::to_owned).collect()
 }
 
-fn fields_of(objects: &[Value]) -> BTreeSet<String> {
+pub fn fields_of(objects: &[Value]) -> BTreeSet<String> {
     let fields = objects
         .iter()
         .flat_map(|object| object.as_object().unwrap().keys());

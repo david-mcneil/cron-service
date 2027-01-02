@@ -138,6 +138,17 @@ impl Deliver for HttpDelivery {
         self.send(&schedule.tenant, target, id.as_str(), headers, slots)
             .await
     }
+
+    async fn tell(
+        &self,
+        tenant: &Name,
+        message: &Target,
+        id: &str,
+        slots: HeldSlots,
+    ) -> Result<(), DeliveryError> {
+        let headers = HeaderMap::from_iter([(IDEMPOTENCY_KEY, header_value(id)?)]);
+        self.send(tenant, message, id, headers, slots).await
+    }
 }
 
 /// Names, IDs, times and signatures have no characters that a header cannot have.

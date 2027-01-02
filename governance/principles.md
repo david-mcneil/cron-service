@@ -49,9 +49,9 @@ This table belongs to P-STR-10. A name such as `storage::StorageError` allows on
 | `clock` | `domain` |
 | `connections` | Nothing |
 | `delivery` | `clock`, `domain`, `host_rules`, `random`, `signing` |
-| `dispatcher` | `clock`, `delivery`, `domain`, `metrics`, `random`, `settings`, `slots`, `storage` |
+| `dispatcher` | `clock`, `delivery`, `domain`, `failure_messages`, `metrics`, `random`, `settings`, `slots`, `storage` |
 | `domain` | Nothing |
-| `failure_messages` | `clock`, `domain`, `storage`, `targets` |
+| `failure_messages` | `clock`, `delivery`, `domain`, `metrics`, `random`, `storage`, `targets` |
 | `host_rules` | `clock`, `domain`, `random`, `storage` |
 | `logs` | Nothing |
 | `metered_store` | `metrics` |

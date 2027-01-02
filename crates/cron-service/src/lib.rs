@@ -9,13 +9,12 @@
 //!
 //! ```text
 //! api ──▶ service, api_keys, host_rules, targets, failure_messages ──▶ storage
-//! dispatcher ──▶ storage ──▶ kv (memory, DynamoDB)
-//! dispatcher, targets ──▶ delivery ──▶ the caller's URL
+//! dispatcher ──▶ failure_messages, storage ──▶ kv (memory, DynamoDB)
+//! dispatcher, targets, failure_messages ──▶ delivery ──▶ the caller's URL
 //! ```
 //!
 //! `service` and `failure_messages` ask `targets` whether a tenant may have something
-//! sent to a URL.
-//! `delivery` asks `host_rules` whether the operator allows a host, and has
+//! sent to a URL. `delivery` asks `host_rules` whether the operator allows a host, and has
 //! `signing` sign every request.
 //!
 //! `domain` holds the rules that all of these use and depends on none of them.

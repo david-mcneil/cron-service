@@ -59,7 +59,7 @@ pub use host_rules::HostRuleStorage;
 pub use kv::{Cursor, Version};
 pub use leases::{Lease, LeaseStorage, Leases, Presence};
 pub use lists::Counted;
-pub use message_settings::MessageSettingStorage;
+pub use message_settings::{MessageSettingStorage, StoredMessageSetting};
 pub use schedules::{CreateOutcome, ScheduleStorage, StoredSchedule};
 pub use table::table_schema;
 pub use targets::TargetStorage;

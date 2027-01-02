@@ -99,6 +99,7 @@ impl Parts {
             MessageSettingStorage::new(store.clone()),
             targets.clone(),
             clock.clone(),
+            random.clone(),
         ));
         let service = ScheduleService::new(
             schedules.clone(),
@@ -113,7 +114,8 @@ impl Parts {
             config.dispatcher,
             Dependencies {
                 schedules,
-                leases: LeaseStorage::new(store),
+                leases: LeaseStorage::new(store.clone()),
+                message_settings: MessageSettingStorage::new(store),
                 target: delivery,
                 delivery_timeout: config.delivery.timeout,
                 clock,

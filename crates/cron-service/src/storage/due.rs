@@ -6,6 +6,7 @@
 
 use kv::{Cursor, Key};
 
+use super::keys::{Kind, kind_of};
 use crate::domain::{Name, Timestamp};
 
 /// An item that the due index listed. It may have changed since.
@@ -17,6 +18,14 @@ pub struct DueItem {
     pub target: DueTarget,
     /// The shard of the due index that lists it.
     pub shard: u32,
+}
+
+impl DueItem {
+    /// Whether this is not about a schedule but about the tenant's failures, which a
+    /// server has to look for.
+    pub fn is_for_messages(&self) -> bool {
+        kind_of(&self.key) == Some(Kind::MessageSetting)
+    }
 }
 
 #[cfg(feature = "try-it")]

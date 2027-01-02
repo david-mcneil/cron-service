@@ -33,7 +33,9 @@ pub use failure::Failure;
 pub use hex::parse_32_bytes;
 pub use host::{Host, HostAccess, HostRule};
 pub use id::{ClaimId, EventId, ScheduleId, ServerId};
-pub use message_setting::MessageSetting;
+pub use message_setting::{
+    CheckOutcome, FailureReport, MessageProgress, MessageSetting, REMEMBERED_ABSENCE,
+};
 pub use name::Name;
 pub use page::{ListPosition, Listed, SchedulePage};
 pub use recurrence::{FirstRun, Recurrence, Rule};
@@ -45,7 +47,7 @@ pub use schedule::{
 };
 #[cfg(test)]
 pub use schedule::{ReplacedRun, Run};
-pub use target_url::{MAX_URL_LENGTH, parse_url};
+pub use target_url::{MAX_URL_LENGTH, host_and_port, parse_url};
 pub use time::Timestamp;
 pub use timing::{Timing, TimingError, WrittenTiming};
 pub use window::{END_MARGIN, Window, WindowError};

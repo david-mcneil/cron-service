@@ -94,6 +94,24 @@ pub fn schedule_of(key: &Key) -> Option<(Name, Name)> {
     Some((tenant.try_into().ok()?, name.try_into().ok()?))
 }
 
+/// The key of the message setting of a tenant, which has a partition to itself as a
+/// schedule does.
+pub fn message_setting_key(tenant: &Name) -> Key {
+    let partition = partition(Kind::MessageSetting, [tenant.as_str()]);
+    Key::new(partition, "setting")
+}
+
+/// The tenant that an item in the due index belongs to, which can be a schedule or a
+/// message setting.
+pub fn tenant_of_due(key: &Key) -> Option<Name> {
+    if let Some((tenant, _)) = schedule_of(key) {
+        return Some(tenant);
+    }
+    let (_, tenant) = key.partition.split_once(SEPARATOR)?;
+    let tenant = tenant.try_into().ok()?;
+    (*key == message_setting_key(&tenant)).then_some(tenant)
+}
+
 /// The key of an input that has an item of its own. An update that brings another
 /// input writes it beside the old one.
 ///
@@ -174,6 +192,25 @@ mod tests {
         assert_eq!(schedule_of(&key), Some((name("a-cme"), name("in.voice_1"))));
         for other in ["servers", "schedule~a", "schedule~a~b~c", "keys~a~b"] {
             assert_eq!(schedule_of(&Key::new(other, "schedule")), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_due_item_says_which_tenant_it_belongs_to() {
+        let tenant = name("a-cme");
+        for key in [
+            schedule_key(&tenant, &name("b")),
+            message_setting_key(&tenant),
+        ] {
+            assert_eq!(tenant_of_due(&key), Some(tenant.clone()), "{key:?}");
+        }
+        for other in [
+            "servers",
+            "failure-messages",
+            "failure-messages~a~b",
+            "targets~a",
+        ] {
+            assert_eq!(tenant_of_due(&Key::new(other, "setting")), None, "{other}");
         }
     }
 }

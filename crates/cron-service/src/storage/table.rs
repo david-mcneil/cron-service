@@ -14,7 +14,7 @@
 //! | API key | `api-keys~<first digit>` | the hash of the key | `keyTenant`, `createdAt` |
 //! | Registered target | `targets~<tenant>` | the hash of the URL | `targetUrl`, `createdAt`, `codeHash`, `expiresAt` |
 //! | Rule for a host | `hosts` | the hash of the host | `host`, `hostAccess`, `createdAt` |
-//! | Message setting | `failure-messages~<tenant>` | `setting` | `targetUrl`, `createdAt` |
+//! | Message setting | `failure-messages~<tenant>` | `setting` | `targetUrl`, `targetHost`, `createdAt`, `dueShard`, `dueAt`, `progress` |
 //!
 //! What an item of each kind is for:
 //!
@@ -34,13 +34,13 @@
 //! - **Rule for a host.** What an operator has decided for all tenants: whether events
 //!   can go to a host.
 //! - **Message setting.** The URL where a tenant wants to be told when events fail or
-//!   runs are missed.
+//!   runs are missed, up to when it has been told, and when a server has to look again.
 //!
 //! An index holds the items that have both of the attributes that it is built on, so
 //! an item leaves it when one of them is removed:
 //!
-//! - **`due`** finds the schedules that a server has to look at, in the order of their
-//!   times. Only those with work left have a `dueAt`.
+//! - **`due`** finds the schedules and the message settings that a server has to look at,
+//!   in the order of their times. Only those with work left have a `dueAt`.
 //! - **`failed`** lists the schedules of a tenant that have failed, and the recurring
 //!   ones with a run that failed or was missed.
 //! - **`created`** lists all schedules of a tenant, and they are counted in it.
@@ -94,12 +94,12 @@ pub mod attribute {
     /// set or the first URL for messages given. An update of a schedule leaves it as it
     /// is.
     pub const CREATED_AT: &str = "createdAt";
-    /// The host that the event goes to. The due index carries it, so that a server
+    /// The host that the event or the failure message goes to. The due index carries it, so that a server
     /// can apply the limit for each target before it reads the schedule.
     pub const TARGET_HOST: &str = "targetHost";
-    /// The shard of the due index that the schedule is in.
+    /// The shard of the due index that the schedule or the message setting is in.
     pub const DUE_SHARD: &str = "dueShard";
-    /// When a server has to look at the schedule next. It stays the same during an
+    /// When a server has to look at the item next. For a schedule, it stays the same during an
     /// attempt, and `progress` says until when that can go on. Only while there is work
     /// left.
     pub const DUE_AT: &str = "dueAt";
@@ -119,7 +119,8 @@ pub mod attribute {
     pub const SCHEDULE: &str = "schedule";
     /// How far the delivery has got, as JSON: the state, the attempts, the last error,
     /// and for a recurring schedule the current run, the last one and the latest
-    /// failure.
+    /// failure. For a message setting, up to when the tenant has been told of failures,
+    /// and how that went.
     pub const PROGRESS: &str = "progress";
     /// The sort key of the input, if it has an item of its own. Otherwise it is in
     /// `schedule`.

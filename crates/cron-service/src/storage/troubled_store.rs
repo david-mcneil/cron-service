@@ -2,6 +2,7 @@
 //! modules that have to cope with it.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use kv::{
@@ -15,6 +16,8 @@ pub enum Trouble {
     None,
     /// As if the table was throttled.
     PutsFail,
+    /// Reads of one item end without an answer after two seconds.
+    GetsTimeOut,
     /// Those of a partition. Queries of an index work.
     QueriesFail,
     IndexQueriesFail,
@@ -64,6 +67,10 @@ impl TroubledStore {
 #[async_trait]
 impl KvStore for TroubledStore {
     async fn get(&self, key: &Key) -> Result<Option<StoredItem>, KvError> {
+        if self.has(Trouble::GetsTimeOut) {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            return Err(KvError::Unavailable("timeout".to_owned()));
+        }
         self.store.get(key).await
     }
 

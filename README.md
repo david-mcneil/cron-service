@@ -436,6 +436,7 @@ Each kind can then have as many servers as it needs, and a flood of calls takes 
 | `cron_delivery_slots_in_use` | gauge | Delivery slots in use, out of the `delivery_slots` of the server |
 | `cron_attempts_total` | counter by `outcome` | Attempts to deliver, by how they ended |
 | `cron_runs_left_out_total` | counter by `reason` | Runs of recurring schedules whose time came and that were never attempted. `behind`: later ones had come due as well by the time the service got to them. `update`: the caller changed the times first |
+| `cron_failure_messages_total` | counter by `outcome` | Messages that tell tenants of their failures: `delivered`, or `retried` if the URL did not accept one and it will be sent again |
 | `cron_delivery_seconds` | histogram | How long targets took to answer an attempt, or until it was given up |
 | `cron_shards_held` | gauge | Shards that this server polls |
 | `cron_shard_polls_total` | counter by `result` | Polls that worked or failed |

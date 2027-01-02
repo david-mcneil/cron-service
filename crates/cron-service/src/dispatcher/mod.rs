@@ -54,10 +54,11 @@ use crate::clock::Clock;
 use crate::delivery::Deliver;
 #[cfg(feature = "try-it")]
 use crate::domain::ServerId;
+use crate::failure_messages::{Covered, FailureMessages};
 use crate::metrics::Metrics;
 use crate::random::Random;
 use crate::settings::{milliseconds, require, require_at_most, require_positive};
-use crate::storage::{LeaseStorage, ScheduleStorage};
+use crate::storage::{LeaseStorage, MessageSettingStorage, ScheduleStorage};
 
 use attempts::Attempts;
 use backlog::{Backlog, Limits};
@@ -179,6 +180,7 @@ impl Settings {
 pub struct Dependencies {
     pub schedules: Arc<ScheduleStorage>,
     pub leases: LeaseStorage,
+    pub message_settings: MessageSettingStorage,
     pub target: Arc<dyn Deliver>,
     /// How long `target` may take for one delivery.
     pub delivery_timeout: Duration,
@@ -203,12 +205,24 @@ impl Dispatcher {
         let Dependencies {
             schedules,
             leases,
+            message_settings,
             target,
             delivery_timeout,
             clock,
             random,
             metrics,
         } = dependencies;
+        let messages = FailureMessages {
+            settings: message_settings,
+            schedules: schedules.clone(),
+            target: target.clone(),
+            delivery_timeout,
+            claim_length: settings.claim_length,
+            clock: clock.clone(),
+            random: random.clone(),
+            metrics: metrics.clone(),
+            covered: Covered::default(),
+        };
         let attempts = Arc::new(Attempts {
             schedules: schedules.clone(),
             target,
@@ -220,6 +234,7 @@ impl Dispatcher {
             failure_pause: settings.poll_interval,
             slots_freed: Arc::new(Notify::new()),
             daily_runs: DailyRuns::default(),
+            messages,
         });
         Self {
             leases: ShardLeases::new(leases, settings.lease_length, clock.clone(), random.clone()),

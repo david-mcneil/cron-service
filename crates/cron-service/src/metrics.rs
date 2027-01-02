@@ -42,6 +42,8 @@ pub struct Metrics {
     /// Runs of recurring schedules whose time came and that were never
     /// attempted, by reason.
     runs_left_out: IntCounterVec,
+    /// Messages that tell tenants of their failures, by outcome.
+    failure_messages: IntCounterVec,
     /// How long targets took to answer, or until an attempt was given up.
     deliveries: Histogram,
     /// Events that this server has found and not started: those that are due
@@ -149,6 +151,16 @@ impl Metrics {
                     &["reason"],
                 ),
             )?,
+            failure_messages: register(
+                &registry,
+                IntCounterVec::new(
+                    Opts::new(
+                        "cron_failure_messages_total",
+                        "Messages that tell tenants of their failures, by outcome",
+                    ),
+                    &["outcome"],
+                ),
+            )?,
             deliveries: register(
                 &registry,
                 Histogram::with_opts(
@@ -220,6 +232,13 @@ impl Metrics {
     /// Counts an attempt by what became of it.
     pub fn attempt(&self, outcome: AttemptOutcome) {
         self.attempts.with_label_values(&[outcome.as_str()]).inc();
+    }
+
+    /// Counts a message to a tenant by what became of it. One that was not accepted is
+    /// always sent again.
+    pub fn failure_message(&self, outcome: AttemptOutcome) {
+        let messages = &self.failure_messages;
+        messages.with_label_values(&[outcome.as_str()]).inc();
     }
 
     /// Counts runs that never get an attempt.

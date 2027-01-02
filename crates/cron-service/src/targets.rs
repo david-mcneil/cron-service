@@ -222,8 +222,7 @@ impl Targets {
         // does not wait for that, because the caller has little time.
         let clearing_up = self.storage.delete_expired(tenant, &expired);
         let (sent, ()) = join(sending, clearing_up).await;
-        let no_answer = || DeliveryError::Temporary("the target did not answer in time".to_owned());
-        let sent = sent.unwrap_or_else(|_| Err(no_answer()));
+        let sent = sent.unwrap_or_else(|_| Err(DeliveryError::no_answer()));
         let host = message.host();
         match &sent {
             Ok(()) => tracing::info!(%tenant, host, "a target accepted a code"),

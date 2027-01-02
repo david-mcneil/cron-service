@@ -12,6 +12,7 @@ use schemars::{JsonSchema, SchemaGenerator};
 use serde_json::{Map, Value, json};
 
 use super::{admin, contract, error, failure_messages, json as schedules, targets};
+use crate::failure_messages::MessageBody;
 use crate::test_support::page;
 
 /// What a call takes and returns, as references to schemas.
@@ -109,6 +110,8 @@ fn call(route: &str, all: &mut SchemaGenerator) -> Call {
 
 /// The name of the type that a schema refers to.
 fn type_of(schema: &Value) -> &str {
+    // In a list, it is the type of what is in there.
+    let schema = schema.get("items").unwrap_or(schema);
     let place = schema["$ref"].as_str().unwrap();
     place.rsplit('/').next().unwrap()
 }
@@ -193,6 +196,7 @@ async fn generate() -> Value {
     });
     let mut all = settings.into_generator();
     let error = all.subschema_for::<error::ErrorBody>().to_value();
+    let message = all.subschema_for::<MessageBody>().to_value();
     let calls: Vec<_> = contract::seen()
         .await
         .into_iter()
@@ -208,6 +212,7 @@ async fn generate() -> Value {
         ("ListSchedulesQuery", "list"),
         ("TargetBody", "target"),
         ("FailureMessagesBody", "failure-messages"),
+        ("MessageBody", "failure-message"),
     ] {
         describe(&mut types, name, &api, table);
     }
@@ -260,6 +265,16 @@ async fn generate() -> Value {
         },
         "security": [{ "key": [] }],
         "paths": paths,
+        // What the service sends, and not what it can be asked.
+        "webhooks": { "failureMessage": { "post": {
+            "operationId": "receiveFailureMessage",
+            "summary": "Tells a tenant which schedules have failed",
+            "requestBody": { "required": true, "content": content(&message) },
+            "responses": {
+                "2XX": { "description": "The tenant knows" },
+                "default": { "description": "The message is sent again later" },
+            },
+        } } },
         "components": {
             "securitySchemes": { "key": {
                 "type": "http",

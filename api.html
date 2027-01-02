@@ -627,6 +627,10 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
         <th>If repeated</th>
         <td class="wrap">Changes nothing, and gets the same answer.</td>
       </tr>
+      <tr>
+        <th>Side effects</th>
+        <td class="wrap">When something fails from then on, the service sends a <a href="#failure-message">message</a> after 1 to 3 minutes, and at most one every 5 minutes. A recurring schedule is named when it begins to fail, and again about once a day while it goes on failing. If the URL does not accept a message, the next one comes after a minute, and then ever later, up to an hour. It tells of everything since the last one that was accepted, as far back as 7 days.</td>
+      </tr>
     </tbody>
   </table>
 </div>
@@ -1143,6 +1147,60 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
         <td><code>CreationTime</code></td>
         <td>When the tenant first set a URL. Another URL does not change it.</td>
       </tr>
+      <tr>
+        <td><code>LastMessageTime</code></td>
+        <td>When a message was last accepted, with a 2xx answer. Left out until then.</td>
+      </tr>
+      <tr>
+        <td><code>LastError</code></td>
+        <td>Why the last message was not accepted. Left out if it was.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<h3 id="failure-message">A failure message</h3>
+<p>The service sends this to the tenant, <a href="README.md#checking-that-an-event-is-genuine">signed</a> like an event.</p>
+<div class="scroll">
+  <table data-fields="failure-message">
+    <thead>
+      <tr>
+        <th>Field</th>
+        <th>What it says</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>Failures</code></td>
+        <td>The latest failures, at most 20, the latest first. Each is the <code>LastFailure</code> of a schedule, with its name.</td>
+      </tr>
+      <tr>
+        <td><code>Failures.Name</code></td>
+        <td>The name of the schedule.</td>
+      </tr>
+      <tr>
+        <td><code>Failures.Reason</code></td>
+        <td><code>FAILED</code> if the target did not accept the event, and <code>MISSED</code> if it was never sent, for example because the service was down.</td>
+      </tr>
+      <tr>
+        <td><code>Failures.ScheduleTime</code></td>
+        <td>The time of the run.</td>
+      </tr>
+      <tr>
+        <td><code>Failures.Attempts</code></td>
+        <td>How often its event was sent. 0 for <code>MISSED</code>.</td>
+      </tr>
+      <tr>
+        <td><code>Failures.LastError</code></td>
+        <td>What the last attempt failed with. Left out if runs were missed after one that went well.</td>
+      </tr>
+      <tr>
+        <td><code>Failures.MissedRuns</code></td>
+        <td>How many runs of a recurring schedule were never sent. Left out if there are none.</td>
+      </tr>
+      <tr>
+        <td><code>HasMore</code></td>
+        <td>Whether more has failed than the message names. <code>GET /schedules?State=FAILED</code> lists all.</td>
+      </tr>
     </tbody>
   </table>
 </div>
@@ -1186,7 +1244,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
   <li><strong>How long a call takes, and how often calls fail.</strong> There are <a href="scale.html#targets">proposed targets</a>, and nobody has agreed to them. No call has been measured on DynamoDB yet.</li>
   <li><strong>That the service survives the loss of its region.</strong> It runs in one.</li>
   <li><strong>That an event arrives once.</strong> It can arrive twice, for example after a server has crashed. The target recognizes it by the <code>EventId</code>.</li>
-  <li><strong>That a tenant is told when an event has failed.</strong> It has to ask, with <code>GET /schedules?State=FAILED</code>.</li>
+  <li><strong>That a failure message arrives in time.</strong> It can come late or twice, like an event. While the whole service is down, it sends nothing at all. Whoever has to know at once needs a monitor outside of the service, which raises an alarm when an expected event does not come. Without a <a href="#put-failure-messages">URL for messages</a>, a tenant has to ask, with <code>GET /schedules?State=FAILED</code>.</li>
 </ul>
 </main>
 </body>
