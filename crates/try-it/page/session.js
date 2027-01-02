@@ -53,10 +53,12 @@ function note(happening) {
   const { kind, id, at } = happening;
   if (kind === "sent") {
     const headers = Object.fromEntries(happening.headers);
-    if (!headers["x-schedule-name"]) session.codes.set(`${session.asking} ${happening.url}`, JSON.parse(happening.body).Code);
+    // Without a name it is a code for a target, or a message about failures.
+    const { Code: code, Failures: failures } = headers["x-schedule-name"] ? {} : JSON.parse(happening.body);
+    if (code) session.codes.set(`${session.asking} ${happening.url}`, code);
     add("event", id, {
       at, server: happening.server, url: happening.url, headers, body: happening.body,
-      schedule: headers["x-schedule-name"], attempt: Number(headers["x-schedule-attempt"] ?? 1),
+      failures, schedule: headers["x-schedule-name"], attempt: Number(headers["x-schedule-attempt"] ?? 1),
     });
   } else if (kind === "ended") {
     end("event", id, at, { outcome: happening.outcome, isOk: happening.outcome.status >= 200 && happening.outcome.status < 300 });
@@ -130,6 +132,9 @@ async function confirmCode(tenant, url) {
   if (exchange?.isOk) session.registered.add(`${tenant} ${url}`);
   return exchange;
 }
+
+// Has the service tell a tenant of its failures. The URL is below a registered target.
+const askForMessages = (tenant, url) => call({ method: "PUT", path: "/failure-messages", tenant, body: { Url: url } });
 
 const NEW_TARGETS = () => [
   { host: "shop.example", url: "https://shop.example/hook", behavior: "ok" },

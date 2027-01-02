@@ -128,8 +128,9 @@ function animate(exchange, hasEnded) {
   const target = card("target", hostId(new URL(exchange.url).host));
   if (!hasEnded) {
     clock.lastEvent = exchange.at;
-    if (exchange.schedule) travel(table, server, serverColor(exchange.server));
-    return travel(server, target, serverColor(exchange.server), exchange.schedule ? TRAVEL * 0.8 : TRAVEL);
+    const isFromTable = exchange.schedule || exchange.failures;
+    if (isFromTable) travel(table, server, serverColor(exchange.server));
+    return travel(server, target, serverColor(exchange.server), isFromTable ? TRAVEL * 0.8 : TRAVEL);
   }
   clock.lastEvent = exchange.endedAt;
   if (exchange.outcome === "cut_off") return;

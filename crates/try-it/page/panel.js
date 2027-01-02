@@ -30,6 +30,7 @@ const choices = (title, name, all) => `<fieldset><legend>${title}</legend>${Obje
   `<label class="pick"><input type="radio" name="${name}" value="${value}"><span>${text} <small>${about}</small></span></label>`).join("")}</fieldset>`;
 
 const urlOf = host => session.targets.find(target => target.host === host).url;
+const MESSAGES_URL = () => `${urlOf("mail.example")}/failures`;
 const admin = (method, path, body) => call({ method, path, key: "admin", body });
 
 // The API key of a tenant is its name. The service knows only the SHA-256 hash.
@@ -89,6 +90,9 @@ const THINGS = {
           <button type="button" class="main" data-act="create"></button>
         </div>
         <details><summary>Show the request</summary><pre></pre></details>
+        <h3>When something fails</h3>
+        ${act("tell", `Have ${tenant} told of failures`, "The service then sends a message to mail.example, up to 3 minutes after an event has failed for good or a run was missed.")}
+        ${act("failures", "List what has failed", `What ${tenant} gets when it asks for its failures.`)}
         <h3>Make a mistake</h3>
         <div class="form">
           ${field("mistake", "Send", Object.keys(MISTAKES), chosen.mistake)}
@@ -106,6 +110,8 @@ const THINGS = {
       acts: {
         create: () => Promise.all(Array.from({ length: count() }, () =>
           createSchedule({ tenant, when: WHEN[chosen.when](), url: urlOf(chosen.host), input: INPUTS[chosen.input](tenant) }))),
+        tell: () => askForMessages(tenant, MESSAGES_URL()),
+        failures: () => call({ method: "GET", path: "/schedules?State=FAILED", tenant }),
         mistake: () => MISTAKES[chosen.mistake](tenant),
         async key() {
           const path = `/admin/keys/${KEY_HASHES[tenant]}`, isRemoved = session.withoutKey.has(tenant);

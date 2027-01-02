@@ -114,7 +114,30 @@ const GUIDES = [
         then: kept => p(
           `shop.example works again, and attempt ${kept.all.length} was accepted ${seconds(kept.all.at(-1).endedAt - kept.due)} after the time of the event.`,
           `All ${kept.all.length} requests had the same <code>Idempotency-Key</code>, so a target can tell that they are one event.`,
-          `Status 400 would have ended it at once, because another attempt could not help. To see that, click shop.example and choose <b>refuses it</b>.`),
+          `Status 503 may pass. After status 400, another attempt could not help, and an event fails at once. The next steps show that.`),
+      },
+      {
+        mark: ["#tenant-acme", "#target-shop-example", "#messages"],
+        run: async kept => {
+          showExchange(await askForMessages("acme", MESSAGES_URL())); setTarget("shop.example", "refusing");
+          Object.assign(kept, once()); await createSchedule({ tenant: "acme", name: "hopeless", when: kept.when, url: urlOf("shop.example") });
+        },
+        then: kept => p(
+          `acme wants to know when an event fails for good. It gave the service a URL at another target, mail.example, with <code>PUT /failure-messages</code>. It does this once, and not for each schedule.`,
+          `shop.example now answers with status 400, and acme has another event for it at ${at(kept.due)}.`),
+      },
+      {
+        mark: ["#target-mail-example", "#messages"],
+        say: () => p("The clock runs until the service has told acme."),
+        run: async kept => {
+          const told = () => session.exchanges.find(e => e.failures && e.endedAt);
+          await runUntil(() => eventsOf("hopeless")[0]?.endedAt, 10); kept.failed = eventsOf("hopeless")[0].endedAt;
+          await runUntil(told, 60); setRunning(false); kept.told = told(); showExchange(kept.told);
+        },
+        then: kept => p(
+          `The event failed at ${at(kept.failed)}, after its first attempt. ${seconds(kept.told.at - kept.failed)} later, ${server(kept.told.server)} sent a <b>failure message</b> to mail.example. It names the schedule and says what went wrong.`,
+          `The service waits for a while before it sends one. If a thousand events fail because a target is down, acme gets one message about all of them.`,
+          `Under ${toTab("items")}, the <b>message setting</b> of acme says up to when it has been told. acme can also ask at any time, with <code>GET /schedules?State=FAILED</code>.`),
       },
     ],
   },

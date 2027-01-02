@@ -1,6 +1,6 @@
 // Lists every request with its answer, and shows one of them in full.
 
-const FILTERS = { all: "all messages", call: "requests to the service", event: "events to targets" };
+const FILTERS = { all: "all messages", call: "requests to the service", event: "requests to targets" };
 const STATUS = { 200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 409: "Conflict", 429: "Too Many Requests", 500: "Internal Server Error", 503: "Service Unavailable" };
 const MOST_ROWS = 150;
 
@@ -14,6 +14,7 @@ function summary(exchange) {
   const server = `server ${exchange.server + 1}`;
   if (exchange.kind === "call") return `${exchange.tenant ?? "operator"} → ${server}: <code>${escape(exchange.method)} ${escape(exchange.path)}</code>`;
   const host = new URL(exchange.url).host;
+  if (exchange.failures) return `${server} → ${host}: a message about failures`;
   if (!exchange.schedule) return `${server} → ${host}: a code to confirm the target`;
   return `${server} → ${host}: <code>${escape(exchange.schedule)}</code>, attempt ${exchange.attempt}`;
 }
