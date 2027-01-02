@@ -51,6 +51,47 @@
         ],
         "type": "object"
       },
+      "FailureBody": {
+        "properties": {
+          "Attempts": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "LastError": {
+            "type": "string"
+          },
+          "MissedRuns": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "Reason": {
+            "$ref": "#/components/schemas/FailureReason"
+          },
+          "ScheduleTime": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "Reason",
+          "ScheduleTime",
+          "Attempts"
+        ],
+        "type": "object"
+      },
+      "FailureReason": {
+        "oneOf": [
+          {
+            "const": "FAILED",
+            "description": "The target did not accept the event.",
+            "type": "string"
+          },
+          {
+            "const": "MISSED",
+            "description": "The event was never sent.",
+            "type": "string"
+          }
+        ]
+      },
       "FlexibleTimeWindow": {
         "additionalProperties": false,
         "properties": {
@@ -270,6 +311,10 @@
           "LastError": {
             "description": "What went wrong at the last attempt, in at most a sentence. Left out if nothing did.",
             "type": "string"
+          },
+          "LastFailure": {
+            "$ref": "#/components/schemas/FailureBody",
+            "description": "What last went wrong. Reason is FAILED if the target did not accept the event, and MISSED if it was never sent, for example because the service was down. ScheduleTime and Attempts are those of the run, and LastError says more. MissedRuns is how many runs of a recurring schedule were never sent, counted since it got to the top of the list of failures. For one outage, the count stops at 10,080. Left out if nothing has gone wrong."
           },
           "LastRun": {
             "$ref": "#/components/schemas/LastRunBody",
@@ -839,7 +884,7 @@
             "name": "Since",
             "required": false,
             "schema": {
-              "description": "With State=FAILED, only those that failed at or after this time: yyyy-mm-ddThh:mm:ss in UTC.",
+              "description": "With State=FAILED, only those that got to the top of the list at or after this time: yyyy-mm-ddThh:mm:ss in UTC.",
               "type": "string"
             }
           },
@@ -848,7 +893,7 @@
             "name": "State",
             "required": false,
             "schema": {
-              "description": "FAILED lists only schedules that ended without their event having arrived. If left out: all.",
+              "description": "FAILED lists what failed in the last 7 days: one-time events that did not arrive, and recurring schedules with a run that failed or was missed. A recurring schedule gets to the top of the list when it begins to fail, and again about once a day while it goes on failing. It stays in the list when it works again, and LastRun shows that. One that was canceled is not in it. If left out: all.",
               "type": "string"
             }
           }
@@ -906,7 +951,7 @@
             "name": "Since",
             "required": false,
             "schema": {
-              "description": "With State=FAILED, only those that failed at or after this time: yyyy-mm-ddThh:mm:ss in UTC.",
+              "description": "With State=FAILED, only those that got to the top of the list at or after this time: yyyy-mm-ddThh:mm:ss in UTC.",
               "type": "string"
             }
           },
@@ -915,7 +960,7 @@
             "name": "State",
             "required": false,
             "schema": {
-              "description": "FAILED lists only schedules that ended without their event having arrived. If left out: all.",
+              "description": "FAILED lists what failed in the last 7 days: one-time events that did not arrive, and recurring schedules with a run that failed or was missed. A recurring schedule gets to the top of the list when it begins to fail, and again about once a day while it goes on failing. It stays in the list when it works again, and LastRun shows that. One that was canceled is not in it. If left out: all.",
               "type": "string"
             }
           }

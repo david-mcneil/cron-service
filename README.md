@@ -69,7 +69,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 | `PUT /schedules/{Name}` | [Updates it](#updating-a-schedule) |
 | `GET /schedules/{Name}` | Returns it, with its state, attempts and last error |
 | `GET /schedules` | [Lists all schedules](#listing-schedules), oldest first |
-| `GET /schedules?State=FAILED` | Lists the schedules that have failed, latest first |
+| `GET /schedules?State=FAILED` | Lists what has failed, latest first: one-time events, and recurring schedules with a run that failed or was missed |
 | `DELETE /schedules/{Name}` | Cancels it; status 409 while a one-time event is being delivered |
 | `POST /targets`, `POST /targets/confirm` | [Registers a target](#registering-a-target), which has to happen before events can go there |
 | `GET /targets`, `DELETE /targets?Url={Url}` | Lists the registered targets, or removes one |
@@ -127,8 +127,8 @@ Where clocks change, a `cron` rule follows the clocks of its time zone:
 
 - **The window applies to each run.** The service picks a delay within the window once, when the schedule is created, and every run fires that long after its time.
 - **Runs of one schedule never overlap.** When the next run fires, retries of the one before it stop. If an attempt is still in progress at that moment, the next run waits for it.
-- **Missed runs are not all made up.** After an outage, the service makes up the latest one, unless it is older than `MaximumEventAgeInSeconds`, and leaves out the others. The logs and `cron_runs_left_out_total` say how many.
-- **A failed run does not end the schedule.** `LastRun` in `GET /schedules/{Name}` shows how the previous run ended. `GET /schedules?State=FAILED` lists only schedules that have ended, so a recurring one is listed only if its very last run failed.
+- **Missed runs are not all made up.** After an outage, the service makes up the latest one, unless it is older than `MaximumEventAgeInSeconds`, and leaves out the others. `LastFailure` in the schedule says how many, and so do the logs and `cron_runs_left_out_total`.
+- **A failed run does not end the schedule.** `LastRun` in `GET /schedules/{Name}` shows how the previous run ended, and `LastFailure` what last went wrong. `GET /schedules?State=FAILED` lists a recurring schedule as well, for 7 days after a run failed or was missed. One that keeps failing gets to the top of the list about once a day.
 - **A schedule can be canceled at any time.** An attempt that is in progress can still reach its target.
 - **It ends after its last run,** if the rule or `EndDate` has one. It can then be read for 7 days.
 
@@ -145,8 +145,8 @@ Where clocks change, a `cron` rule follows the clocks of its time zone:
 
 `GET /schedules` returns `Schedules`, each as in `GET /schedules/{Name}` but without its `Input`, and a `NextToken` if there may be more. Finished schedules are listed for 7 days. A change can take about a second to appear. These parameters are optional:
 
-- `State=FAILED`: only those that have failed, latest failure first.
-- `Since=2027-01-05T13:00:00`: with `State=FAILED`, only those that failed at this time or later.
+- `State=FAILED`: only those that have failed, and recurring ones with a run that failed or was missed. The latest failure comes first.
+- `Since=2027-01-05T13:00:00`: with `State=FAILED`, only those that got to the top of that list at this time or later.
 - `MaxResults`: 1 to 100, and 20 if it is left out. For the rate limit, a call counts as one request for every 10 results it asks for. A page can have fewer schedules, or none, and still come with a `NextToken`.
 - `NextToken`: continues after the page that returned it.
 

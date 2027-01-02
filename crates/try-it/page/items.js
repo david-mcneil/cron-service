@@ -11,7 +11,7 @@ const MEANS = {
   dueAt: "When a server has to look at the schedule next. It stays the same during an attempt. Only while there is work left.",
   unfinishedSince: "The same as createdAt, but only while there is work left.",
   runsPerDay: "At most how many runs it has in a day. One that runs once has 1.",
-  failedOrder: "When it failed, as a negative number, so that the latest failure comes first.",
+  failedOrder: "When it or one of its runs failed, as a negative number, so that the latest failure comes first.",
   expiresAt: "When the store may delete the item, in seconds.",
   createdAt: "When it was created. No later write changes it.",
   state: "The state, for people who look at the table.",
@@ -38,7 +38,7 @@ const KINDS = {
 };
 const INDEXES = {
   due: "What a poll reads: for each shard, the schedules that have work left, the earliest first.",
-  failed: "The failed schedules of each tenant, the latest first.",
+  failed: "The schedules of each tenant that failed, or had a run that did, the latest first.",
   created: "All schedules of each tenant, the oldest first.",
   unfinished: "The schedules of each tenant that have work left. A server adds up their runs when the tenant creates another.",
 };

@@ -92,7 +92,8 @@ pub fn needs_input_apart(schedule: &Schedule) -> Result<bool, KvError> {
 }
 
 /// About how many bytes the item of this schedule has during an attempt, with its
-/// input. It is largest then. Only the message of an error can add to it.
+/// input. It is largest then. Only the message of an error and the latest failure can
+/// add to it, and most schedules have neither.
 fn size_in_attempt(schedule: &Schedule) -> Result<usize, KvError> {
     let rest = match schedule.request.timing {
         Timing::Once(_) => REST_OF_ONE_EVENT,
@@ -164,13 +165,7 @@ pub fn encode_progress(
     let expires_at = progress
         .finished_at()
         .map(|at| at.plus(retention).as_seconds().into());
-    let failed_order = match progress.state {
-        State::Failed { at } => Some(failed_order(at).into()),
-        State::Scheduled { .. }
-        | State::Delivering { .. }
-        | State::Delivered { .. }
-        | State::Canceled { .. } => None,
-    };
+    let failed_order = progress.failed_at().map(|at| failed_order(at).into());
     let changes = [
         (attribute::STATE, Some(state_name(&progress.state).into())),
         (attribute::PROGRESS, Some(to_json(progress)?.into())),

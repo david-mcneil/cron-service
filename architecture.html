@@ -1529,7 +1529,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
 </p>
 <details class="ask">
   <summary><strong>Question.</strong> The service cannot run from 13:08 to 13:32, and a schedule runs every five minutes. How many events should it send when it is back? <em>Show an answer</em></summary>
-  <p>Five runs were missed: 13:10, 13:15, 13:20, 13:25 and 13:30. The service sends one event, for the latest, and counts the four others as left out. Updating the prices five times in a row would help nobody.</p>
+  <p>Five runs were missed: 13:10, 13:15, 13:20, 13:25 and 13:30. The service sends one event, for the latest, and lists the schedule as one that missed four runs. Updating the prices five times in a row would help nobody.</p>
   <p>It also protects everybody else. After an hour without the service, every such schedule would otherwise send twelve events at once, in the very moment in which the service has the most to do.</p>
 </details>
 <figure>
@@ -1583,7 +1583,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-down"/></svg>The service is down</li>
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-missed"/></svg>Run that is left out</li>
   </ul>
-  <figcaption>A run that is left out is counted in the metrics and the logs.</figcaption>
+  <figcaption>A schedule with a run that was left out is in the list of failures of its tenant. The metrics and the logs count such runs.</figcaption>
 </figure>
 
 <h2 id="protection"><span class="no">Stage 8</span> Callers who mean harm</h2>
@@ -2489,6 +2489,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
     <strong>Missed runs do not pile up.</strong>
     After an outage, the first claim goes to the latest run that is not too old, and leaves out the ones before it.
     A long outage therefore adds at most one event for each schedule to the load that follows.
+    The tenant finds the schedule in its list of failures, with the number of runs that were missed.
     The metric <code>cron_runs_left_out_total</code> and the logs say how many were left out.
   </li>
   <li>
@@ -2836,7 +2837,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
 </p>
 <figure>
   <div class="scroll">
-    <svg viewBox="0 0 1080 924" style="min-width:860px" role="img" aria-label="The table holds schedule items, shard lease items, running server items and API key items. The due index holds the keys of unfinished schedules, in 256 shards sorted by due time. The failed index holds the keys of failed schedules, by tenant, latest failure first. The created index holds the keys of all schedules, by tenant, oldest first. The unfinished index holds the keys of the schedules of each tenant that have work left, and how many runs each can have in a day.">
+    <svg viewBox="0 0 1080 924" style="min-width:860px" role="img" aria-label="The table holds schedule items, shard lease items, running server items and API key items. The due index holds the keys of unfinished schedules, in 256 shards sorted by due time. The failed index holds the keys of schedules that failed or had a run that did, by tenant, latest failure first. The created index holds the keys of all schedules, by tenant, oldest first. The unfinished index holds the keys of the schedules of each tenant that have work left, and how many runs each can have in a day.">
       <defs>
         <marker id="arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--data)"/>
@@ -2864,7 +2865,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
       <text class="m" x="60" y="260" text-anchor="start">expiresAt</text>
       <text class="d" x="250" y="260" text-anchor="start">only once it has finished</text>
       <text class="m" x="60" y="281" text-anchor="start">tenant, failedOrder</text>
-      <text class="d" x="250" y="281" text-anchor="start">failedOrder only once it has failed</text>
+      <text class="d" x="250" y="281" text-anchor="start">failedOrder once it or a run has failed</text>
       <text class="m" x="60" y="302" text-anchor="start">createdAt</text>
       <text class="d" x="250" y="302" text-anchor="start">stays the same after an update</text>
       <text class="m" x="60" y="323" text-anchor="start">targetHost</text>
@@ -3220,7 +3221,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td>String</td>
         <td>
           State, attempts and last error, as JSON.
-          For a recurring schedule, also the time of the current run and how the one before it ended.
+          For a recurring schedule, also the time of the current run, how the one before it ended, and its latest failure.
           After an update of the times during an attempt, also the claim of that attempt.
         </td>
       </tr>
@@ -3284,7 +3285,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
         <td>Number</td>
         <td>
           When the schedule failed, as a negative number, so that the latest failure comes first.
-          Only once it has failed.
+          A recurring schedule has it once a run has failed or was missed. It changes when that is news again, which is after a run that went well, or after 20 hours.
         </td>
       </tr>
       <tr>
@@ -3628,6 +3629,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
   And this is its <code>progress</code>.
   The run that it waits for is that of 1 January, 9:00 in Berlin, and <code>due_at</code> is 243.6 seconds later.
   <code>last</code> says how the run before it went.
+  If a run had failed or been missed, <code>failure</code> would say what went wrong.
 </p>
 <pre>{
   "attempts": 0,

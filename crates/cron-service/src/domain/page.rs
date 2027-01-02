@@ -12,7 +12,8 @@ use super::{Name, Schedule, Timestamp};
 pub enum Listed {
     /// All that are kept, oldest first.
     All,
-    /// Those that failed at `since` or later, latest failure first.
+    /// Those that failed at `since` or later, latest failure first. A recurring one
+    /// that goes on is there as well, see [`Failure`](super::Failure).
     Failed { since: Option<Timestamp> },
 }
 

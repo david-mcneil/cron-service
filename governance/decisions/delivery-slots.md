@@ -131,7 +131,7 @@ Turns go by the name of the tenant. In a trial with healthy targets and nothing 
 |---|---|---|
 | Events start seconds late at the full minute | Always, if many tenants use the same minute | Nothing. A flexible window avoids it. |
 | Events of a burst wait, and thousands of them wait for minutes | More than 30 are due at one moment for one host, with three servers | Nothing. The schedule says `SCHEDULED` with no attempts. |
-| A schedule that runs every minute misses runs | Another schedule of the tenant has a burst for the same host | `LastRun`, for the latest of them. Runs that were left out are in no answer. |
+| A schedule that runs every minute misses runs | Another schedule of the tenant has a burst for the same host | The list of failures, and `LastFailure` in the schedule, with the number of missed runs. |
 | An event fails without having been sent, although the target is healthy | It waited longer than its `MaximumEventAgeInSeconds` | "the event expired before it could be delivered" |
 | All events are late | Very many targets of other tenants hang | Nothing |
 | A target gets more requests at once than before | The operator has added servers | Nothing |

@@ -38,7 +38,8 @@
 //!
 //! - **`due`** finds the schedules that a server has to look at, in the order of their
 //!   times. Only those with work left have a `dueAt`.
-//! - **`failed`** lists the failed schedules of a tenant.
+//! - **`failed`** lists the schedules of a tenant that have failed, and the recurring
+//!   ones with a run that failed or was missed.
 //! - **`created`** lists all schedules of a tenant, and they are counted in it.
 //!   Deliveries do not change what it holds, so they cost no writes to it.
 //! - **`unfinished`** holds the schedules of a tenant that have work left, with the runs
@@ -103,7 +104,8 @@ pub mod attribute {
     /// At most how many runs the schedule has in a day, which is 1 if it runs only once.
     pub const RUNS_PER_DAY: &str = "runsPerDay";
     /// When the schedule failed, as a negative number. An index lists its lowest
-    /// values first, so this puts the latest failure first.
+    /// values first, so this puts the latest failure first. A recurring schedule has it
+    /// from its first failure on, and it changes when the tenant should hear of another.
     pub const FAILED_ORDER: &str = "failedOrder";
     /// When the store may delete the item, in seconds. A schedule has it once it has
     /// finished, a target until it is confirmed, and an input always.
@@ -112,7 +114,8 @@ pub mod attribute {
     /// it.
     pub const SCHEDULE: &str = "schedule";
     /// How far the delivery has got, as JSON: the state, the attempts, the last error,
-    /// and the current and the last run of a recurring schedule.
+    /// and for a recurring schedule the current run, the last one and the latest
+    /// failure.
     pub const PROGRESS: &str = "progress";
     /// The sort key of the input, if it has an item of its own. Otherwise it is in
     /// `schedule`.

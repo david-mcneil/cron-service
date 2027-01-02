@@ -476,7 +476,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
 </div>
 <div class="call" id="get-schedules">
   <h3><code>GET /schedules</code></h3>
-  <p>Lists schedules, oldest first. With <code>State=FAILED</code>, the latest failure comes first.</p>
+  <p>Lists schedules, oldest first. With <code>State=FAILED</code>, it lists what has failed, the latest first.</p>
   <table>
     <tbody>
       <tr>
@@ -1017,6 +1017,10 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
         <td><code>LastRun</code></td>
         <td>How the run before this one ended: <code>ScheduleTime</code>, <code>State</code>, <code>Attempts</code>, <code>FinishTime</code> and perhaps <code>LastError</code>. Only for a recurring schedule that has had one.</td>
       </tr>
+      <tr>
+        <td><code>LastFailure</code></td>
+        <td>What last went wrong. <code>Reason</code> is <code>FAILED</code> if the target did not accept the event, and <code>MISSED</code> if it was never sent, for example because the service was down. <code>ScheduleTime</code> and <code>Attempts</code> are those of the run, and <code>LastError</code> says more. <code>MissedRuns</code> is how many runs of a recurring schedule were never sent, counted since it got to the top of the <a href="#list">list of failures</a>. For one outage, the count stops at 10,080. Left out if nothing has gone wrong.</td>
+      </tr>
     </tbody>
   </table>
 </div>
@@ -1063,12 +1067,12 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       <tr>
         <td><code>State</code></td>
         <td>all</td>
-        <td><code>FAILED</code> lists only schedules that ended without their event having arrived.</td>
+        <td><code>FAILED</code> lists what failed in the last 7 days: one-time events that did not arrive, and recurring schedules with a run that failed or was missed. A recurring schedule gets to the top of the list when it begins to fail, and again about once a day while it goes on failing. It stays in the list when it works again, and <code>LastRun</code> shows that. One that was canceled is not in it.</td>
       </tr>
       <tr>
         <td><code>Since</code></td>
         <td>none</td>
-        <td>With <code>State=FAILED</code>, only those that failed at or after this time: <code>yyyy-mm-ddThh:mm:ss</code> in UTC.</td>
+        <td>With <code>State=FAILED</code>, only those that got to the top of the list at or after this time: <code>yyyy-mm-ddThh:mm:ss</code> in UTC.</td>
       </tr>
       <tr>
         <td><code>MaxResults</code></td>

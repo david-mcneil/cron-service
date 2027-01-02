@@ -676,7 +676,7 @@ impl Search {
         }
     }
 
-    /// B-DEL-2 and B-REC-2, for a write that replaces what is stored by `next`.
+    /// B-DEL-2, B-REC-2 and B-REC-6, for a write that replaces what is stored by `next`.
     fn check_write(&self, index: u32, world: &World, next: Stored) {
         let (before, after) = (self.schedule(world.stored), self.schedule(next));
         if before.progress.finished_at().is_some() && before != after {
@@ -700,6 +700,17 @@ impl Search {
             && !was_accepted(&event_at(after, last.time))
         {
             self.fail(index, "a run counts as delivered that no target accepted");
+        }
+        // An update has times of its own, and ends a run for its caller. A server whose
+        // claim took too long puts back an earlier run, which has not ended then.
+        let goes_on = before.request == after.request && before.time() <= after.time();
+        let is_canceled = matches!(state, State::Canceled { .. });
+        if goes_on
+            && !is_canceled
+            && let Some(Err(_)) = before.end_of_run(&after.progress)
+            && after.progress.failed_at().is_none()
+        {
+            self.fail(index, "a failure that is in no list");
         }
         if let (Timing::Recurring(recurrence), Some(run)) =
             (&after.request.timing, &after.progress.run)

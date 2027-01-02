@@ -315,7 +315,9 @@ mod tests {
     use super::super::keys::input_key;
     use super::super::test_support::*;
     use super::*;
-    use crate::domain::{PastRun, Recurrence, ReplacedRun, Run, State, Timing, Transition};
+    use crate::domain::{
+        Failure, PastRun, Recurrence, ReplacedRun, Run, State, Timing, Transition,
+    };
     use crate::storage::{DueTarget, SHARD_COUNT};
     use crate::test_support::{seconds, test_schedule, zone};
 
@@ -680,6 +682,14 @@ mod tests {
             claimed_until: seconds(930),
             claim_id: "c".to_owned().into(),
         });
+        schedule.progress.failure = Some(Failure {
+            time: seconds(400),
+            attempts: 2,
+            error: Some("status 503".to_owned()),
+            missed_runs: 3,
+            listed_at: seconds(701),
+            is_over: true,
+        });
         storage.create(&schedule, seconds(0)).await.unwrap();
         assert_eq!(get(&storage, "a", 0).await.unwrap().schedule, schedule);
         let item = store.get(&key(&schedule)).await.unwrap().unwrap();
@@ -717,6 +727,21 @@ mod tests {
                 "claimed_until": 930_000,
                 "claim_id": "c"
             })
+        );
+        assert_eq!(
+            json(attribute::PROGRESS)["failure"],
+            serde_json::json!({
+                "time": 400_000,
+                "attempts": 2,
+                "error": "status 503",
+                "missed_runs": 3,
+                "listed_at": 701_000,
+                "is_over": true
+            })
+        );
+        assert_eq!(
+            item.attributes[attribute::FAILED_ORDER].as_integer(),
+            Some(-701_000)
         );
     }
 

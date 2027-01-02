@@ -354,7 +354,7 @@ async fn update(
     let result = match decide(&amp;stored.schedule, now)? {
         Change::Nothing => return Ok(stored.schedule),
         Change::Progress(progress) => {
-            let updated = self.schedules.update(&amp;stored, progress).await;
+            let updated = self.schedules.update(&amp;stored, *progress).await;
             updated.map(|updated| updated.schedule)
         }
     // …

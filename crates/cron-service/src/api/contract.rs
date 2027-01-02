@@ -394,13 +394,15 @@ async fn the_page_has_every_field() {
     assert_eq!(names("target"), fields_of(listed.as_array().unwrap()));
     let schedules = schedules_in_every_state().await;
     assert_eq!(names("schedule"), fields_of(&schedules));
-    let last_run = schedules
-        .iter()
-        .find_map(|schedule| schedule.get("LastRun"));
     let rows = table_of(&api, "schedule");
-    let described = rows.iter().find(|row| row[0] == "LastRun").unwrap();
-    for field in last_run.unwrap().as_object().unwrap().keys() {
-        assert!(described[1].contains(field), "{field}");
+    for object in ["LastRun", "LastFailure"] {
+        let shown = schedules.iter().filter_map(|schedule| schedule.get(object));
+        let fields = fields_of(&shown.cloned().collect::<Vec<_>>());
+        let described = rows.iter().find(|row| row[0] == object).unwrap();
+        assert!(!fields.is_empty());
+        for field in fields {
+            assert!(described[1].contains(&field), "{field}");
+        }
     }
 }
 

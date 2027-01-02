@@ -18,7 +18,7 @@ The service cannot tell them apart. Every attempt also uses a delivery slot and 
 | The attempts are used up, or the event is older than `MaximumEventAgeInSeconds`, by default one hour | The event fails. |
 | The next run of the same schedule comes due | The run before it gets no more attempts. |
 | The service was down, and several runs have been missed | Only the latest one is made up for, if it is not too old. |
-| An event has failed | Nobody is told. `GET /schedules?State=FAILED` lists schedules that have ended with a failure, for 7 days. A recurring schedule that goes on shows only its last run, in `LastRun`. |
+| An event has failed | Nobody is told. `GET /schedules?State=FAILED` lists it for 7 days, and a recurring schedule with a run that failed or was missed. `LastFailure` says what went wrong. |
 
 ## What speaks for it
 
@@ -31,7 +31,7 @@ The service cannot tell them apart. Every attempt also uses a delivery slot and 
 - **A short outage of a target loses events.** With the default, a target that is down for a quarter of an hour loses its one-time events.
 - **The age that a caller can choose promises too much.** It goes up to 24 hours, and the 20 retries that are allowed are used up after about an hour.
 - **A daily run can be lost to an outage of the service.** If the service is down for longer than the age, by default one hour, the run is left out, and the next one is a day later.
-- **Nobody is told.** A nightly job that fails every night is in no list. The tenant has to read that schedule to notice.
+- **Nobody is told.** A nightly job that fails every night is in the list of failures, and its tenant has to look there to notice.
 
 ## Evidence
 
@@ -55,8 +55,8 @@ The service cannot tell them apart. Every attempt also uses a delivery slot and 
 | What they see | When | What tells them |
 |---|---|---|
 | A one-time event never arrives | The target was down for more than about 10 minutes | The list of failed schedules, if they look within 7 days |
-| A nightly job did not run | It failed 11 times, or the service was down for more than an hour | `LastRun`, until the next run ends |
-| Runs are missing after an outage | Always, except for the latest one | Nothing. The log and a metric tell the operator. |
+| A nightly job did not run | It failed 11 times, or the service was down for more than an hour | The list of failures, for 7 days |
+| Runs are missing after an outage | Always, except for the latest one | The list of failures. The log and a metric tell the operator. |
 
 ## Other approaches
 
@@ -67,13 +67,13 @@ The service cannot tell them apart. Every attempt also uses a delivery slot and 
 | Making up for all runs that were missed | Nothing is left out | A schedule that runs every minute would get 600 runs at once after 10 hours. Targets seldom want that. |
 | A choice for each schedule, all runs or the latest | Both kinds of jobs get what they need | Another setting, and nobody has asked. |
 | A message to the tenant when an event fails | Somebody notices | The message goes to a target that can be down as well, and needs attempts of its own. Worth it if tenants ask. |
-| A list of schedules whose last run failed | A nightly job that fails is easy to find | **Proposed below.** |
+| A list of schedules whose last run failed | A nightly job that fails is easy to find | **Done,** see below. |
 
 ## Proposed changes
 
 1. Keep the rule that only the latest missed run is made up for.
 2. Let the waits grow to one hour in place of 5 minutes, and make 20 retries and an age of 24 hours the default. Half of the events then survive an outage of almost 7 hours. An event whose target stays down uses twice as many slots and writes as now. Recurring schedules keep giving way to their next run.
-3. Let `GET /schedules?State=FAILED` also list recurring schedules whose last run failed, or find another way to show them. This needs an index entry for them, so it changes the stored form.
+3. **Done on 2027-01-02.** `GET /schedules?State=FAILED` also lists recurring schedules with a run that failed or was missed.
 4. Decide whether a tenant should be told when an event fails (D-GAP-4). The list above may be enough.
 
 ## When to look at this again

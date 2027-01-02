@@ -14,8 +14,8 @@ use url::Url;
 use super::error::ApiError;
 use super::strict_json;
 use crate::domain::{
-    ClientToken, EventId, ListPosition, Listed, Name, PastRun, Request, RetryPolicy, Schedule,
-    SchedulePage, State, Target, Timestamp, WrittenTiming, Zone, parse_url,
+    ClientToken, EventId, Failure, ListPosition, Listed, Name, PastRun, Request, RetryPolicy,
+    Schedule, SchedulePage, State, Target, Timestamp, WrittenTiming, Zone, parse_url,
 };
 use crate::service::Stopped;
 use crate::signing::SigningSecret;
@@ -393,6 +393,9 @@ pub struct ScheduleBody {
     /// How the previous run of a recurring schedule ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     last_run: Option<LastRunBody>,
+    /// What last went wrong with the event or a run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_failure: Option<FailureBody>,
 }
 
 #[derive(Debug, Serialize)]
@@ -415,6 +418,45 @@ struct LastRunBody {
     last_error: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "UPPERCASE")]
+enum FailureReason {
+    /// The target did not accept the event.
+    Failed,
+    /// The event was never sent.
+    Missed,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "PascalCase")]
+struct FailureBody {
+    reason: FailureReason,
+    schedule_time: String,
+    attempts: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    missed_runs: Option<u32>,
+}
+
+impl From<Failure> for FailureBody {
+    fn from(failure: Failure) -> Self {
+        Self {
+            reason: if failure.is_missed() {
+                FailureReason::Missed
+            } else {
+                FailureReason::Failed
+            },
+            schedule_time: failure.time.to_string(),
+            attempts: failure.attempts,
+            last_error: failure.error,
+            missed_runs: (failure.missed_runs > 0).then_some(failure.missed_runs),
+        }
+    }
+}
+
 impl From<PastRun> for LastRunBody {
     fn from(run: PastRun) -> Self {
         Self {
@@ -434,6 +476,7 @@ impl From<PastRun> for LastRunBody {
 impl From<Schedule> for ScheduleBody {
     fn from(schedule: Schedule) -> Self {
         let (event_id, fire_time) = (schedule.event_id(), schedule.fire_at().to_string());
+        let last_failure = schedule.latest_failure().map(Into::into);
         let Request {
             timing,
             zone,
@@ -483,6 +526,7 @@ impl From<Schedule> for ScheduleBody {
                 .run
                 .and_then(|run| run.last)
                 .map(Into::into),
+            last_failure,
         }
     }
 }
@@ -587,6 +631,14 @@ mod tests {
         schedule.request = parse(&body).unwrap().0;
         schedule.run_delay = Duration::from_secs(7);
         schedule.progress.run = Some(run);
+        schedule.progress.failure = Some(Failure {
+            time: Timestamp::from_millis(240_000),
+            attempts: 0,
+            error: None,
+            missed_runs: 2,
+            listed_at: Timestamp::from_millis(300_000),
+            is_over: false,
+        });
         let returned = serde_json::to_value(ScheduleBody::from(schedule)).unwrap();
         for field in [
             "ScheduleExpression",
@@ -606,6 +658,13 @@ mod tests {
             "LastError": "status 503"
         });
         assert_eq!(returned["LastRun"], last_run);
+        let last_failure = json!({
+            "Reason": "MISSED",
+            "ScheduleTime": "1970-01-01T00:04:00.000Z",
+            "Attempts": 0,
+            "MissedRuns": 2
+        });
+        assert_eq!(returned["LastFailure"], last_failure);
 
         for date in ["soon", "2027-02-05T13:00:30"] {
             body["EndDate"] = json!(date);

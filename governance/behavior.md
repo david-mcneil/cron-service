@@ -33,9 +33,10 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 |---|---|---|
 | B-REC-1 | Runs of one schedule never overlap. | `recurring_schedules_run_every_time_despite_faults`, `a_new_timing_does_not_overlap_with_the_attempt_in_progress`, `a_second_new_timing_does_not_overlap_with_the_attempt_in_progress`, `no_sequence_breaks_a_promise_about_a_recurring_schedule`, `no_sequence_breaks_a_promise_when_the_times_change`, `no_sequence_breaks_a_promise_when_the_times_change_twice` |
 | B-REC-2 | A crash or a failed run never ends the series. | `recurring_schedules_run_every_time_despite_faults`, `a_run_is_followed_by_the_next`, `no_sequence_breaks_a_promise_about_a_recurring_schedule` |
-| B-REC-3 | After an outage, only the latest missed run is made up for. The others are counted and logged. | `only_the_latest_missed_run_is_made_up_for`, `runs_that_an_outage_leaves_out_are_counted` |
+| B-REC-3 | After an outage, only the latest missed run is made up for. The others are counted and logged, and the schedule says how many it missed. | `only_the_latest_missed_run_is_made_up_for`, `runs_that_an_outage_leaves_out_are_counted` |
 | B-REC-4 | An update does not lose the outcome of an attempt in progress. | `an_update_does_not_lose_the_outcome_of_the_attempt_in_progress`, `a_new_timing_does_not_lose_the_outcome_of_the_attempt_in_progress`, `no_sequence_breaks_a_promise_when_the_times_change`, `no_sequence_breaks_a_promise_when_the_times_change_twice` |
 | B-REC-5 | An update that changes only the end keeps the present run. A run that any other update leaves out is counted and logged. | `only_an_update_of_other_times_than_the_end_leaves_out_a_run`, `a_new_end_leaves_the_run_as_it_is_unless_it_is_before_the_run`, `runs_that_an_update_leaves_out_are_counted` |
+| B-REC-6 | A recurring schedule gets into the tenant's list of failures when a run fails or is missed. It gets there again with the first failure after a run that went well or after an update, and about once a day while it goes on failing. | `a_run_that_fails_or_is_missed_gets_its_schedule_into_the_list_of_failures`, `a_schedule_that_keeps_failing_is_news_about_once_a_day`, `a_failure_after_an_update_is_news`, `no_sequence_breaks_a_promise_about_a_recurring_schedule` |
 
 ## Between tenants
 

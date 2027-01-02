@@ -13,7 +13,7 @@ use super::keys::schedule_key;
 use super::{
     CREATED_INDEX, FAILED_INDEX, ScheduleStorage, StorageError, UNFINISHED_INDEX, attribute,
 };
-use crate::domain::{ListPosition, Listed, Name, Schedule, SchedulePage, State, Timestamp};
+use crate::domain::{ListPosition, Listed, Name, Schedule, SchedulePage, Timestamp};
 
 /// How many schedules a list call reads at the same time.
 const READS_AT_ONCE: usize = 10;
@@ -166,10 +166,9 @@ impl ScheduleStorage {
         schedule.request.target.input.clear();
         // The name may have been used again since. That schedule has an entry of
         // its own if it belongs in the list.
-        let time = match (listed, &schedule.progress.state) {
-            (Listed::All, _) => Some(schedule.created_at),
-            (Listed::Failed { .. }, State::Failed { at }) => Some(*at),
-            (Listed::Failed { .. }, _) => None,
+        let time = match listed {
+            Listed::All => Some(schedule.created_at),
+            Listed::Failed { .. } => schedule.progress.failed_at(),
         };
         let is_current = time.is_some_and(|time| entry.sort == order_of(listed, time).into());
         Ok(is_current.then_some(schedule))
@@ -199,7 +198,7 @@ mod tests {
 
     use super::super::test_support::*;
     use super::*;
-    use crate::domain::{Progress, Recurrence, Timing, Transition};
+    use crate::domain::{Failure, Progress, Recurrence, State, Timing, Transition};
     use crate::test_support::{seconds, test_schedule};
 
     const FAILED: Listed = Listed::Failed { since: None };
@@ -213,6 +212,7 @@ mod tests {
                 state,
                 run: None,
                 replaced: None,
+                failure: None,
             },
             ..schedule
         }
@@ -322,6 +322,30 @@ mod tests {
         let empty = [[""; 0]];
         let list = list_failed(&storage, "acme", 1100, Some(0), 10).await;
         assert_eq!(list, empty);
+    }
+
+    /// Its last failure can be long ago. It stays in the index then, and is not listed.
+    #[tokio::test]
+    async fn a_recurring_schedule_is_listed_while_it_goes_on() {
+        let (_, storage) = new_storage();
+        let mut schedule = test_schedule("a");
+        schedule.progress.failure = Some(Failure {
+            time: seconds(900),
+            attempts: 3,
+            error: Some("no".to_owned()),
+            missed_runs: 0,
+            listed_at: seconds(1000),
+            is_over: true,
+        });
+        storage.create(&schedule, seconds(0)).await.unwrap();
+        for (now, names) in [(1001, vec!["a"]), (1101, vec![])] {
+            assert_eq!(list_failed(&storage, "acme", now, None, 10).await, [names]);
+        }
+        let stored = get(&storage, "a", 0).await.unwrap();
+        let progress = canceled("a", 1);
+        storage.update(&stored, progress).await.unwrap();
+        let list = list_failed(&storage, "acme", 1001, None, 10).await;
+        assert_eq!(list, [[""; 0]]);
     }
 
     #[tokio::test]

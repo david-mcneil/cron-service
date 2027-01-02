@@ -110,7 +110,7 @@ pub struct Stopped {
 /// What a call does to a schedule that it has read.
 enum Change {
     Nothing,
-    Progress(Progress),
+    Progress(Box<Progress>),
     Everything(Box<Schedule>),
 }
 
@@ -371,7 +371,7 @@ impl ScheduleService {
             Ok(if ended == current.progress {
                 Change::Nothing
             } else {
-                Change::Progress(ended)
+                Change::Progress(Box::new(ended))
             })
         })
         .await
@@ -399,7 +399,7 @@ impl ScheduleService {
             let result = match decide(&stored.schedule, now)? {
                 Change::Nothing => return Ok(stored.schedule),
                 Change::Progress(progress) => {
-                    let updated = self.schedules.update(&stored, progress).await;
+                    let updated = self.schedules.update(&stored, *progress).await;
                     updated.map(|updated| updated.schedule)
                 }
                 Change::Everything(updated) => {

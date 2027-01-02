@@ -1909,6 +1909,32 @@ async fn runs_that_an_outage_leaves_out_are_counted() {
     ] {
         assert!(text.contains(line), "{line} is not in {text}");
     }
+    // The list of failures has the one that expired as well.
+    assert_eq!(list_failed(&world.service()).await, [name("minutely")]);
+    let schedule = world.service().get(&name("acme"), &name("minutely")).await;
+    let failure = schedule.unwrap().latest_failure().unwrap();
+    assert!(failure.is_missed());
+    assert_eq!((failure.missed_runs, failure.time), (9, seconds(540)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_one_time_event_that_an_outage_prevented_is_in_the_list_of_failures() {
+    let world = World::new(5, true);
+    let service = world.service();
+    for (schedule, max_age_seconds) in [("lost", 60), ("late", 3600)] {
+        let mut request = test_request(seconds(60));
+        request.retry.max_age_seconds = max_age_seconds;
+        let created = service.create(name("acme"), name(schedule), request, None);
+        created.await.unwrap();
+    }
+    sleep_until(&world, seconds(600)).await;
+    let _server = world.start_server(settings());
+    sleep_until(&world, seconds(660)).await;
+    assert_eq!(list_failed(&service).await, [name("lost")]);
+    let lost = service.get(&name("acme"), &name("lost")).await.unwrap();
+    assert!(lost.latest_failure().unwrap().is_missed());
+    let late = service.get(&name("acme"), &name("late")).await.unwrap();
+    assert_eq!(late.latest_failure(), None);
 }
 
 /// Starts a schedule that runs every minute and takes nine seconds to deliver,
