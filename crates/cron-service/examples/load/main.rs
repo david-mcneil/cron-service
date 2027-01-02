@@ -7,7 +7,7 @@
 //!
 //! ```sh
 //! ulimit -n 100000
-//! cargo run --release --example load -- run --tenants 80000 --seconds 12
+//! cargo run --release --example load -- run --tenants 80000 --seconds 32
 //! ```
 
 mod report;
@@ -56,12 +56,12 @@ struct Load {
     /// Each has one schedule, which runs every minute.
     #[arg(long, default_value_t = 10_000)]
     tenants: usize,
-    /// 0 makes every event due at the full minute. 1 spreads them evenly over
-    /// the first 30 seconds of it.
+    /// How long the windows of the schedules are. With 0 they have none, and the
+    /// service spreads the events over the first 30 seconds of the minute.
     #[arg(long, default_value_t = 0)]
     window_minutes: u32,
     /// How long to measure, from the full minute on. At most 55.
-    #[arg(long, default_value_t = 12)]
+    #[arg(long, default_value_t = 32)]
     seconds: u64,
     /// How long a target takes to answer.
     #[arg(long, default_value_t = 200)]

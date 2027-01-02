@@ -367,7 +367,7 @@ To measure how late events start under a load, in real time and over real HTTP:
 
 ```sh
 ulimit -n 100000
-cargo run --release --example load -- run --tenants 80000 --seconds 12
+cargo run --release --example load -- run --tenants 80000 --seconds 32
 ```
 
 This starts servers in a process of their own and gives each tenant a schedule. The target is a small HTTP server in the load tool, which nearly every tenant reaches at an address of its own on this machine. The store is in memory and takes 5 ms for each call, and `--shard-writes 1000` gives it the limit of DynamoDB's index as well. The result is one JSON object. `--help` lists the options. [`scale.html`](https://david-mcneil.github.io/cron-service/scale.html) shows the results of such runs.
