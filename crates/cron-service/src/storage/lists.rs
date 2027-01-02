@@ -305,7 +305,7 @@ mod tests {
         for (transition, listed) in steps {
             let stored = get(&storage, "a", 1000).await.unwrap();
             let next = stored.schedule.apply(transition, seconds(1000)).unwrap();
-            storage.update(&stored, next).await.unwrap();
+            storage.update(&stored, next.progress).await.unwrap();
             let page = storage
                 .list(&schedule.tenant, seconds(1000), &FAILED, 10, None)
                 .await
@@ -443,7 +443,7 @@ mod tests {
             .schedule
             .apply(Transition::Cancel, seconds(20))
             .unwrap();
-        storage.update(&stored, ended).await.unwrap();
+        storage.update(&stored, ended.progress).await.unwrap();
         for limit in [1, 2, 10] {
             let list = list_all(&storage, "acme", 30, limit).await;
             let names: Vec<_> = list.iter().map(|schedule| schedule.name.as_str()).collect();

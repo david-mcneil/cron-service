@@ -367,7 +367,8 @@ impl ScheduleService {
         self.change(tenant, name, |current, now| {
             let ended = current
                 .apply(transition.clone(), now)
-                .map_err(ServiceError::CannotCancel)?;
+                .map_err(ServiceError::CannotCancel)?
+                .progress;
             Ok(if ended == current.progress {
                 Change::Nothing
             } else {
@@ -571,7 +572,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let next = stored.schedule.apply(transition, now).unwrap();
-            self.schedules.update(&stored, next).await.unwrap();
+            self.schedules.update(&stored, next.progress).await.unwrap();
         }
     }
 

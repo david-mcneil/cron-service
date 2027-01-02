@@ -454,7 +454,7 @@ mod tests {
         for (transition, now) in transitions {
             let stored = get(&storage, "a", now).await.unwrap();
             let next = stored.schedule.apply(transition, seconds(now)).unwrap();
-            let updated = storage.update(&stored, next).await.unwrap();
+            let updated = storage.update(&stored, next.progress).await.unwrap();
             let read = get(&storage, "a", now).await.unwrap();
             assert_eq!(read.schedule, updated.schedule);
 
@@ -491,7 +491,7 @@ mod tests {
             let apply = async |transition, now| {
                 let stored = get(&storage, "a", now).await.unwrap();
                 let next = stored.schedule.apply(transition, seconds(now)).unwrap();
-                storage.update(&stored, next).await.unwrap();
+                storage.update(&stored, next.progress).await.unwrap();
             };
             // The second one is for when the first has run out.
             for now in [1010, 1040] {
@@ -779,7 +779,7 @@ mod tests {
             .schedule
             .apply(Transition::Cancel, seconds(0))
             .unwrap();
-        storage.update(&stored, ended).await.unwrap();
+        storage.update(&stored, ended.progress).await.unwrap();
         let schedule = get(&storage, "a", 0).await.unwrap().schedule;
         assert_eq!(schedule.request.target.input.len(), LONG);
     }

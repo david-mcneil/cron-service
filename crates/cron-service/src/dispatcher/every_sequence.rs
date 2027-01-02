@@ -304,6 +304,7 @@ impl Search {
             progress,
             ..schedule.clone()
         };
+        let after_step = |step: crate::domain::Step| progress(step.progress);
         let changed = match change {
             Change::Claim { number, was_paused } => {
                 let claim = Transition::Claim(Claim {
@@ -311,7 +312,7 @@ impl Search {
                     claim_id: claim_id(number),
                     was_paused,
                 });
-                schedule.apply(claim, at(now)).ok().map(progress)
+                schedule.apply(claim, at(now)).ok().map(after_step)
             }
             Change::End { claimed, answer } => {
                 let claimed = &self.schedules[usize::from(claimed)];
@@ -329,7 +330,7 @@ impl Search {
                 };
                 schedule
                     .end_attempt(claim_id, outcome, at(now))
-                    .map(progress)
+                    .map(after_step)
             }
             Change::PutBack { found } => {
                 let found = &self.schedules[usize::from(found)];
@@ -338,7 +339,7 @@ impl Search {
             Change::Call(Call::Cancel) => schedule
                 .apply(Transition::Cancel, at(now))
                 .ok()
-                .map(progress),
+                .map(after_step),
             Change::Call(call) => schedule.check_update().ok().map(|()| match call {
                 Call::NewTimes => with_new_times(schedule, at(now), 1),
                 Call::NewTimesAgain => with_new_times(schedule, at(now), 0),
@@ -720,11 +721,9 @@ impl Search {
         }
         // An update has times of its own, and ends a run for its caller. A server whose
         // claim took too long puts back an earlier run, which has not ended then.
-        let goes_on = before.request == after.request && before.time() <= after.time();
-        let is_canceled = matches!(state, State::Canceled { .. });
-        if goes_on
-            && !is_canceled
-            && let Some(Err(_)) = before.end_of_run(&after.progress)
+        let has_ended = before.request == after.request && before.time() < after.time();
+        if has_ended
+            && last_run(after).is_some_and(|last| last.error.is_some())
             && after.progress.failed_at().is_none()
         {
             self.fail(index, "a failure that is in no list");

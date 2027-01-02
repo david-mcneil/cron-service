@@ -199,7 +199,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   The progress has a state.
   Everything that can happen to a schedule on its way is a <code>Transition</code>, and one function says what each of them does in each state:
 </p>
-<pre data-from="crates/cron-service/src/domain/schedule.rs">pub fn apply(&amp;self, transition: Transition, now: Timestamp) -> Result&lt;Progress, Refusal> {
+<pre data-from="crates/cron-service/src/domain/schedule.rs">pub fn apply(&amp;self, transition: Transition, now: Timestamp) -> Result&lt;Step, Refusal> {
     let progress = &amp;self.progress;
     match (&amp;progress.state, transition) {
         (State::Scheduled { due_at: next }, Transition::Claim(claim))
@@ -226,8 +226,9 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 <p class="from">From <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a></p>
 <ul>
   <li>
-    <strong>It returns the new progress and changes nothing.</strong>
-    Whoever calls it has to store the result.
+    <strong>It returns what follows, and changes nothing.</strong>
+    A <code>Step</code> has the new progress, which the caller has to store.
+    If a run is over now, it also says how that run ended, for the logs and the metrics.
   </li>
   <li>
     <strong>A refusal is a normal result.</strong>
@@ -420,7 +421,7 @@ Err(StorageError::Conflict.into())</pre>
     return Ok(Outcome::Settled);
 };
 // …
-let Some(claimed) = self.claim(started, &amp;found).await? else {
+let Some((claimed, given_up)) = self.claim(started, &amp;found).await? else {
     return Ok(Outcome::Settled);
 };
 // …
@@ -431,13 +432,14 @@ let result = tokio::time::timeout(
 .await
 .unwrap_or_else(|_| Err(DeliveryError::no_answer()));
 // …
-self.record(due, claimed, ended, error, took).await?;
+self.record(due, claimed, ended, took).await?;
 // …
 Ok(Outcome::Settled)</pre>
 <p class="from">From <a href="crates/cron-service/src/dispatcher/attempts.rs"><code>dispatcher/attempts.rs</code></a></p>
 <ul>
   <li><strong>It reads first.</strong> What the poll found comes from an index, which can be out of date.</li>
   <li><strong>The claim is stored before the request is sent,</strong> and the outcome after it. A crash in between leaves a claim that runs out.</li>
+  <li><strong>An event can be too old by then.</strong> The claim ends its run, and <code>given_up</code> is what the logs and the metrics say about that.</li>
   <li><strong>The wait for the target has an end.</strong> So has every other wait in the service.</li>
 </ul>
 <p>

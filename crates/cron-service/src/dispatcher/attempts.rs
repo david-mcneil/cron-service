@@ -19,7 +19,8 @@ use super::daily_runs::DailyRuns;
 use crate::clock::Clock;
 use crate::delivery::{Deliver, DeliveryError, HeldSlots};
 use crate::domain::{
-    CheckOutcome, Claim, ClaimId, Progress, Schedule, State, Timestamp, Transition, retry_delay,
+    CheckOutcome, Claim, ClaimId, EndedRun, Progress, Schedule, State, Step, Timestamp, Transition,
+    retry_delay,
 };
 use crate::failure_messages::FailureMessages;
 use crate::metrics::{AttemptOutcome, LeftOut, Metrics};
@@ -74,9 +75,8 @@ struct EndedAttempt {
 }
 
 impl EndedAttempt {
-    /// The progress of `schedule` once this is stored, or `None` if it no longer
-    /// matters.
-    fn change(&self, schedule: &Schedule) -> Option<Progress> {
+    /// What its outcome leads to for `schedule`, or `None` if that no longer matters.
+    fn change(&self, schedule: &Schedule) -> Option<Step> {
         schedule.end_attempt(&self.claim_id, self.outcome.clone(), self.at)
     }
 }
@@ -150,7 +150,7 @@ impl Attempts {
         {
             return Ok(Outcome::Claimed(claimed_until));
         }
-        let Some(claimed) = self.claim(started, &found).await? else {
+        let Some((claimed, given_up)) = self.claim(started, &found).await? else {
             return Ok(Outcome::Settled);
         };
         let now = self.clock.now();
@@ -159,12 +159,7 @@ impl Attempts {
             claim_id,
         } = claimed.schedule.progress.state.clone()
         else {
-            self.report_end_without_attempt(
-                started,
-                &found.schedule,
-                &claimed.schedule.progress,
-                now,
-            );
+            self.report_given_up(started, &found.schedule, given_up, now);
             return Ok(Outcome::Settled);
         };
 
@@ -180,7 +175,7 @@ impl Attempts {
             return Ok(Outcome::Unchanged);
         }
         // The claim is for a later run if the one that was found is too old.
-        self.report_end_without_attempt(started, &found.schedule, &claimed.schedule.progress, now);
+        self.report_given_up(started, &found.schedule, given_up, now);
         if claimed.schedule.progress.attempts == 1 {
             self.daily_runs.count(&claimed.schedule.tenant, now);
             // The claim may be for a later run than the one that was found.
@@ -204,14 +199,13 @@ impl Attempts {
         self.metrics.delivery(took);
         let now = self.clock.now();
         let attempts = claimed.schedule.progress.attempts;
-        let error = result.as_ref().err().map(ToString::to_string);
         let ended = EndedAttempt {
             claim_id,
             claimed_until,
             outcome: self.transition_of(result, attempts, now),
             at: now,
         };
-        self.record(due, claimed, ended, error, took).await?;
+        self.record(due, claimed, ended, took).await?;
         if has_failed && self.was_delivered_elsewhere(started.failed_before()).await {
             started.works_elsewhere();
         }
@@ -219,13 +213,13 @@ impl Attempts {
     }
 
     /// Claims the schedule for one attempt. Returns `None` if the index was out
-    /// of date. If the event is too old, what comes back is not claimed, or the
-    /// claim is for a later run that has fired as well.
+    /// of date. If the event is too old, its run comes back as well. The schedule is not
+    /// claimed then, or the claim is for a later run that has also fired.
     async fn claim(
         &self,
         started: &Started,
         found: &StoredSchedule,
-    ) -> Result<Option<StoredSchedule>, StorageError> {
+    ) -> Result<Option<(StoredSchedule, Option<EndedRun>)>, StorageError> {
         let due = &started.due;
         // The schedule was due when it was started. If the clock has been set
         // back a little since then, it still is.
@@ -237,7 +231,11 @@ impl Attempts {
             claim_id,
             was_paused: started.is_try(),
         });
-        let Ok(next) = found.schedule.apply(transition, now) else {
+        let Ok(Step {
+            progress: next,
+            ended,
+        }) = found.schedule.apply(transition, now)
+        else {
             return Ok(None);
         };
         // The run that was found may be too old, and then it has failed.
@@ -254,7 +252,7 @@ impl Attempts {
             }
             result => result?,
         };
-        Ok(Some(claimed))
+        Ok(Some((claimed, ended)))
     }
 
     /// Whether another server has delivered one of the events that have `failed` here. If
@@ -281,49 +279,42 @@ impl Attempts {
         Ok(())
     }
 
-    /// Reports the run that `ended` had, if the step to `after` gave it up.
-    fn report_end_without_attempt(
+    /// Reports that the present run of `schedule` was given up, if it was.
+    fn report_given_up(
         &self,
         started: &Started,
-        ended: &Schedule,
-        after: &Progress,
+        schedule: &Schedule,
+        given_up: Option<EndedRun>,
         now: Timestamp,
     ) {
-        let Some(result) = ended.end_of_run(after) else {
+        let Some(run) = given_up else {
             return;
         };
         self.metrics.attempt(AttemptOutcome::Expired);
-        if ended.progress.attempts == 0 {
-            self.observe_start(started, ended.expected_start(), now);
+        let expected = schedule.expected_start();
+        if schedule.progress.attempts == 0 {
+            self.observe_start(started, expected, now);
         }
         tracing::warn!(
-            tenant = %ended.tenant,
-            schedule = %ended.name,
-            event_id = %ended.event_id(),
-            error = result.err(),
+            tenant = %schedule.tenant,
+            schedule = %schedule.name,
+            event_id = %schedule.event_id(),
+            error = run.error,
             "gave up on an event"
         );
-        let expected = ended.expected_start();
         let reason = match started.held_until() {
             Some(held) if held > expected => LeftOut::Paused,
             _ => LeftOut::Behind,
         };
-        self.report_left_out(reason, ended, after, now);
+        self.report_left_out(reason, schedule, run.left_out);
     }
 
-    fn report_left_out(
-        &self,
-        reason: LeftOut,
-        before: &Schedule,
-        after: &Progress,
-        now: Timestamp,
-    ) {
-        let count = before.left_out(after, now);
+    fn report_left_out(&self, reason: LeftOut, schedule: &Schedule, count: usize) {
         if count > 0 {
             self.metrics.runs_left_out(reason, count);
             tracing::warn!(
-                tenant = %before.tenant,
-                schedule = %before.name,
+                tenant = %schedule.tenant,
+                schedule = %schedule.name,
                 count,
                 reason = reason.as_str(),
                 "left out runs that came due while an earlier one waited"
@@ -346,15 +337,16 @@ impl Attempts {
         due: &DueItem,
         claimed: StoredSchedule,
         ended: EndedAttempt,
-        error: Option<String>,
         took: Duration,
     ) -> Result<(), StorageError> {
         let Some(next) = ended.change(&claimed.schedule) else {
             return Ok(());
         };
-        self.report_attempt(&claimed.schedule, &ended.outcome, &next, error, took);
-        self.report_left_out(LeftOut::Behind, &claimed.schedule, &next, ended.at);
-        self.store_end(due, claimed, next, ended).await
+        self.report_attempt(&claimed.schedule, &next, took);
+        if let Some(run) = &next.ended {
+            self.report_left_out(LeftOut::Behind, &claimed.schedule, run.left_out);
+        }
+        self.store_end(due, claimed, next.progress, ended).await
     }
 
     /// What the result of an attempt means for its schedule.
@@ -374,20 +366,12 @@ impl Attempts {
         }
     }
 
-    fn report_attempt(
-        &self,
-        schedule: &Schedule,
-        transition: &Transition,
-        next: &Progress,
-        error: Option<String>,
-        took: Duration,
-    ) {
-        let outcome = if *transition == Transition::Accept {
-            AttemptOutcome::Delivered
-        } else if next.is_retry() {
-            AttemptOutcome::Retried
-        } else {
-            AttemptOutcome::Failed
+    /// Reports an attempt of `schedule` that led to `next`.
+    fn report_attempt(&self, schedule: &Schedule, next: &Step, took: Duration) {
+        let (outcome, error) = match &next.ended {
+            None => (AttemptOutcome::Retried, next.progress.last_error.as_ref()),
+            Some(EndedRun { error: None, .. }) => (AttemptOutcome::Delivered, None),
+            Some(EndedRun { error, .. }) => (AttemptOutcome::Failed, error.as_ref()),
         };
         self.metrics.attempt(outcome);
         tracing::info!(
@@ -443,7 +427,7 @@ impl Attempts {
                         let Some(after) = ended.change(&found.schedule) else {
                             return Ok(());
                         };
-                        (current, next) = (found, after);
+                        (current, next) = (found, after.progress);
                     }
                     Err(reading) => error = reading,
                 }

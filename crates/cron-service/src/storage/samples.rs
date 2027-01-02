@@ -95,8 +95,8 @@ impl Sample {
         let is_retry = matches!(outcome, Transition::Fail { .. });
         let found = self.get(schedule_name).await;
         let claimed = found.schedule.apply(claim, start).unwrap();
-        let claimed = self.storage.update(&found, claimed).await.unwrap();
-        let ended = claimed.schedule.apply(outcome, end).unwrap();
+        let claimed = self.storage.update(&found, claimed.progress).await.unwrap();
+        let ended = claimed.schedule.apply(outcome, end).unwrap().progress;
         let written = if is_retry {
             self.storage
                 .update_and_move(&claimed, ended, OTHER_SHARD)

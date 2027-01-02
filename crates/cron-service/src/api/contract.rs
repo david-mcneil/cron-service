@@ -73,8 +73,8 @@ impl Calls {
         for transition in transitions {
             let found = storage.get(&tenant, &schedule_name, now).await;
             let found = found.unwrap().unwrap();
-            let progress = found.schedule.apply(transition.clone(), now).unwrap();
-            storage.update(&found, progress).await.unwrap();
+            let next = found.schedule.apply(transition.clone(), now).unwrap();
+            storage.update(&found, next.progress).await.unwrap();
         }
     }
 }

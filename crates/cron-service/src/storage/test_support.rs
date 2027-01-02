@@ -38,6 +38,7 @@ pub fn canceled(name: &str, at: i64) -> Progress {
     test_schedule(name)
         .apply(Transition::Cancel, seconds(at))
         .unwrap()
+        .progress
 }
 
 /// Changes one attribute of a stored schedule behind the storage's back.

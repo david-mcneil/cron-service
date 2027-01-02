@@ -285,6 +285,34 @@ pub enum Transition {
     Stop,
 }
 
+/// What a transition leads to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub progress: Progress,
+    /// The run that is over now. `None` if the run goes on, or if somebody canceled the
+    /// schedule.
+    pub ended: Option<EndedRun>,
+}
+
+impl Step {
+    fn without_end(progress: Progress) -> Self {
+        Self {
+            progress,
+            ended: None,
+        }
+    }
+}
+
+/// How a run ended. A schedule that runs once has a single run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedRun {
+    /// `None` if the target accepted the event.
+    pub error: Option<String>,
+    /// How many runs after it will never be attempted. They came due while the service
+    /// was behind, and are not the latest one. At most [`MOST_LEFT_OUT`].
+    pub left_out: usize,
+}
+
 /// Why a transition does not apply to a schedule in its current state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum Refusal {
@@ -325,9 +353,8 @@ impl Schedule {
         }
     }
 
-    /// Returns the progress of the schedule after `transition`, which has an answer in
-    /// every state.
-    pub fn apply(&self, transition: Transition, now: Timestamp) -> Result<Progress, Refusal> {
+    /// Returns what `transition` leads to. It has an answer in every state.
+    pub fn apply(&self, transition: Transition, now: Timestamp) -> Result<Step, Refusal> {
         let progress = &self.progress;
         match (&progress.state, transition) {
             (State::Scheduled { due_at: next }, Transition::Claim(claim))
@@ -349,7 +376,8 @@ impl Schedule {
                 let can_retry = progress.attempts < self.request.retry.max_attempts()
                     && retry_at <= self.deadline();
                 if can_retry {
-                    Ok(progress.with_error(error, State::Scheduled { due_at: retry_at }))
+                    let retry = State::Scheduled { due_at: retry_at };
+                    Ok(Step::without_end(progress.with_error(error, retry)))
                 } else {
                     Ok(self.end_run(Some(error), now))
                 }
@@ -363,19 +391,19 @@ impl Schedule {
             ) => Err(Refusal::NotDelivering),
 
             (State::Scheduled { .. }, Transition::Cancel | Transition::Stop)
-            | (State::Delivering { .. }, Transition::Stop) => {
-                Ok(progress.with_state(State::Canceled { at: now }))
-            }
+            | (State::Delivering { .. }, Transition::Stop) => Ok(self.cancel(now)),
             // Ends all later runs. The present one may still arrive. Waiting for
             // it could take many tries if the schedule runs often.
             (State::Delivering { .. }, Transition::Cancel) if progress.run.is_some() => {
-                Ok(progress.with_state(State::Canceled { at: now }))
+                Ok(self.cancel(now))
             }
             // The target may have the event already, so it would be wrong to
             // tell the caller that it was canceled.
             (State::Delivering { .. }, Transition::Cancel) => Err(Refusal::DeliveryInProgress),
             // The caller repeated a cancellation that had worked.
-            (State::Canceled { .. }, Transition::Cancel | Transition::Stop) => Ok(progress.clone()),
+            (State::Canceled { .. }, Transition::Cancel | Transition::Stop) => {
+                Ok(Step::without_end(progress.clone()))
+            }
 
             (State::Delivered { .. } | State::Failed { .. } | State::Canceled { .. }, _) => {
                 Err(Refusal::Finished)
@@ -383,9 +411,9 @@ impl Schedule {
         }
     }
 
-    /// Returns the progress after the attempt with the claim `claim_id` has ended
-    /// with `outcome`. `None` if that no longer matters, because the claim has run
-    /// out and somebody else has gone on, or the schedule was canceled.
+    /// Returns what it leads to when the attempt with the claim `claim_id` ends with
+    /// `outcome`. `None` if that no longer matters, because the claim has run out and
+    /// somebody else has gone on, or the schedule was canceled.
     ///
     /// An update can have changed the times during the attempt. Its run is over
     /// then, however the attempt went.
@@ -394,7 +422,7 @@ impl Schedule {
         claim_id: &ClaimId,
         outcome: Transition,
         now: Timestamp,
-    ) -> Option<Progress> {
+    ) -> Option<Step> {
         let progress = &self.progress;
         match (&progress.state, &progress.replaced) {
             (State::Delivering { claim_id: own, .. }, _) if own == claim_id => {
@@ -408,7 +436,8 @@ impl Schedule {
                     | Transition::Cancel
                     | Transition::Stop => None,
                 };
-                Some(progress.with_end_of_replaced(replaced, error, now))
+                let progress = progress.with_end_of_replaced(replaced, error, now);
+                Some(Step::without_end(progress))
             }
             _ => None,
         }
@@ -586,20 +615,6 @@ impl Schedule {
         Some(time)
     }
 
-    /// Whether the present run ended when this schedule went on to `after`, and
-    /// if it failed, why.
-    pub fn end_of_run<'a>(&self, after: &'a Progress) -> Option<Result<(), &'a str>> {
-        let time = |progress: &Progress| progress.run.as_ref().map(|run| run.time);
-        let error = if time(&self.progress) != time(after) {
-            after.last_run_error()
-        } else if after.finished_at().is_some() {
-            after.last_error.as_deref()
-        } else {
-            return None;
-        };
-        Some(error.map_or(Ok(()), Err))
-    }
-
     /// What last went wrong with this schedule, whether its tenant has heard of it or
     /// not.
     pub fn latest_failure(&self) -> Option<Failure> {
@@ -617,70 +632,43 @@ impl Schedule {
         }
     }
 
-    /// How many runs will never be attempted because this schedule went on to
-    /// `after` at `now`. They came due while the service was behind, and are not
-    /// the latest one. Stops counting at [`MOST_LEFT_OUT`].
-    pub fn left_out(&self, after: &Progress, now: Timestamp) -> usize {
-        let (Some(run), Some(run_after)) = (&self.progress.run, &after.run) else {
-            return 0;
-        };
-        let next = if run_after.time != run.time {
-            Some(run_after.time)
-        } else if after.finished_at().is_some() {
-            None
-        } else {
-            return 0;
-        };
-        self.times_left_out(run, next, now).count()
-    }
-
-    /// The times that `run` and the one at `next` leave out between them, once `run`
-    /// has ended at `now`. If no other run follows, these are all that have fired.
-    /// There are at most [`MOST_LEFT_OUT`].
-    fn times_left_out(
+    /// How many runs will never be attempted once `run` has ended at `now` and the one at
+    /// `next` follows, and the time of the latest of them. If no other run follows, these
+    /// are all that have fired. Stops counting at [`MOST_LEFT_OUT`].
+    fn left_out(
         &self,
         run: &Run,
         next: Option<Timestamp>,
         now: Timestamp,
-    ) -> impl Iterator<Item = Timestamp> {
+    ) -> (usize, Option<Timestamp>) {
         let end = next.unwrap_or(now.minus(self.run_delay).plus(Duration::from_millis(1)));
         self.times_between(self.next_time(run.time), end)
+            .fold((0, None), |(count, _), time| (count + 1, Some(time)))
     }
 
-    /// The latest failure once `run`, the present one, has ended at `now` with
-    /// `error`, and the run at `next` follows.
+    /// The latest failure once `run`, the present one, has ended at `now` with `error`,
+    /// and `left_out` runs after it were left out, the latest at `latest_left_out`.
     fn failure_after(
         &self,
         run: &Run,
         error: Option<&str>,
-        next: Option<Timestamp>,
+        left_out: usize,
+        latest_left_out: Option<Timestamp>,
         now: Timestamp,
     ) -> Option<Failure> {
         let before = self.progress.failure.as_ref();
-        let was_sent = self.progress.attempts > 0;
-        let never_sent = (!was_sent).then_some(run.time);
-        let missed = never_sent
-            .into_iter()
-            .chain(self.times_left_out(run, next, now));
-        let (missed_runs, latest_missed) =
-            missed.fold((0, None), |(count, _), time| (count + 1, Some(time)));
-        let has_failed = was_sent && error.is_some();
-        let time = if has_failed {
-            run.time
-        } else if let Some(latest) = latest_missed {
-            latest
-        } else {
-            return before.map(Failure::over);
+        let attempts = self.progress.attempts;
+        let has_failed = attempts > 0 && error.is_some();
+        let time = match latest_left_out {
+            Some(latest) if !has_failed => latest,
+            None if error.is_none() => return before.map(Failure::over),
+            _ => run.time,
         };
         let failure = Failure {
             time,
-            attempts: if has_failed {
-                self.progress.attempts
-            } else {
-                0
-            },
+            attempts: if has_failed { attempts } else { 0 },
             error: error.map(str::to_owned),
-            missed_runs,
+            missed_runs: left_out as u32 + u32::from(attempts == 0),
             listed_at: now,
             is_over: false,
         };
@@ -719,45 +707,54 @@ impl Schedule {
             .take(MOST_LEFT_OUT)
     }
 
+    fn cancel(&self, now: Timestamp) -> Step {
+        Step::without_end(self.progress.with_state(State::Canceled { at: now }))
+    }
+
     /// Ends the present run, and with it the schedule if there is no other one.
-    fn end_run(&self, error: Option<String>, now: Timestamp) -> Progress {
+    fn end_run(&self, error: Option<String>, now: Timestamp) -> Step {
         let progress = &self.progress;
-        let mut failure = None;
+        let state = match error {
+            Some(_) => State::Failed { at: now },
+            None => State::Delivered { at: now },
+        };
+        let mut after = Progress {
+            last_error: error.clone(),
+            failure: None,
+            ..progress.with_state(state)
+        };
+        let mut left_out = 0;
         if let Some(run) = &progress.run {
             let next = self.time_after(run, now);
-            failure = self.failure_after(run, error.as_deref(), next, now);
             if let Some(time) = next {
                 let last = PastRun {
                     time: run.time,
                     attempts: progress.attempts,
                     finished_at: now,
-                    error,
+                    error: error.clone(),
                 };
-                return Progress {
+                after = Progress {
                     run: Some(Run {
                         time,
                         last: Some(last),
                     }),
-                    failure,
                     ..Progress::waiting_until(time.plus(self.run_delay))
                 };
             }
+            let (count, latest) = self.left_out(run, next, now);
+            after.failure = self.failure_after(run, error.as_deref(), count, latest, now);
+            left_out = count;
         }
-        let state = match error {
-            Some(_) => State::Failed { at: now },
-            None => State::Delivered { at: now },
-        };
-        Progress {
-            last_error: error,
-            failure,
-            ..progress.with_state(state)
+        Step {
+            progress: after,
+            ended: Some(EndedRun { error, left_out }),
         }
     }
 
-    /// What a claim does to the progress. Another attempt starts, unless there
-    /// have been enough or the event is too old. In that case its run ends, and
-    /// a recurring schedule goes on to its next one.
-    fn start_attempt(&self, claim: Claim, now: Timestamp) -> Progress {
+    /// What a claim leads to. Another attempt starts, unless there have been enough or
+    /// the event is too old. In that case its run ends, and a recurring schedule goes on
+    /// to its next one.
+    fn start_attempt(&self, claim: Claim, now: Timestamp) -> Step {
         let progress = &self.progress.without_replaced();
         // Attempts are counted when they start. A delivery that crashes its
         // server every time therefore still runs out of attempts.
@@ -783,28 +780,33 @@ impl Schedule {
                 },
             }
         } else {
-            return Progress {
+            return Step::without_end(Progress {
                 attempts: progress.attempts + 1,
                 ..progress.with_state(State::Delivering {
                     claimed_until: claim.until,
                     claim_id: claim.claim_id,
                 })
-            };
+            });
         };
-        let ended = self.end_run(Some(error.to_owned()), now);
-        match ended.state {
+        let given_up = self.end_run(Some(error.to_owned()), now);
+        match given_up.progress.state {
             // The next run has fired as well. It is neither too old nor has it
             // been attempted, so this goes no deeper.
-            State::Scheduled { due_at } if due_at <= now && !claim.was_paused => Self {
-                progress: ended,
-                ..self.clone()
+            State::Scheduled { due_at } if due_at <= now && !claim.was_paused => {
+                let next = Self {
+                    progress: given_up.progress,
+                    ..self.clone()
+                };
+                Step {
+                    ended: given_up.ended,
+                    ..next.start_attempt(claim, now)
+                }
             }
-            .start_attempt(claim, now),
             State::Scheduled { .. }
             | State::Delivering { .. }
             | State::Delivered { .. }
             | State::Failed { .. }
-            | State::Canceled { .. } => ended,
+            | State::Canceled { .. } => given_up,
         }
     }
 }
@@ -891,11 +893,6 @@ impl Progress {
             }
             None => self.clone(),
         }
-    }
-
-    /// Why the run before the present one failed.
-    fn last_run_error(&self) -> Option<&str> {
-        self.run.as_ref()?.last.as_ref()?.error.as_deref()
     }
 
     /// Whether a further attempt of the same run follows.
@@ -1114,7 +1111,9 @@ mod tests {
             ];
             for (transition, expected) in transitions.into_iter().zip(answers) {
                 let context = format!("{transition:?} in {:?}", schedule.progress.state);
-                let actual = schedule.apply(transition, now).map(|next| next.state);
+                let actual = schedule
+                    .apply(transition, now)
+                    .map(|next| next.progress.state);
                 assert_eq!(actual, expected, "{context}");
             }
         }
@@ -1123,7 +1122,7 @@ mod tests {
     #[test]
     fn a_claim_counts_as_an_attempt() {
         let claimed = scheduled(NOW).apply(claim(), seconds(NOW)).unwrap();
-        assert_eq!(claimed.attempts, 2);
+        assert_eq!(claimed.progress.attempts, 2);
     }
 
     #[test]
@@ -1141,6 +1140,7 @@ mod tests {
             schedule
                 .apply(claim(), too_late)
                 .unwrap()
+                .progress
                 .last_error
                 .unwrap()
         };
@@ -1151,21 +1151,21 @@ mod tests {
     #[test]
     fn acceptance_clears_the_error_of_an_earlier_attempt() {
         let mut schedule = delivering(NOW);
-        schedule.progress = schedule.apply(fail(), seconds(NOW)).unwrap();
+        schedule.progress = schedule.apply(fail(), seconds(NOW)).unwrap().progress;
         let error = schedule.progress.last_error.as_deref();
         assert_eq!(error, Some("status 503"));
-        schedule.progress = schedule.apply(claim(), seconds(NOW + 2)).unwrap();
+        schedule.progress = schedule.apply(claim(), seconds(NOW + 2)).unwrap().progress;
         let accepted = schedule
             .apply(Transition::Accept, seconds(NOW + 3))
             .unwrap();
-        assert_eq!(accepted.last_error, None);
+        assert_eq!(accepted.progress.last_error, None);
     }
 
     #[test]
     fn a_failure_is_final_when_no_attempts_are_left() {
         let mut schedule = delivering(NOW + 30);
         schedule.progress.attempts = schedule.request.retry.max_attempts();
-        let failed = schedule.apply(fail(), seconds(NOW)).unwrap();
+        let failed = schedule.apply(fail(), seconds(NOW)).unwrap().progress;
         assert_eq!(failed.state, State::Failed { at: seconds(NOW) });
     }
 
@@ -1178,6 +1178,7 @@ mod tests {
             schedule
                 .apply(Transition::Fail { error, retry_at }, seconds(NOW))
                 .unwrap()
+                .progress
                 .state
         };
         assert_eq!(fail_until(deadline), State::Scheduled { due_at: deadline });
@@ -1191,7 +1192,7 @@ mod tests {
     fn a_lost_last_attempt_ends_in_failure() {
         let mut schedule = delivering(NOW);
         schedule.progress.attempts = schedule.request.retry.max_attempts();
-        let failed = schedule.apply(claim(), seconds(NOW)).unwrap();
+        let failed = schedule.apply(claim(), seconds(NOW)).unwrap().progress;
         assert_eq!(failed.state, State::Failed { at: seconds(NOW) });
         assert_eq!(failed.attempts, schedule.progress.attempts);
     }
@@ -1200,7 +1201,7 @@ mod tests {
     fn an_event_that_is_too_old_is_not_attempted() {
         let schedule = scheduled(NOW);
         let too_late = schedule.deadline().plus(Duration::from_millis(1));
-        let failed = schedule.apply(claim(), too_late).unwrap();
+        let failed = schedule.apply(claim(), too_late).unwrap().progress;
         assert_eq!(failed.state, State::Failed { at: too_late });
         assert_eq!(failed.attempts, 1);
     }
@@ -1239,7 +1240,7 @@ mod tests {
 
     fn after(schedule: &Schedule, transition: Transition, now: i64) -> Schedule {
         Schedule {
-            progress: schedule.apply(transition, seconds(now)).unwrap(),
+            progress: schedule.apply(transition, seconds(now)).unwrap().progress,
             ..schedule.clone()
         }
     }
@@ -1362,7 +1363,8 @@ mod tests {
     fn runs_that_are_left_out_are_counted() {
         let mut schedule = recurring();
         let left_out = |schedule: &Schedule, transition, now| {
-            schedule.left_out(&after(schedule, transition, now).progress, seconds(now))
+            let next = schedule.apply(transition, seconds(now)).unwrap();
+            next.ended.map_or(0, |run| run.left_out)
         };
         // Those at 300 and 600, since the one at 900 is made up for.
         assert_eq!(left_out(&schedule, claim(), NOW + 1000), 2);
@@ -1474,10 +1476,8 @@ mod tests {
         let mut schedule = recurring();
         let first = after(&schedule, claim(), NOW + 5);
         let end = |before: &Schedule, transition, now| {
-            let after = after(before, transition, now).progress;
-            before
-                .end_of_run(&after)
-                .map(|end| end.map_err(str::to_owned))
+            let ended = before.apply(transition, seconds(now)).unwrap().ended;
+            ended.map(|run| run.error.map_or(Ok(()), Err))
         };
         assert_eq!(end(&schedule, claim(), NOW + 5), None);
         assert_eq!(end(&first, fail(), NOW + 6), None);
@@ -1678,7 +1678,7 @@ mod tests {
             (reject(), Some("status 400".to_owned())),
         ] {
             let progress = updated.end_attempt(&new, outcome, seconds(NOW + 9));
-            let progress = progress.unwrap();
+            let progress = progress.unwrap().progress;
             assert_eq!(progress.state, updated.progress.state);
             assert_eq!((progress.attempts, &progress.replaced), (0, &None));
             let last = PastRun {
