@@ -395,7 +395,7 @@ Err(StorageError::Conflict.into())</pre>
     Check that the request keeps to the limits, that events can go to the URL, and that the tenant may send them there.
     If the target has been removed or its host blocked since, only a repeat of an earlier request gets through.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a>, <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs · Request::check_limits</code></a> and <a href="crates/cron-service/src/targets.rs"><code>targets.rs · Targets::problem_with</code></a></span>
   </li>
-  <li>Check that the window is still open, or that the rule has a time to come, pick a moment in the window, and build a <code>Schedule</code>.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a></span></li>
+  <li>Check that the window is still open, or that the rule has a time to come, pick a moment in the window or the minute, and build a <code>Schedule</code>.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · ScheduleService::create</code></a></span></li>
   <li>
     Check that the schedules of the tenant with work left do not have too many runs in a day, and that there are not too many stored ones together with those that have finished.
     A server counts only now and then.<span class="where"><a href="crates/cron-service/src/service/allowances.rs"><code>service/allowances.rs · Allowances::take</code></a> and <a href="crates/cron-service/src/storage/lists.rs"><code>storage/lists.rs · count</code></a></span>

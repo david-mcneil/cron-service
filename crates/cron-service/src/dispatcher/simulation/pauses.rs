@@ -15,7 +15,7 @@ async fn create(world: &World, schedule: &str, expression: &str, path: &str) {
     request.target.url.set_path(path);
     // What a caller gets who has chosen nothing about retries.
     request.retry = RetryPolicy::default();
-    let service = world.service();
+    let service = world.service_without_spread();
     let created = service.create(name("acme"), name(schedule), request, None);
     created.await.unwrap();
 }

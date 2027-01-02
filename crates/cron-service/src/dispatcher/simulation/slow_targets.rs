@@ -25,17 +25,25 @@ struct Case {
     /// Of a server of full size.
     slots: usize,
     timeout_seconds: u64,
+    /// Whether events fire when the service would let them, and not all at the first
+    /// second of the minute, as after an outage.
+    is_spread: bool,
     /// The last event for a target that answers starts within this time.
     most_seconds: f64,
 }
 
 /// Every tenant has a target of its own and a schedule that runs every minute.
-/// Returns how many seconds after the minute the events for targets that answer
+/// Returns how many seconds after their fire time the events for targets that answer
 /// started, sorted, over three minutes.
 async fn lateness_beside_hanging_targets(case: &Case) -> Vec<f64> {
     let mut world = World::with_target(7, true, Duration::from_millis(400));
     world.delivery_timeout = Duration::from_secs(case.timeout_seconds);
-    let service = world.service();
+    let service = match case.is_spread {
+        true => world.service(),
+        false => world.service_without_spread(),
+    };
+    // Every schedule is created in the minute before its first run.
+    sleep_until(&world, seconds(1)).await;
     // Spreads those that hang over the names, which decide whose turn it is.
     let hangs = |index: usize| index * 7919 % 100 < case.hanging;
     let tenants = TENANTS / SCALE;
@@ -87,6 +95,14 @@ fn hanging_targets_of_many_tenants_delay_the_others_less_with_more_slots() {
         hanging,
         slots,
         timeout_seconds,
+        is_spread: false,
+        most_seconds,
+    };
+    let spread = |hanging, most_seconds| Case {
+        hanging,
+        slots: 10_000,
+        timeout_seconds: 5,
+        is_spread: true,
         most_seconds,
     };
     let cases = [
@@ -100,6 +116,10 @@ fn hanging_targets_of_many_tenants_delay_the_others_less_with_more_slots() {
         case(20, 10_000, 10, 22.0),
         case(10, 10_000, 5, 5.0),
         case(20, 10_000, 5, 8.0),
+        case(0, 10_000, 5, 3.0),
+        spread(0, 1.0),
+        spread(10, 1.0),
+        spread(20, 1.0),
     ];
     std::thread::scope(|scope| {
         for case in &cases {
@@ -107,10 +127,11 @@ fn hanging_targets_of_many_tenants_delay_the_others_less_with_more_slots() {
                 let late = block_on(lateness_beside_hanging_targets(case));
                 let last = late[late.len() - 1];
                 println!(
-                    "{}% hang, {} slots, timeout {} s: half {:.1} s, 99% {:.1} s, last {last:.1} s",
+                    "{}% hang, {} slots, timeout {} s, spread {}: half {:.1} s, 99% {:.1} s, last {last:.1} s",
                     case.hanging,
                     case.slots,
                     case.timeout_seconds,
+                    case.is_spread,
                     late[late.len() / 2],
                     late[late.len() * 99 / 100],
                 );
@@ -140,7 +161,7 @@ async fn burst(answer: Duration, slots_per_target: usize, age: u32, minutes: usi
     let tenant = name("acme");
     let answers = HashMap::from([(tenant.clone(), answer)]);
     *world.target.answer_times.lock().unwrap() = answers;
-    let service = world.service();
+    let service = world.service_without_spread();
     let start = seconds(600);
     let create = async |schedule: &str, host: &str, timing: Timing| {
         let mut request = test_request(start);

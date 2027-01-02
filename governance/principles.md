@@ -13,7 +13,7 @@ How the code has to be built. Each principle says what breaks without it, and wh
 | P-REL-5 | Anything a server holds is a right that runs out by itself. | Someone has to notice a crash and clean up. | `the_others_take_over_after_a_crash` |
 | P-REL-6 | An index only suggests candidates. The item is read again before anything is done with it. | Decisions on old data. | `conforms_with_a_lagging_index`, review |
 | P-REL-7 | Only one layer retries. Retries in libraries are off. | Attempts multiply during an outage. | Review |
-| P-REL-8 | Waits that many parts share vary at random. | Everybody comes back at the same moment. | `around_stays_within_ten_percent`, `delays_stay_between_half_and_all_of_the_longest` |
+| P-REL-8 | Waits that many parts share vary at random, and so do the moments of events for the same minute. | Everybody comes at the same moment. | `the_events_of_a_minute_are_spread_over_half_of_it`, `around_stays_within_ten_percent`, `delays_stay_between_half_and_all_of_the_longest` |
 | P-REL-9 | Without the store, the service returns an error. There is no second way of working. | A fallback that is seldom used and fails in its own way. | Review |
 | P-REL-10 | Everything has a limit: memory, tasks, connections, queues, sizes and waiting times. | One tenant or one outage uses up the server. | [limits.md](limits.md), review |
 | P-REL-11 | An event that waits is not written to. | Waiting costs writes, and load grows with the backlog. | Review. No test counts the writes. |

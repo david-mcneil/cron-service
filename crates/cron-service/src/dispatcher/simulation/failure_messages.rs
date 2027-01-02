@@ -100,7 +100,7 @@ fn rare_polls() -> Settings {
 async fn a_tenant_is_told_everything_once_its_url_works_again() {
     let world = world_with_failures("acme").await;
     world.target.refuses_messages.store(true, Relaxed);
-    let service = world.service();
+    let service = world.service_without_spread();
     for (schedule, start) in [("first", 1000), ("second", 5000)] {
         let mut request = test_request(seconds(start));
         request.timing = at_once(start);
@@ -124,7 +124,7 @@ async fn a_tenant_is_told_everything_once_its_url_works_again() {
 async fn a_tenant_is_told_what_an_outage_prevented() {
     let world = World::new(5, true);
     ask_for_messages(&world, "acme", "shop.example").await;
-    let service = world.service();
+    let service = world.service_without_spread();
     for (schedule, timing, max_age_seconds) in [
         ("minutely", every("cron(* * * * ? *)", 0), 60),
         ("lost", at_once(60), 60),

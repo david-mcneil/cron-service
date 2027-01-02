@@ -159,7 +159,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
   </li>
   <li>
     <strong>Events are on time.</strong>
-    They are never early, and usually start within a fraction of a second.
+    A caller names a minute, and the service picks the moment in it. Events are never early, and usually start within a fraction of a second of that moment.
   </li>
   <li>
     <strong>Tenants do not feel each other’s trouble.</strong>
@@ -178,8 +178,8 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
 <ul>
   <li><strong>Everything can fail at any moment</strong>: a server, the network, the target.</li>
   <li>
-    <strong>Much is due at the same moment.</strong>
-    People choose whole minutes. 4,000 events per second can therefore also mean 240,000 at 13:00:00, and nothing for the rest of the minute.
+    <strong>Many want the same moment.</strong>
+    Callers can only name whole minutes, and like to choose full hours. 4,000 events per second can therefore also mean 240,000 that are all for 13:00.
   </li>
   <li><strong>Strangers choose the addresses</strong> to which the service sends requests.</li>
 </ul>
@@ -1178,7 +1178,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
 </figure>
 <p>
   An event in the backlog has not been claimed, and nothing is written about it.
-  At 13:00:00 the server reads the item once more, claims it and sends the event.
+  At its time the server reads the item once more, claims it and sends the event.
   So if the caller cancels <code>reminder-17</code> at 12:59:59, the server notices, and sends nothing.
 </p>
 <details class="ask">
@@ -1187,11 +1187,24 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
   <p>A timer in memory is fine as long as it only makes things faster, and the table can replace it at any time.</p>
 </details>
 <p>
-  This leaves the full minute, when very many events are due at once.
-  In a load test, a single server had 80,000 events due at the same moment.
+  This leaves the full minute, which very many callers name.
+  If all their events were due at its first second, servers, table and targets would have everything to do in that second, and nothing in the others.
+  So the service spreads them: when it stores a schedule for 13:00, it picks a moment in the first 30 seconds after 13:00 at random, such as 13:00:17.
+  240,000 events for the same minute are then about 8,000 per second.
+  No event is late because of this, because a caller names only the minute.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> Why does the service use only half of the minute? <em>Show an answer</em></summary>
+  <p>Because a server can crash. Another one then needs up to 22 seconds until it has taken over the shards and sends what has become due. With 30 seconds left, the event still starts in its minute.</p>
+</details>
+<p>
+  A caller who does not need the exact minute can allow a <strong>window</strong>, for example the half hour after 13:00.
+  The service then picks a moment in that, and leaves its last 30 seconds free as well.
+</p>
+<p>
+  Everything can still be due at one moment, for example after an outage of the table.
+  In a load test, a single server had 80,000 such events.
   The first one started after 46 milliseconds, and the last one after about 6 seconds.
-  A caller who does not need the exact second can allow a <strong>window</strong>, for example the five minutes after 13:00.
-  The service then picks a moment in it at random, which spreads the events out.
 </p>
 <p>
   One case is left: an event that is created less than two seconds before its time can be missed by the polls before it.
@@ -2110,7 +2123,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
       </tr>
       <tr>
         <td>Fire time</td>
-        <td>When an event should be sent for the first time. It lies within the window that the caller allows.</td>
+        <td>When an event should be sent for the first time. It lies within the window that the caller allows, or within the first half of the minute.</td>
         <td><a href="#ontime">Stage 5: Starting on time</a></td>
       </tr>
       <tr>
@@ -2560,8 +2573,9 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
   </li>
   <li>
     <strong>All runs fire equally long after their times.</strong>
-    The delay is picked at random within the window when the schedule is created, or when an update changes its times.
-    Without a window there is no delay, and schedules with the same rule fire at the same moment.
+    The delay is picked at random when the schedule is created, or when an update changes its times.
+    It lies within the window, or within the first 30 seconds of the minute if there is none, so schedules with the same rule fire at different moments.
+    It is not picked again for each run. That would spread the load no better, and the time between two runs would vary.
   </li>
   <li>
     <strong>A <code>cron</code> rule follows the clocks of its time zone.</strong>
@@ -2575,32 +2589,33 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
   </li>
 </ul>
 <p id="peak">
-  Rules count in minutes, so many schedules tend to fire at second 0 of a minute.
-  The slots then decide how long the last of them waits.
-  In a simulation with three servers of 1,000 slots each, a tenth of the default, targets that answer within 0.2 seconds and a store with delays:
+  Rules count in minutes, so many schedules are for the same one.
+  How late their events start depends on whether they are spread over it.
+  In a simulation, one server had 80,000 events for one minute, which is its third of 240,000, and targets that answer within 0.4 seconds:
 </p>
 <div class="scroll">
   <table style="max-width:46rem">
     <thead>
       <tr>
-        <th style="width:50%">Runs</th>
-        <th>How late they start</th>
+        <th style="width:50%">Fire times</th>
+        <th>How long after them the events start</th>
       </tr>
     </thead>
     <tbody>
       <tr>
-        <td>4,000 per second, spread evenly</td>
-        <td>99% within 0.23 seconds, the last after 0.28</td>
+        <td>Spread over 30 seconds, as the service does</td>
+        <td>All within about 0.1 seconds</td>
       </tr>
       <tr>
-        <td>240,000 at the same moment</td>
-        <td>Half within 12 seconds, the last after 24</td>
+        <td>All at the same moment, as after an outage</td>
+        <td>Half within 1 second, the last after 2.1</td>
       </tr>
     </tbody>
   </table>
 </div>
 <p>
-  A flexible window spreads such a peak.
+  The simulation leaves out how long the processors need.
+  In a load test with real HTTP, the last of 80,000 events at the same moment started after about 6 seconds.
   With DynamoDB, the limit of the due index also applies.
   <a href="scale.html">Scale</a> shows what load tests measured, and how the ceilings compare with the load that the service is built for.
 </p>
@@ -4400,7 +4415,7 @@ h4{font-size:1rem;margin:1.5rem 0 .3rem}
       <tr>
         <td><a href="https://david-mcneil.github.io/reliable-services/#088-jitter">Jitter</a></td>
         <td class="st">● In the code</td>
-        <td>Polls, lease renewals, retry waits and the fire times within a window all vary at random.</td>
+        <td>Polls, lease renewals, retry waits and the fire times within a window or a minute all vary at random.</td>
       </tr>
       <tr>
         <td><a href="https://david-mcneil.github.io/reliable-services/#120-idempotency-keys">Idempotency keys</a></td>

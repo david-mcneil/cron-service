@@ -227,7 +227,7 @@ impl ScheduleService {
         Ok(stored.and_then(|stored| match_repeat(stored.schedule, request, token).ok()))
     }
 
-    /// Picks the moment in the window at which the first event fires.
+    /// Picks the moment in the window, or in the minute, at which the first event fires.
     fn first_run(&self, request: &Request, now: Timestamp) -> Result<FirstRun, WindowError> {
         let fraction = self.random.fraction();
         match &request.timing {
@@ -837,7 +837,7 @@ mod tests {
         let rate = create("rate(5 minutes)", "rate").await.unwrap();
         let cron = create("cron(0 * * * ? *)", "cron").await.unwrap();
         assert_eq!(rate.first_fire_at, seconds(30));
-        assert_eq!(cron.first_fire_at, seconds(3600));
+        assert!((seconds(3600)..=seconds(3630)).contains(&cron.first_fire_at));
         fixture.clock.set(seconds(5000));
         assert_eq!(create("rate(5 minutes)", "rate").await, Ok(rate));
         assert_eq!(create("cron(0 * * * ? *)", "cron").await, Ok(cron));

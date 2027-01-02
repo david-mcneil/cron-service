@@ -12,7 +12,7 @@ The words of this service. Code, logs, documents and conversations use them with
 | Endpoint | One path at a host that a tenant's events go to, without the query of the URL. Pauses are for one endpoint. | `path_hash` |
 | Event | The message that a target gets | `EventId` |
 | Failure message | What a tenant gets when events fail or runs are missed. It names the schedules and goes to the URL of the message setting. | |
-| Fire time | When an event should be sent for the first time | `fire_at` |
+| Fire time | When an event should be sent for the first time. The service picks it within the window, or within the first half of the minute if there is none. | `fire_at` |
 | Lateness | How long after its fire time an event is first attempted. If an earlier attempt or a pause kept it from starting, the time counts from the end of that. | `cron_lateness_seconds` |
 | Lease | The right of one server to poll one shard, for a limited time | `Lease` |
 | Message setting | Where a tenant wants to get its failure messages. A tenant has one or none. | `MessageSetting` |
@@ -24,7 +24,7 @@ The words of this service. Code, logs, documents and conversations use them with
 | Request | The part of a schedule that the caller chose | `Request` |
 | Rule for a host | The decision of an operator that events may or may not go to a host and the names below it | `HostRule` |
 | Run | One time that a rule gives, with all attempts to deliver its event | `Run` |
-| Run delay | How long after its time each run of a recurring schedule fires. The service picks it within the window. | `run_delay` |
+| Run delay | How long after its time each run of a recurring schedule fires. The service picks it once, like a fire time. | `run_delay` |
 | Schedule | What a caller asked for: when, where to and what. One item in the table, whether it runs once or repeats. | `Schedule` |
 | Shard | One of the parts of the due index | `SHARD_COUNT` |
 | Signing key | The secret of the service from which all signing secrets are calculated | `SigningKey` |

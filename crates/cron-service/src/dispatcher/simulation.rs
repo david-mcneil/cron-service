@@ -378,6 +378,7 @@ struct World {
     /// The clock that servers see.
     server_clock: Arc<dyn Clock>,
     random: Arc<Random>,
+    random_without_spread: Arc<Random>,
     store: Arc<FaultyStore>,
     target: Arc<RecordingTarget>,
     delivery_timeout: Duration,
@@ -423,6 +424,7 @@ impl World {
             server_clock: clock.clone(),
             clock,
             random,
+            random_without_spread: Arc::new(Random::that_picks_the_start(seed)),
         }
     }
 
@@ -436,13 +438,23 @@ impl World {
     }
 
     fn service(&self) -> ScheduleService {
+        self.service_with(self.random.clone())
+    }
+
+    /// Its schedules without a window fire at the first second of their minute. So a
+    /// test knows when, and has the worst case for the load.
+    fn service_without_spread(&self) -> ScheduleService {
+        self.service_with(self.random_without_spread.clone())
+    }
+
+    fn service_with(&self, random: Arc<Random>) -> ScheduleService {
         ScheduleService::new(
             self.storage(),
             usize::MAX,
             usize::MAX,
             Arc::new(test_targets(self.store.clone(), false)),
             self.clock.clone(),
-            self.random.clone(),
+            random,
             Metrics::new().unwrap(),
         )
     }
@@ -750,14 +762,22 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
         .block_on(future)
 }
 
-/// The promise behind the margin that `Window` keeps free at its end.
+/// The promise behind the margin that `Window` keeps free at its end. Without a window,
+/// it holds for the minute.
 #[tokio::test(start_paused = true)]
 async fn events_stay_in_their_window_when_a_server_crashes() {
+    for window in [Duration::ZERO, Duration::from_secs(60)] {
+        check_a_crash_within_a_minute(window).await;
+    }
+}
+
+async fn check_a_crash_within_a_minute(window: Duration) {
     let world = World::new(1, true);
     let service = world.service();
     let start = seconds(100);
     for index in 0..30 {
-        let request = test_request(start);
+        let mut request = test_request(start);
+        request.timing = Timing::Once(Window::new(start, window).unwrap());
         service
             .create(name("acme"), name(&format!("s{index}")), request, None)
             .await
@@ -780,8 +800,7 @@ async fn events_stay_in_their_window_when_a_server_crashes() {
     crashing.abort();
     tokio::time::sleep(Duration::from_secs(120)).await;
 
-    let window = Window::new(start, Duration::from_secs(60)).unwrap();
-    let end = start.plus(window.length());
+    let end = start.plus(Duration::from_secs(60));
     let attempts = world.target.attempts.lock().unwrap().clone();
     assert!(
         before > 0 && before < 30,
@@ -791,6 +810,49 @@ async fn events_stay_in_their_window_when_a_server_crashes() {
         let schedule = name(&format!("s{index}"));
         let first = attempts.iter().find(|a| a.schedule == schedule).unwrap();
         assert!((start..=end).contains(&first.started), "{first:?}");
+    }
+}
+
+/// Callers name a minute, and very many of them name the same one. Neither the servers
+/// nor the targets may get all of that at its first second.
+#[tokio::test(start_paused = true)]
+async fn the_events_of_a_minute_are_spread_over_half_of_it() {
+    const SCHEDULES: usize = 3000;
+    const HOUR: i64 = 3600;
+    let world = World::with_target(1, true, Duration::from_millis(200));
+    sleep_until(&world, seconds(60)).await;
+    let service = world.service();
+    join_all((0..SCHEDULES).map(async |index| {
+        let mut request = test_request(seconds(0));
+        request.timing = every("cron(0 * * * ? *)", 0);
+        let created = service.create(name(&format!("t{index}")), name("a"), request, None);
+        created.await.unwrap();
+    }))
+    .await;
+    sleep_until(&world, seconds(HOUR - 10)).await;
+    let _server = world.start_server(Settings::default());
+    sleep_until(&world, seconds(2 * HOUR + 60)).await;
+
+    let attempts = world.target.attempts.lock().unwrap();
+    let mut delays = HashMap::new();
+    let mut by_second = [[0; 30]; 2];
+    for attempt in attempts.iter() {
+        let late = attempt.started.since(attempt.fire_at);
+        assert!(late < Duration::from_millis(200), "{attempt:?}");
+        let run = attempt.fire_at.as_seconds() / HOUR - 1;
+        let delay = attempt.fire_at.since(seconds((run + 1) * HOUR));
+        by_second[run as usize][delay.as_secs().min(29) as usize] += 1;
+        // Every run of a schedule fires equally long after its time.
+        let first = *delays.entry(&attempt.tenant).or_insert(delay);
+        assert_eq!(first, delay, "{attempt:?}");
+    }
+    assert_eq!(attempts.len(), 2 * SCHEDULES);
+    for run in by_second {
+        // 100 on average.
+        assert!(
+            run.iter().all(|count| (50..=150).contains(count)),
+            "{run:?}"
+        );
     }
 }
 
@@ -809,7 +871,7 @@ fn large_server() -> Settings {
 
 /// Creates events of one tenant that are all due at `start`.
 async fn create_many(world: &World, tenant: &str, count: usize, start: i64) {
-    let service = world.service();
+    let service = world.service_without_spread();
     let mut request = test_request(seconds(start));
     request.timing = at_once(start);
     let calls = (0..count).map(|index| {
@@ -821,7 +883,7 @@ async fn create_many(world: &World, tenant: &str, count: usize, start: i64) {
     }
 }
 
-/// Without a window, so that the fire time is known.
+/// Needs a service that does not spread events over their minute.
 fn at_once(start: i64) -> Timing {
     Timing::Once(Window::new(seconds(start), Duration::ZERO).unwrap())
 }
@@ -1492,7 +1554,7 @@ async fn a_server_without_a_network_does_not_fail_its_events() {
 #[tokio::test(start_paused = true)]
 async fn a_retry_waits_no_longer_than_for_a_takeover() {
     let world = World::new(1, true);
-    let service = world.service();
+    let service = world.service_without_spread();
     let events = || (0..200).map(|index| name(&format!("event{index}")));
     for event in events() {
         let mut request = test_request(seconds(1000));
@@ -1580,7 +1642,7 @@ enum Replacing {
 async fn lateness_while(replacing: Replacing, seed: u64) -> Vec<Duration> {
     let world = World::with_target(seed, true, Duration::from_millis(200));
     for time in 1000..1200 {
-        let service = world.service();
+        let service = world.service_without_spread();
         let mut request = test_request(seconds(time));
         request.timing = at_once(time);
         join_all((0..60).map(async |index| {
@@ -1709,7 +1771,7 @@ async fn a_tenant_with_a_backlog_does_not_block_others() {
 /// has a path of its own, so nothing is paused and only the slots count.
 async fn delays_beside_hanging_targets(hanging: usize, per_target: usize) -> Vec<Duration> {
     let world = World::with_target(1, true, Duration::from_millis(100));
-    let service = world.service();
+    let service = world.service_without_spread();
     let create = async |event: String, host: &str, time: i64| {
         let mut request = test_request(seconds(time));
         request.timing = at_once(time);
@@ -1779,7 +1841,7 @@ async fn more_hanging_targets_than_slots_leave_the_others_their_share() {
 /// fifth of the events go to one host that hangs.
 async fn delays_beside_a_hanging_host(per_host: usize) -> Vec<Duration> {
     let world = World::with_target(1, true, Duration::from_millis(100));
-    let service = world.service();
+    let service = world.service_without_spread();
     for time in 1000..1040 {
         join_all((0..50).map(async |index| {
             let mut request = test_request(seconds(time));
@@ -2076,7 +2138,7 @@ async fn runs_that_an_outage_leaves_out_are_counted() {
         window_minutes: 0,
     });
     world
-        .service()
+        .service_without_spread()
         .create(name("acme"), name("minutely"), request, None)
         .await
         .unwrap();
@@ -2253,7 +2315,7 @@ async fn an_update_at_the_moment_of_the_claim_does_not_delay_the_event() {
         let (tenant, name) = (name("acme"), name("a"));
         let mut request = test_request(seconds(0));
         request.timing = at_once(60);
-        let service = world.service();
+        let service = world.service_without_spread();
         service
             .create(tenant.clone(), name.clone(), request.clone(), None)
             .await

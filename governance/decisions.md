@@ -26,7 +26,7 @@ The tables below have one line for each decision. One that is hard to change, or
 | D-ENG-3 | Starting a server for development takes one command and no other service. | `cron-service dev`, and a store in memory. |
 | D-ENG-4 | Tenants and API keys are in the table. | Adding one needs no restart. |
 | D-ENG-5 | Recurring schedules are supported, with time zones. | The rules of all zones are part of the program, and need updates. |
-| D-ENG-6 | Schedules are for whole minutes. | Many events are due at the same moment. |
+| D-ENG-6 | Schedules are for whole minutes. | Many events are for the same minute, see D-ENG-18. |
 | D-ENG-7 | The limit of 10,000 runs per tenant and day is enforced when a schedule is created or updated. | L-API-7. An event that was accepted is never dropped because of it. |
 | D-ENG-8 | Deliveries to one host are limited over all tenants together, on each server. | L-DEL-5. A host that is down cannot use all slots. |
 | D-ENG-9 | Waiting events are not written to. | P-REL-11, and a backlog in memory. |
@@ -38,6 +38,7 @@ The tables below have one line for each decision. One that is hard to change, or
 | D-ENG-15 | A server pauses an endpoint when several events in a row have failed there. A pause is for one tenant and one path, and every server decides by itself. | B-DEL-12. A target that is down gets few requests, and its events outlast a longer outage. Another path at the same host may belong to a program that works. |
 | D-ENG-16 | A server does not stop or give up its shards because targets fail. Somebody outside compares the servers and replaces one. | P-REL-4. A server cannot tell on which side the trouble is. Several that share a cause, such as a name server, would all step back at once and leave their work to a few. Until a server is replaced, another one makes the next attempt of its events. |
 | D-ENG-17 | Slow targets get no limit of their own, beside those for a server, a tenant, a target and a host. | With 10,000 slots and a timeout of 5 seconds, 20% of hanging targets cost the others little. Such a limit would depend on what a server has seen before, and would do nothing in the first minute. |
+| D-ENG-18 | The service picks the second at which an event fires. An event that fires later in its minute is not late. | B-TIME-5 and P-REL-8. 240,000 events for one minute are about 8,000 per second, and not all at second 0. The moment is picked once for a schedule and not for each run, so the time between runs stays even, and an overload repeats in a pattern that people can recognize. |
 | D-AGT-8 | Rules for hosts are in the table and take effect within about a minute. They are not in the configuration, and not read for each attempt. | Blocking a host needs no restart, and no attempt waits for the table. |
 | D-AGT-12 | Hosts that the operator allows need no registration. | Services that show nobody what they receive can be used. Every tenant can use every URL there. |
 

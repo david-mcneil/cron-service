@@ -69,7 +69,8 @@ impl Calls {
         let store = self.server.store.clone();
         let storage = ScheduleStorage::new(store, Duration::from_secs(1000));
         let (tenant, schedule_name) = (name("acme"), name(schedule_name));
-        let now = NOON.plus(HOUR);
+        // Events fire within the first half of their minute.
+        let now = NOON.plus(HOUR).plus(Duration::from_secs(30));
         for transition in transitions {
             let found = storage.get(&tenant, &schedule_name, now).await;
             let found = found.unwrap().unwrap();

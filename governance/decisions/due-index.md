@@ -62,7 +62,7 @@ An event that runs once needs 8 writes with a short input, 4 of them when it is 
 
 | What they see | When |
 |---|---|
-| Events start late, for all tenants | More is due at one moment than the index allows. At 240,000 events the last one starts after about 12 seconds with the first quota, calculated. |
+| Events start late, for all tenants | More is due at one moment than the index allows, such as after an outage. At 240,000 events the last one starts after about 12 seconds with the first quota, calculated. |
 | A create call gets status 503 | At the same time, because the table refuses writes |
 
 ## Other approaches

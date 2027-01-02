@@ -51,6 +51,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
 <nav>
   <a href="#every-call">Every call</a>
   <a href="#content">What a request can contain</a>
+  <a href="#when">When an event fires</a>
   <a href="#tenant">What a tenant can use</a>
   <a href="#tenants">Calls for tenants</a>
   <a href="#operators">Calls for operators</a>
@@ -194,6 +195,53 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
   </table>
 </div>
 
+<h2 id="when">When an event fires</h2>
+<p>
+  A schedule names a minute, and the service picks the moment in it.
+  So the events of all tenants do not come in the same second.
+</p>
+<div class="scroll">
+  <table>
+    <thead>
+      <tr>
+        <th>Schedule</th>
+        <th>Its event fires</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Without a window</td>
+        <td>At a random moment in the first 30 seconds of its minute</td>
+      </tr>
+      <tr>
+        <td>Without a window, for the minute that has begun</td>
+        <td>At once</td>
+      </tr>
+      <tr>
+        <td>With a window</td>
+        <td>At a random moment in the window, except for its last 30 seconds</td>
+      </tr>
+      <tr>
+        <td>With <code>rate(...)</code> and without a <code>StartDate</code></td>
+        <td>At once, and then again after each period</td>
+      </tr>
+      <tr>
+        <td>Recurring, in all cases</td>
+        <td>Equally long after the time of each run. The service picks this delay once, and again if an update changes the times.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<p>
+  The answer has this moment as <code>FireTime</code>.
+  The event never starts before it, and usually within a fraction of a second after it.
+</p>
+<p>
+  <strong>Give a window to a schedule that does not need its exact minute.</strong>
+  Very many schedules are for a full hour or for midnight.
+  A daily report with a window of 30 minutes keeps away from them, and a target that gets many events from you does not get them all in the same minute.
+</p>
+
 <h2 id="tenant">What one tenant can use</h2>
 <p>
   These limits keep a tenant from using up what all share.
@@ -261,7 +309,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
   <strong>An event can fail without having been sent.</strong>
   Waiting for a turn uses up no attempt, but the event gets older.
   Once it is older than its <code>MaximumEventAgeInSeconds</code>, it fails.
-  So a tenant that has thousands of events for one host at the same moment should not choose a low age, or should give them a window.
+  So a tenant that has thousands of events for one host in the same minute should not choose a low age, or should give them a <a href="#when">window</a>.
 </p>
 <p>
   <strong>A target has 5 seconds to answer.</strong>
@@ -416,7 +464,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       </tr>
       <tr>
         <th>What it does</th>
-        <td class="wrap">It picks the moment in the window at which the event fires. For a recurring schedule, it picks how long after its time every run fires.</td>
+        <td class="wrap">It picks <a href="#when">the moment</a> at which the event fires. For a recurring schedule, it picks how long after its time every run fires.</td>
       </tr>
       <tr>
         <th>If repeated</th>
@@ -988,7 +1036,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       <tr>
         <td><code>FlexibleTimeWindow.Mode</code></td>
         <td>an error. The whole <code>FlexibleTimeWindow</code> can be left out, which means <code>OFF</code></td>
-        <td><code>OFF</code> or <code>FLEXIBLE</code>.</td>
+        <td><code>OFF</code> or <code>FLEXIBLE</code>. With <code>OFF</code>, the event fires in the first 30 seconds of its minute.</td>
       </tr>
       <tr>
         <td><code>FlexibleTimeWindow.MaximumWindowInMinutes</code></td>
@@ -1078,7 +1126,7 @@ td:first-child{white-space:nowrap}td.wrap{white-space:normal}.calls td:first-chi
       </tr>
       <tr>
         <td><code>FireTime</code></td>
-        <td>When the present run fires: a moment in its window.</td>
+        <td>When the present run fires: a moment in its window, or in the first 30 seconds of its minute.</td>
       </tr>
       <tr>
         <td><code>Attempts</code></td>

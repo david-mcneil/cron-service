@@ -1,7 +1,7 @@
 //! Looks up the addresses of host names, and remembers them for a short time.
 //!
-//! Many schedules are due at the same moment, on the minute, and many have the
-//! same hosts as their targets. If each attempt asked the name server, it could
+//! Many schedules are for the same minute, such as that of a full hour, and many
+//! have the same hosts as their targets. If each attempt asked the name server, it could
 //! refuse to answer that many questions. AWS, for example, allows a network
 //! interface 1,024 packets per second.
 

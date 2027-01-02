@@ -128,7 +128,7 @@
           },
           "Mode": {
             "$ref": "#/components/schemas/WindowMode",
-            "description": "OFF or FLEXIBLE."
+            "description": "OFF or FLEXIBLE. With OFF, the event fires in the first 30 seconds of its minute."
           }
         },
         "required": [
@@ -386,7 +386,7 @@
             "type": "string"
           },
           "FireTime": {
-            "description": "When the present run fires: a moment in its window.",
+            "description": "When the present run fires: a moment in its window, or in the first 30 seconds of its minute.",
             "type": "string"
           },
           "FlexibleTimeWindow": {

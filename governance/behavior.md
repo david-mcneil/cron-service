@@ -25,10 +25,11 @@ Each statement names the tests that check it. "Not tested" means that nothing wo
 
 | ID | Promise | Tests |
 |---|---|---|
-| B-TIME-1 | While there are free slots, events start at their time, and not at the next poll. | `events_start_on_time` |
-| B-TIME-2 | With a window, an event starts inside it, even if a server crashes at the worst moment. This holds for events created before the last 30 seconds of the window. | `events_stay_in_their_window_when_a_server_crashes`, `fire_times_cover_the_window_except_its_last_30_seconds` |
+| B-TIME-1 | While there are free slots, events start at their fire time, and not at the next poll. | `events_start_on_time` |
+| B-TIME-2 | An event starts inside its window, or inside its minute if it has none, even if a server crashes at the worst moment. This holds for events created before the last 30 seconds of the window. | `events_stay_in_their_window_when_a_server_crashes`, `fire_times_cover_the_window_except_its_last_30_seconds` |
 | B-TIME-3 | An event created up to two minutes late is accepted and sent at once. | `accepts_requests_until_shortly_after_the_window_closes` |
 | B-TIME-4 | A `cron` rule follows the clocks of its zone. A time that is skipped is left out, and a time that comes twice counts once. | `a_skipped_time_is_left_out_and_a_repeated_one_runs_once`, `agrees_with_a_search_in_every_zone` |
+| B-TIME-5 | Events without a window are spread at random over the first 30 seconds of their minute. One for the minute that has begun fires at once. All runs of a schedule fire equally long after their times. | `the_events_of_a_minute_are_spread_over_half_of_it`, `without_a_window_events_are_spread_over_half_of_their_minute`, `an_event_for_the_minute_that_has_begun_fires_at_once` |
 
 ## Recurring schedules
 

@@ -2,7 +2,7 @@
 
 **Status:** proposed on 2027-01-01 by an agent. An engineer approved the proposed changes 2 to 4 on 2027-01-02, and decided on the same day against a limit for all slow targets together (D-ENG-17). The rest is not accepted yet.
 
-**Statements it concerns:** L-DEL-1 to L-DEL-5, L-FIX-32, L-FIX-33, B-TIME-1, B-TEN-2 to B-TEN-4, P-REL-10, P-REL-11, D-ENG-8, D-ENG-9, D-ENG-17, D-AGT-4.
+**Statements it concerns:** L-DEL-1 to L-DEL-5, L-FIX-32, L-FIX-33, B-TIME-1, B-TIME-5, B-TEN-2 to B-TEN-4, P-REL-10, P-REL-11, D-ENG-8, D-ENG-9, D-ENG-17, D-AGT-4.
 
 ## The problem
 
@@ -58,19 +58,28 @@ Seconds after the full minute until events for **healthy** targets had started:
 | Targets that hang | Slots | Timeout | Half | 99% | Last |
 |---|---|---|---|---|---|
 | None | 4,000 | 10 s | 2.6 | 5.3 | 5.4 |
-| 1% | 4,000 | 10 s | 2.9 | 6.0 | 6.2 |
-| 5% | 4,000 | 10 s | 7 | 13 | 14 |
-| 10% | 4,000 | 10 s | 14 | 26 | 26 |
+| 1% | 4,000 | 10 s | 2.9 | 6.1 | 6.4 |
+| 5% | 4,000 | 10 s | 6 | 13 | 13 |
+| 10% | 4,000 | 10 s | 14 | 26 | 27 |
 | 20% | 4,000 | 10 s | 23 | 45 | 45 |
-| 10% | 4,000 | 5 s | 6 | 14 | 14 |
-| 10% | 10,000 | 10 s | 2 | 5 | 5 |
-| 20% | 10,000 | 10 s | 8 | 19 | 19 |
-| 10% | 10,000 | 5 s | 1.5 | 3.2 | 3.3 |
+| 10% | 4,000 | 5 s | 6 | 13 | 14 |
+| 10% | 10,000 | 10 s | 2 | 7 | 7 |
+| 20% | 10,000 | 10 s | 8 | 19 | 20 |
+| None | 10,000 | 5 s | 1.0 | 2.0 | 2.1 |
+| 10% | 10,000 | 5 s | 1.6 | 3.4 | 3.5 |
 | 20% | 10,000 | 5 s | 3 | 6 | 6 |
+
+These are the numbers for 80,000 events at one moment. Until 2027-01-02, every full minute was like this. Since then the service spreads the events over the first 30 seconds of their minute (B-TIME-5), and one moment has so many only after an outage. Seconds after their fire times, with 10,000 slots and a timeout of 5 seconds:
+
+| Targets that hang | Half | 99% | Last |
+|---|---|---|---|
+| None | 0.0 | 0.1 | 0.1 |
+| 10% | 0.0 | 0.1 | 0.1 |
+| 20% | 0.1 | 0.5 | 0.8 |
 
 Every run of a healthy target was attempted in all of these.
 
-A trial that is not in the repository also had a limit for slow targets, which are those whose last attempt took more than 2 seconds: together they can use at most 1,000 of the 4,000 slots. With 10% of hanging targets and a timeout of 10 seconds, the last event then started after 6 seconds in place of 26. About a quarter of the hanging targets got no attempt in their minute. Such a limit helps only from the second minute on, because a server has to see a slow answer first. It will not be built: with 10,000 slots and a timeout of 5 seconds, the last event starts after 3.3 seconds without it.
+A trial that is not in the repository also had a limit for slow targets, which are those whose last attempt took more than 2 seconds: together they can use at most 1,000 of the 4,000 slots. With 10% of hanging targets and a timeout of 10 seconds, the last event then started after 6 seconds in place of about 26. About a quarter of the hanging targets got no attempt in their minute. Such a limit helps only from the second minute on, because a server has to see a slow answer first. It will not be built: with 10,000 slots and a timeout of 5 seconds, the last event starts after 3.5 seconds without it, and after 0.1 if the events are spread over their minute.
 
 Only targets that hang cost this much. A refused connection or an error status ends the delivery at once.
 
@@ -117,7 +126,7 @@ With `MaximumEventAgeInSeconds` at its lowest value of 60 and answers after 1 se
 
 ### The order of the turns
 
-Turns go by the name of the tenant. In a trial with healthy targets and nothing due between the full minutes, 98% of the tenants in the last tenth of one minute were in the last tenth of the next one too, about 5 seconds late each time. With 1% of hanging targets, this was gone.
+Turns go by the name of the tenant. In a trial with healthy targets and nothing due between the full minutes, 98% of the tenants in the last tenth of one minute were in the last tenth of the next one too, about 5 seconds late each time. With 1% of hanging targets, this was gone. Since events are spread over their minute, hardly any tenant has to wait for its turn.
 
 ### Not checked
 
@@ -128,8 +137,8 @@ Turns go by the name of the tenant. In a trial with healthy targets and nothing 
 
 | What they see | When | What tells them why |
 |---|---|---|
-| Events start seconds late at the full minute | Always, if many tenants use the same minute | Nothing. A flexible window avoids it. |
-| Events of a burst wait, and thousands of them wait for minutes | More than 30 are due at one moment for one host, with three servers | Nothing. The schedule says `SCHEDULED` with no attempts. |
+| Events start seconds after their fire time | Very many events are due at one moment, such as after an outage. In normal operation, events are spread over their minute since 2027-01-02 (B-TIME-5). | Nothing |
+| Events of a burst wait, and thousands of them wait for minutes | More than 30 are due at one moment for one host, with three servers, or more come in a minute than the host can take | Nothing. The schedule says `SCHEDULED` with no attempts. |
 | A schedule that runs every minute misses runs | Another schedule of the tenant has a burst for the same host | The list of failures, and `LastFailure` in the schedule, with the number of missed runs. |
 | An event fails without having been sent, although the target is healthy | It waited longer than its `MaximumEventAgeInSeconds` | "the event expired before it could be delivered" |
 | All events are late | Very many targets of other tenants hang | Nothing |
@@ -156,7 +165,7 @@ Turns go by the name of the tenant. In a trial with healthy targets and nothing 
 2. Raise `delivery_slots` to 10,000, the highest that L-FIX-32 allows, and `delivery_slots_per_host` to 2,500. The limit on open files has to grow to about 24,000, and a server needs 4 GB of memory. **Done on 2027-01-02.**
 3. Lower `timeout_ms` to 5,000. **Done on 2027-01-02.** This is what EventBridge API destinations and Shopify allow. GitHub allows 10 seconds. Targets notice it, so it is best done before there are tenants.
 4. Say in `api.html` how many deliveries a target gets at once, and that an event can fail without having been sent. **Done on 2027-01-02.**
-5. Add a promise to [behavior.md](../behavior.md): with 10% of hanging targets, events for the others start within 10 seconds of a full minute.
+5. Add a promise to [behavior.md](../behavior.md): with 10% of hanging targets, events for the others start within 10 seconds of their fire time.
 
 ## When to look at this again
 

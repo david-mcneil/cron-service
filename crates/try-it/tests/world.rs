@@ -87,7 +87,7 @@ impl Page {
             })
     }
 
-    /// Creates a schedule for 12:01:00 and returns that time.
+    /// Creates a schedule for 12:01 and returns the moment that the service has picked.
     fn create(&mut self, name: &str) -> i64 {
         let body = json!({
             "ScheduleExpression": "at(2027-01-04T12:01:00)",
@@ -96,7 +96,11 @@ impl Page {
         });
         let status = self.call("POST", &format!("/schedules/{name}"), body);
         assert_eq!(status, Some(200));
-        NOON + MINUTE
+        let view = self.world.view().unwrap();
+        let schedule = view.schedules.iter().find(|s| s.name == name).unwrap();
+        let minute = NOON + MINUTE;
+        assert!((minute..=minute + MINUTE / 2).contains(&schedule.at));
+        schedule.at
     }
 
     /// The time, the server and the body of every request to a target.

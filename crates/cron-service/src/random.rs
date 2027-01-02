@@ -13,21 +13,47 @@ use rand::{Rng, SeedableRng};
 
 /// The service's only source of randomness. A test that seeds it gets the same
 /// choices on every run.
-pub struct Random(Mutex<StdRng>);
+pub struct Random {
+    rng: Mutex<StdRng>,
+    #[cfg(test)]
+    picks_start: bool,
+}
 
 impl Random {
     #[cfg(feature = "server")]
     pub fn from_system() -> Self {
-        Self(Mutex::new(StdRng::from_os_rng()))
+        Self::new(StdRng::from_os_rng())
     }
 
     #[cfg(any(test, feature = "try-it"))]
     pub fn from_seed(seed: u64) -> Self {
-        Self(Mutex::new(StdRng::seed_from_u64(seed)))
+        Self::new(StdRng::seed_from_u64(seed))
+    }
+
+    /// Picks the first moment of every span. So a test knows when events fire, and can
+    /// have many of them at one moment, as after an outage.
+    #[cfg(test)]
+    pub fn that_picks_the_start(seed: u64) -> Self {
+        Self {
+            picks_start: true,
+            ..Self::from_seed(seed)
+        }
+    }
+
+    fn new(rng: StdRng) -> Self {
+        Self {
+            rng: Mutex::new(rng),
+            #[cfg(test)]
+            picks_start: false,
+        }
     }
 
     /// A number from 0 up to, but not including, 1.
     pub fn fraction(&self) -> f64 {
+        #[cfg(test)]
+        if self.picks_start {
+            return 0.0;
+        }
         self.rng().random()
     }
 
@@ -49,7 +75,7 @@ impl Random {
     }
 
     fn rng(&self) -> MutexGuard<'_, StdRng> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.rng.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

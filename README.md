@@ -102,7 +102,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 - Unknown fields are errors, and so is a query on a call that takes none.
 - Every error has a [`Reason`](#errors) that a program can use.
 - **Status 429 means that a tenant sends too much,** or that a host has [been sent enough codes](#registering-a-target). With the default settings, each server takes 50 requests per second from a tenant, or 100 at once after a pause, and works on at most 100 of them at the same time. Status 503 means that the server is busy or could not reach its store. Both come with a `Retry-After` header: wait that many seconds, then repeat the request.
-- With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, or without a `FlexibleTimeWindow`, it fires at the given time. An event created, or due for a retry, less than about two seconds ahead can start up to about a second late, because a poll has to find it first.
+- With `FLEXIBLE`, the event fires at a random moment in the window. With `OFF`, or without a `FlexibleTimeWindow`, it fires at a random moment in the first 30 seconds of its minute, so that not everything happens at second 0. An event for the minute that has begun fires at once. The answer has the moment as `FireTime`. An event created, or due for a retry, less than about two seconds ahead can start up to about a second late, because a poll has to find it first.
 - `Input` has at most 64 KB. For the rate limit, creating or updating a schedule counts as one request for every 8 KB of it.
 - An event that fires late because its create call arrived late still gets its full `MaximumEventAgeInSeconds`.
 - Without a `RetryPolicy`, an event is attempted up to 11 times, spread over about 7 to 14 minutes plus the time that the attempts take. `MaximumRetryAttempts` can be up to 20.
@@ -115,7 +115,7 @@ Requests need `Authorization: Bearer <key>`. Each key belongs to one tenant, and
 
 `ScheduleExpression` can also be one of these:
 
-- `rate(5 minutes)`: a number of minutes, hours or days. The first run is at `StartDate`, or at once if there is none.
+- `rate(5 minutes)`: a number of minutes, hours or days. The first run is for `StartDate`, or fires at once if there is none.
 - `cron(0 9 ? * MON-FRI *)`: the fields are minutes, hours, day of month, month, day of week and year. Days of the week are `SUN` to `SAT` or 1 to 7, where 1 is Sunday. One of the two fields for days has to be `?`. Lists, ranges and steps such as `0/15` work; `L`, `W` and `#` do not.
 
 `StartDate` and `EndDate`, such as `2027-01-05T13:00:00`, are optional and limit the times of the runs. `StartDate` can be at most 366 days ahead. Both are included, and both are in UTC whatever the time zone.
@@ -127,7 +127,8 @@ Where clocks change, a `cron` rule follows the clocks of its time zone:
 - **A rule for every hour,** such as `cron(0/15 * * * ? *)`, goes on through both.
 - **A `rate` ignores clock changes.** `rate(1 day)` means 24 hours, so use `cron` for a fixed time of day.
 
-- **The window applies to each run.** The service picks a delay within the window once, when the schedule is created, and every run fires that long after its time.
+- **The window applies to each run.** The service picks a delay within the window, or within the first 30 seconds if there is none. It does this once, when the schedule is created, and every run fires that long after its time.
+- **Give a window to schedules for a full hour or for midnight,** if they do not need the exact minute. Many others are for the same one.
 - **Runs of one schedule never overlap.** When the next run fires, retries of the one before it stop. If an attempt is still in progress at that moment, the next run waits for it.
 - **Missed runs are not all made up.** After an outage, the service makes up the latest one, unless it is older than `MaximumEventAgeInSeconds`, and leaves out the others. `LastFailure` in the schedule says how many, and so do the logs and `cron_runs_left_out_total`.
 - **A failed run does not end the schedule.** `LastRun` in `GET /schedules/{Name}` shows how the previous run ended, and `LastFailure` what last went wrong. `GET /schedules?State=FAILED` lists a recurring schedule as well, for 7 days after a run failed or was missed. One that keeps failing gets to the top of the list about once a day.

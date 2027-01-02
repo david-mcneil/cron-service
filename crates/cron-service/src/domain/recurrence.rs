@@ -10,9 +10,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::cron::Cron;
+use super::window::MINUTE;
 use super::{Timestamp, Window, WindowError, Zone};
 
-const MINUTE: Duration = Duration::from_secs(60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_PERIOD: Duration = Duration::from_secs(366 * 24 * 60 * 60);
 
@@ -168,9 +168,10 @@ impl Recurrence {
     /// The first run of a schedule that is created at `now`, given a `fraction`
     /// from 0 to 1.
     ///
-    /// The fraction picks a moment in the window, and every run fires as long
-    /// after its time as the first one. The time between two runs is therefore
-    /// what the rule says, and schedules with the same rule stay apart.
+    /// The fraction picks a moment in the window, or in the minute if there is none,
+    /// and every run fires as long after its time as the first one. The time between
+    /// two runs is therefore what the rule says, and schedules with the same rule stay
+    /// apart.
     pub fn first_run(
         &self,
         now: Timestamp,
@@ -184,7 +185,7 @@ impl Recurrence {
             .next_after(now.minus(Duration::from_millis(1)), now, zone)
             .ok_or(WindowError::NeverRuns)?;
         let window = Window::new(time, MINUTE * self.window_minutes)?;
-        let fire_at = window.fire_time(time, fraction);
+        let fire_at = window.fire_time(now, fraction);
         Ok(FirstRun {
             fire_at,
             delay: fire_at.since(time),
@@ -332,7 +333,7 @@ mod tests {
             delay: Duration::from_secs(delay),
             time: Some(seconds(3600)),
         };
-        assert_eq!(first(&hourly), Ok(run(0)));
+        assert_eq!(first(&hourly), Ok(run(30)));
         hourly.window_minutes = 10;
         // The end of a window is kept free, as for a schedule that runs once.
         assert_eq!(first(&hourly), Ok(run(570)));

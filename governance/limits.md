@@ -32,7 +32,7 @@ All of these hold for each server, except L-API-7 and L-API-8. The total of a fl
 | L-API-8 | Schedules that are stored for one tenant, with the finished ones, on all servers together | `max_stored_schedules = 100000` | L-LOAD-3 with one-time events for the time of L-DEL-11, and L-API-7 on top, are 80,000. The rest is for the days that DynamoDB can take to delete what has expired. Each has at most L-FIX-1, so a tenant can fill about 7 GB. A tenant can go over it like L-API-7. |
 | L-STO-1 | Time for one call to the store | `call_timeout_ms = 2000` | |
 | L-DEL-1 | Time for one attempt, with its connection | `timeout_ms = 5000` | A target that hangs keeps its slots for only this long. One that needs longer answers 202 and works afterward. |
-| L-DEL-2 | Deliveries in progress | `delivery_slots = 10000` | If a tenth of all targets hang at a full minute, the others still start within seconds. Each can need a thread and two open files, and takes about 64 KB of memory, or 243 KB with a large input. |
+| L-DEL-2 | Deliveries in progress | `delivery_slots = 10000` | If a tenth of all targets hang in a minute with very many events, the others still start within seconds. Each can need a thread and two open files, and takes about 64 KB of memory, or 243 KB with a large input. |
 | L-DEL-3 | Deliveries in progress for one tenant | `delivery_slots_per_tenant = 50` | One tenant cannot use all of L-DEL-2 |
 | L-DEL-4 | Deliveries in progress for one host of a tenant | `delivery_slots_per_target = 10` | A slow target leaves room for the tenant's others |
 | L-DEL-5 | Deliveries in progress for one host, all tenants together | `delivery_slots_per_host = 2500` | A popular host that is down leaves room for others |
@@ -42,7 +42,7 @@ All of these hold for each server, except L-API-7 and L-API-8. The total of a fl
 | L-DEL-9 | Length of a shard lease | `lease_ms = 15000` | Another server has to take over within L-FIX-9 |
 | L-DEL-10 | Time to finish deliveries when stopping, after the other servers have taken over | `drain_timeout_ms = 15000` | |
 | L-DEL-11 | How long a finished schedule can be read | `retention_days = 7` | |
-| L-DEL-12 | Events found and not started, in memory | `backlog_limit = 100000` | Three servers can hold 300,000, and L-LOAD-2 can bring 240,000 to one full minute. What does not fit is found again later. |
+| L-DEL-12 | Events found and not started, in memory | `backlog_limit = 100000` | Three servers can hold 300,000, and L-LOAD-2 can bring 240,000 to one minute. After an outage they can all be due at once. What does not fit is found again later. |
 
 ## Fixed in the code
 
@@ -55,8 +55,8 @@ All of these hold for each server, except L-API-7 and L-API-8. The total of a fl
 | L-FIX-5 | Age at which an event is given up, by default | `DEFAULT_MAX_AGE_SECONDS: u32 = 60 * 60` | |
 | L-FIX-6 | First and longest wait between attempts | `FIRST_RETRY: Duration = Duration::from_secs(1)`, `LONGEST_RETRY: Duration = Duration::from_secs(5 * 60)` | |
 | L-FIX-7 | How far ahead the time in `at(...)` and a `StartDate` can be. A `cron` rule can have its first run later, such as one for 29 February. | `MAX_AHEAD: Duration = Duration::from_secs(366 * 24 * 60 * 60)` | Pending schedules take up storage |
-| L-FIX-8 | Shards | `SHARD_COUNT: u32 = 256` | L-CEIL-1 allows a full minute of L-LOAD-2 to start within seconds. More than 256 servers add no delivery capacity. Can be raised, not lowered. |
-| L-FIX-9 | Time kept free at the end of a window | `END_MARGIN: Duration = Duration::from_secs(30)` | A takeover after a crash fits into it, which B-TIME-2 depends on |
+| L-FIX-8 | Shards | `SHARD_COUNT: u32 = 256` | L-CEIL-1 allows a minute of L-LOAD-2 to start within seconds, even if all of it is due at once. More than 256 servers add no delivery capacity. Can be raised, not lowered. |
+| L-FIX-9 | Time kept free at the end of a window, or of a minute without one | `END_MARGIN: Duration = Duration::from_secs(30)` | A takeover after a crash fits into it, which B-TIME-2 depends on |
 | L-FIX-10 | Time to connect to a target | `CONNECT_TIMEOUT: Duration = Duration::from_secs(3)` | |
 | L-FIX-11 | Tries to store an outcome | `RECORD_ATTEMPTS: u32 = 3` | After that the claim runs out and the event is sent again |
 | L-FIX-12 | Schedules returned by one list call | `MAX_RESULTS: std::ops::RangeInclusive<usize> = 1..=100` | |
@@ -119,7 +119,7 @@ Limits that depend on each other are checked together when a server starts. `a_c
 
 These were calculated from the limits that AWS documents. They have not been measured on DynamoDB.
 
-L-LOAD-2, spread evenly, is below L-CEIL-1. Schedules are for whole minutes, so without windows it can also mean 240,000 events at one moment. At L-CEIL-1 those take about 12 seconds to start with the first quota, and about 2 seconds with a higher one. L-CEIL-3 depends on how many different hosts the targets have.
+L-LOAD-2, spread evenly, is below L-CEIL-1. Schedules are for whole minutes, so it can also mean 240,000 events for one of them. They are spread over 30 seconds (B-TIME-5), which makes about 8,000 per second and is below L-CEIL-1 as well. After an outage, all of them can be due at one moment. At L-CEIL-1 those take about 12 seconds to start with the first quota, and about 2 seconds with a higher one. L-CEIL-3 depends on how many different hosts the targets have.
 
 | ID | Ceiling | What happens beyond it |
 |---|---|---|
