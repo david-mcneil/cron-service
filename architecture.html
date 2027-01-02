@@ -56,6 +56,15 @@ ol.steps .where{display:block;font-size:.92rem}
 .stages b{color:var(--srv)}
 details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 @media(max-width:36rem){.why{grid-template-columns:1fr}}
+.new{fill:var(--core-bg);stroke:var(--core);stroke-width:2}.cell{fill:var(--card);stroke:var(--data);stroke-width:1.4}
+.lost{fill:none;stroke:var(--fail);stroke-width:1.7}.hang{fill:var(--card);stroke:var(--fail);stroke-width:2}.quick{fill:var(--srv-bg);stroke:var(--srv);stroke-width:1.4}.missed{fill:var(--card);stroke:var(--mut);stroke-width:1.7;stroke-dasharray:3 3}
+.ask{max-width:46rem;margin:1.3rem 0;padding:.8rem 1.1rem;background:var(--card);border:1px solid var(--rule);border-left:4px solid var(--ink);border-radius:8px}
+.ask summary{color:var(--ink);font-weight:400}.ask em{font-style:normal;color:var(--link);white-space:nowrap}.ask[open] em{display:none}.ask p{margin:.7rem 0 0}
+.item{max-width:46rem;margin:1.6rem 0;background:var(--card);border:1px solid var(--rule);border-radius:10px;border-collapse:separate;border-spacing:0;overflow:hidden}
+.item caption{text-align:left;font-weight:650;padding:0 0 .5rem}.item th,.item td{padding:.45rem .9rem;font-size:.94rem}.item th{width:31%;font-weight:600}.item tr:last-child>*{border-bottom:0}
+.item .add>*{background:var(--core-bg)}.tag{font-size:.76rem;font-weight:650;color:var(--core)}
+.watch{border-left:4px solid var(--rule);padding-left:1rem}
+h4{font-size:1rem;margin:1.5rem 0 .3rem}
 </style>
 </head>
 <body>
@@ -82,151 +91,335 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   <symbol id="k-cp" viewBox="0 0 44 24"><path class="cp" d="M22 2L32 12L22 22L12 12Z"/></symbol>
   <symbol id="k-x" viewBox="0 0 44 24"><path class="x" d="M16 6L28 18M28 6L16 18"/></symbol>
   <symbol id="k-down" viewBox="0 0 44 24"><rect class="down" x="3" y="3" width="38" height="18" rx="6"/></symbol>
+  <symbol id="k-new" viewBox="0 0 44 24"><rect class="new" x="3" y="3" width="38" height="18" rx="7"/></symbol>
+  <symbol id="k-cell" viewBox="0 0 44 24"><rect class="cell" x="16" y="3" width="11" height="18" rx="2"/></symbol>
+  <symbol id="k-lost" viewBox="0 0 44 24"><path class="lost" d="M2 12H33"/><path d="M32 7L42 12L32 17Z" style="fill:var(--fail)"/></symbol>
+  <symbol id="k-hang" viewBox="0 0 44 24"><rect class="hang" x="3" y="4" width="38" height="16" rx="3"/></symbol>
+  <symbol id="k-quick" viewBox="0 0 44 24"><rect class="quick" x="12" y="4" width="20" height="16" rx="3"/></symbol>
+  <symbol id="k-missed" viewBox="0 0 44 24"><rect class="missed" x="12" y="2" width="20" height="20" rx="10"/></symbol>
 </svg>
 <main>
 <h1>cron-service: architecture</h1>
 <p class="lead">
-  How the service delivers events on time, and goes on when parts of it fail.
-  For the source files, see the <a href="code-guide.html">code guide</a>.
-  For how much load it can take, see <a href="scale.html">scale</a>.
-  For the API, see the <a href="README.md">README</a>.
+  How the service works, and why it is built this way.
+  The page starts with the simplest idea, finds out what goes wrong with it, and repairs that.
+  It goes on in this way until the whole design is there.
 </p>
 <p>
-  The page starts with one server that delivers one event.
-  Each stage then names a problem that the design so far has, and adds what solves it.
+  You should know what a server, a database and an HTTP request are.
+  Every other word is explained where it first appears.
+  The questions are there to make you stop for a moment. Think of an answer before you open one.
+</p>
+<p>
   You can stop after any stage and have a correct picture, with less detail.
-</p>
-<p>
-  Each drawing has a legend below it.
-  Callers are on the left, targets on the right and the table at the bottom.
-  Where a drawing shows time, it runs from left to right.
-  The numbers on this page are the defaults, with DynamoDB as the store.
+  The numbers are the defaults, with DynamoDB as the database.
 </p>
 <ol class="stages">
-  <li><b>1</b><a href="#one">One event on one server</a></li>
+  <li><b></b><a href="#promise">What the service promises</a></li>
+  <li><b>1</b><a href="#one">Remembering the event</a></li>
   <li><b>2</b><a href="#delivery">A server stops halfway</a></li>
   <li><b>3</b><a href="#retries">A target fails</a></li>
   <li><b>4</b><a href="#shards">Several servers share the work</a></li>
-  <li><b>5</b><a href="#slots">Many tenants, and some slow targets</a></li>
-  <li><b>6</b><a href="#ontime">Starting on time</a></li>
+  <li><b>5</b><a href="#ontime">Starting on time</a></li>
+  <li><b>6</b><a href="#slots">One slow target, and everybody else</a></li>
   <li><b>7</b><a href="#recurring">Schedules that repeat</a></li>
-  <li><b>8</b><a href="#protection">Callers who send too much, or mean harm</a></li>
-  <li><b>9</b><a href="#server">The whole server, and all of its data</a></li>
+  <li><b>8</b><a href="#protection">Callers who mean harm</a></li>
+  <li><b>9</b><a href="#together">Everything together</a></li>
 </ol>
 <nav>
-  <strong>Reference:</strong>
+  <strong>To look things up:</strong>
   <a href="#terms">Terms</a>
-  <a href="#example">Example</a>
+  <a href="#example">One event in the table and the logs</a>
+  <a href="#details">Details of the stages</a>
+  <a href="#server">Inside one server</a>
+  <a href="#data">What is stored where</a>
   <a href="#table">Table</a>
   <a href="#failures">Failure modes</a>
   <a href="#principles">Reliable Services</a>
 </nav>
 
-<h2 id="one"><span class="no">Stage 1</span> One event on one server</h2>
+<h2 id="promise">What the service promises</h2>
 <p>
-  A <strong>caller</strong> wants something to happen later, for example a reminder to be sent at 13:00.
-  It gives the service a <strong>schedule</strong>: a time, a URL and some text.
-  When the time comes, the service sends the text to the URL as an HTTP POST.
-  That message is the <strong>event</strong>, and the URL is its <strong>target</strong>.
-  Every caller belongs to a customer of the service, called a <strong>tenant</strong>.
+  At 12:50, the program of a web shop wants something to happen later:
+  at 13:00, a customer should be reminded to collect an order.
+  The shop has code that sends such reminders. What it lacks is something that calls this code at the right time.
+</p>
+<p>
+  So it gives this service a <strong>schedule</strong>, which says: at 13:00, send this text to <code>https://shop.example/reminders</code>.
+  When the time comes, the service sends the text to that URL with an HTTP POST.
+  The message is called the <strong>event</strong>, and the URL is its <strong>target</strong>.
+  The program that made the schedule is the <strong>caller</strong>.
+  The shop is one of many customers of the service, and each of them is a <strong>tenant</strong>.
+</p>
+<p>The service makes three promises:</p>
+<ul>
+  <li>
+    <strong>An accepted schedule is not lost.</strong>
+    If a server crashes or the target is down, the event is sent again, until the target accepts it or the attempts that the caller allowed are used up.
+  </li>
+  <li>
+    <strong>Events are on time.</strong>
+    They are never early, and usually start within a fraction of a second.
+  </li>
+  <li>
+    <strong>Tenants do not feel each other’s trouble.</strong>
+    If one of them sends far too much, or has a target that hangs, the events of the others are still on time.
+  </li>
+</ul>
+<p>
+  It leaves out two things on purpose.
+  A target can get the same event more than once, and events can arrive in any order.
+  Stage 2 shows why the first of these cannot be avoided.
+</p>
+<p>
+  The service is built for about 100,000 tenants with 500,000 schedules, and for 4,000 events per second at the busiest times.
+  Three things make this harder than it sounds:
+</p>
+<ul>
+  <li><strong>Everything can fail at any moment</strong>: a server, the network, the target.</li>
+  <li>
+    <strong>Much is due at the same moment.</strong>
+    People choose whole minutes. 4,000 events per second can therefore also mean 240,000 at 13:00:00, and nothing for the rest of the minute.
+  </li>
+  <li><strong>Strangers choose the addresses</strong> to which the service sends requests.</li>
+</ul>
+<p>
+  The tenant on this page is <code>acme</code>, and the schedule is called <code>reminder-17</code>.
+  It goes through every stage.
+  You can also watch such events in your browser: the <a href="https://david-mcneil.github.io/cron-service/try-it.html">try-it page</a> runs whole servers, and some stages name a guide there that shows the same thing.
+</p>
+
+<h2 id="one"><span class="no">Stage 1</span> Remembering the event</h2>
+<p>
+  The simplest idea is a timer.
+  The server keeps the schedule in its memory, answers “accepted”, and sets a timer for 13:00.
 </p>
 <figure>
   <div class="scroll">
-    <svg viewBox="0 0 1080 344" style="min-width:860px" role="img" aria-label="A caller gives a schedule to the API of one server, which stores it with its due time. The dispatcher asks the table what is due, sends the event to the target and stores the outcome.">
+    <svg viewBox="0 0 1080 186" style="min-width:860px" role="img" aria-label="A caller gives a schedule to one server, which keeps it in memory. The server crashes at 12:55. Another server knows nothing about it.">
       <defs>
-        <marker id="arrow11" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <marker id="pw1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
         </marker>
-        <marker id="arrow11a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      </defs>
+      <text class="t red" x="20" y="26" text-anchor="start">PROBLEM</text>
+      <text class="h" x="118" y="26" text-anchor="start">Only one process knows about the schedule.</text>
+      <rect class="ext" x="20" y="84" width="110" height="44" rx="0"/>
+      <text class="t" x="75" y="111" text-anchor="middle">Caller</text>
+      <path class="w" d="M130 96H268" marker-end="url(#pw1)"/>
+      <text class="d" x="199" y="86" text-anchor="middle">remind at 13:00</text>
+      <path class="w" d="M270 118H132" marker-end="url(#pw1)"/>
+      <text class="d" x="200" y="138" text-anchor="middle">accepted</text>
+      <rect class="srv" x="270" y="46" width="330" height="124" rx="12"/>
+      <text class="t" x="288" y="73" text-anchor="start">One server</text>
+      <rect class="mem" x="300" y="88" width="270" height="40" rx="3"/>
+      <text class="h" x="435" y="113" text-anchor="middle">13:00: send reminder-17</text>
+      <path class="x" d="M560 60L590 90M590 60L560 90"/>
+      <text class="d red" x="435" y="152" text-anchor="middle">crashes at 12:55, and the timer is gone</text>
+      <rect class="srv" x="680" y="46" width="330" height="124" rx="12"/>
+      <text class="t" x="698" y="73" text-anchor="start">Another server</text>
+      <text class="d" x="845" y="113" text-anchor="middle">has never heard of it</text>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server, one process</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Message, to its receiver</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-mem"/></svg>Kept in memory, lost in a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-x"/></svg>Crash</li>
+  </ul>
+  <figcaption>A timer in memory. The caller has been told that the schedule was accepted.</figcaption>
+</figure>
+<details class="ask">
+  <summary><strong>Question.</strong> The caller was told that the schedule was accepted. What can go wrong before 13:00? <em>Show an answer</em></summary>
+  <p>The server can crash, or somebody can replace it with a new version. The timer is gone then, and nobody knows that it ever existed. A schedule can be for a day nearly a year ahead, so this is certain to happen to some of them.</p>
+  <p>A second server would not help. It knows only the schedules that it has accepted itself.</p>
+</details>
+<p>
+  So the schedule has to be stored where it outlives every server, and before the caller gets its answer.
+  The service uses a table in <strong>DynamoDB</strong>, a database that AWS runs and that keeps copies of everything in several data centers.
+  A table holds <strong>items</strong>. An item has a key, by which it is found, and a number of named values, its <strong>attributes</strong>.
+</p>
+<p>
+  Now nothing is forgotten, but somebody has to notice that it is 13:00.
+  Reading all 500,000 schedules every second would be far too much.
+  The database can do better: it can keep an <strong>index</strong>, a second list of the items that is sorted by one of their attributes.
+  Each schedule has an attribute for the time at which something has to be done about it, its <strong>due time</strong>.
+  The index sorted by this attribute is the <strong>due index</strong>, and whatever is due stands at its front.
+</p>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 462" style="min-width:860px" role="img" aria-label="A caller gives a schedule to the API of one server, which stores it in the table. The database copies its due time into the due index. The dispatcher polls the index, sends the event to the target and stores the outcome.">
+      <defs>
+        <marker id="pa5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--data)"/>
         </marker>
+        <marker id="pw5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
+        </marker>
       </defs>
-      <rect class="ext" x="20" y="60" width="130" height="48" rx="0"/>
-      <text class="t" x="85" y="89" text-anchor="middle">Caller</text>
-      <rect class="srv" x="250" y="20" width="560" height="128" rx="12"/>
-      <text class="t" x="266" y="45" text-anchor="start">One server</text>
-      <rect class="task" x="270" y="62" width="190" height="42" rx="21"/>
-      <text class="h" x="365" y="88" text-anchor="middle">API</text>
-      <rect class="task" x="600" y="62" width="190" height="42" rx="21"/>
-      <text class="h" x="695" y="88" text-anchor="middle">Dispatcher</text>
-      <rect class="ext" x="920" y="60" width="130" height="48" rx="0"/>
-      <text class="t" x="985" y="89" text-anchor="middle">Target</text>
-      <path class="w" d="M150 84H268" marker-end="url(#arrow11)"/>
-      <text class="d" x="200" y="74" text-anchor="middle">1 schedule</text>
-      <path class="w" d="M790 84H918" marker-end="url(#arrow11)"/>
-      <text class="d" x="856" y="74" text-anchor="middle">4 event</text>
-      <path class="data" d="M250 227A280.0 11 0 0 1 810 227V315A280.0 11 0 0 1 250 315Z"/>
-      <path class="data" style="fill:none" d="M250 227A280.0 11 0 0 0 810 227"/>
-      <text class="t" x="268" y="262" text-anchor="start">Table</text>
-      <path class="rec" d="M340 246H530L540 256V304H340Z"/>
-      <path class="rec" style="fill:none" d="M530 246V256H540"/>
-      <text class="h" x="354" y="270" text-anchor="start">Schedule</text>
-      <text class="d" x="354" y="290" text-anchor="start">due at 13:00</text>
-      <path class="rec" d="M590 246H780L790 256V304H590Z"/>
-      <path class="rec" style="fill:none" d="M780 246V256H790"/>
-      <text class="h" x="604" y="270" text-anchor="start">Due index</text>
-      <text class="d" x="604" y="290" text-anchor="start">schedules by due time</text>
-      <path class="w" d="M365 104V214" marker-end="url(#arrow11)"/>
-      <text class="d" x="377" y="176" text-anchor="start">2 store it, with</text>
-      <text class="d" x="377" y="194" text-anchor="start">its due time</text>
-      <path class="w" d="M650 216V106" marker-end="url(#arrow11)"/>
-      <text class="d" x="640" y="186" text-anchor="end">3 what is due?</text>
-      <path class="w" d="M750 104V214" marker-end="url(#arrow11)"/>
-      <text class="d" x="762" y="186" text-anchor="start">5 store the outcome</text>
-      <path class="auto" d="M540 275H588" marker-end="url(#arrow11a)"/>
+      <rect class="srv" x="210" y="30" width="650" height="200" rx="12"/>
+      <text class="t" x="228" y="57" text-anchor="start">One server</text>
+      <rect class="ext" x="20" y="100" width="110" height="44" rx="0"/>
+      <text class="t" x="75" y="127" text-anchor="middle">Caller</text>
+      <rect class="ext" x="945" y="100" width="115" height="44" rx="0"/>
+      <text class="t" x="1002" y="127" text-anchor="middle">Target</text>
+      <text class="d" x="170" y="112" text-anchor="middle">1 schedule</text>
+      <path class="w" d="M130 122H338" marker-end="url(#pw5)"/>
+      <rect class="task" x="340" y="101" width="80" height="42" rx="21"/>
+      <text class="h" x="380" y="127" text-anchor="middle">API</text>
+      <rect class="task" x="500" y="101" width="120" height="42" rx="21"/>
+      <text class="h" x="560" y="127" text-anchor="middle">Dispatcher</text>
+      <path class="w" d="M620 122H943" marker-end="url(#pw5)"/>
+      <text class="d" x="914" y="112" text-anchor="middle">4 event</text>
+      <path class="data" d="M210 296A280.0 11 0 0 1 770 296V439A280.0 11 0 0 1 210 439Z"/>
+      <path class="data" style="fill:none" d="M210 296A280.0 11 0 0 0 770 296"/>
+      <text class="t" x="226" y="328" text-anchor="start">Table</text>
+      <path class="rec" d="M290 322H460L470 332V428H290Z"/>
+      <path class="rec" style="fill:none" d="M460 322V332H470"/>
+      <text class="h" x="302" y="344" text-anchor="start">Schedule</text>
+      <text class="d" x="302" y="364" text-anchor="start">reminder-17</text>
+      <text class="d" x="302" y="382" text-anchor="start">due at 13:00</text>
+      <path class="rec" d="M545 322H725L735 332V428H545Z"/>
+      <path class="rec" style="fill:none" d="M725 322V332H735"/>
+      <text class="h" x="557" y="344" text-anchor="start">Due index</text>
+      <text class="d" x="557" y="364" text-anchor="start">by due time:</text>
+      <text class="d" x="557" y="382" text-anchor="start">13:00 reminder-17</text>
+      <path class="w" d="M380 143V320" marker-end="url(#pw5)"/>
+      <text class="d" x="390" y="190" text-anchor="start">2 store</text>
+      <path class="w" d="M560 320V145" marker-end="url(#pw5)"/>
+      <text class="d" x="568" y="200" text-anchor="start">3 poll</text>
+      <path class="w" d="M520 143V362H472" marker-end="url(#pw5)"/>
+      <text class="d" x="512" y="212" text-anchor="end">5 outcome</text>
+      <path class="auto" d="M470 414H543" marker-end="url(#pa5)"/>
     </svg>
   </div>
   <ul class="key" aria-label="Legend">
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server, one process</li>
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Part of a server</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Store, survives a crash</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-rec"/></svg>Record in the store</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Table, survives a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-rec"/></svg>Something that the table holds</li>
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Message, to its receiver</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-auto"/></svg>Copied by the store itself</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-auto"/></svg>Copied by the database itself</li>
   </ul>
-  <figcaption>The numbers give the order. Everything on the rest of this page is added to this picture.</figcaption>
+  <figcaption>The numbers give the order. The <strong>API</strong> is the part of the server that callers talk to. Each of the later stages adds to this picture.</figcaption>
 </figure>
 <p>
-  The schedule is one item in a DynamoDB table, and one of its attributes is the time at which it is due.
-  An index lists the items that have such a time, in order.
-  The <strong>dispatcher</strong>, a loop that runs in the server, reads the front of that index about once a second.
-  This reading is called a <strong>poll</strong>.
+  The part of the server that looks there is the <strong>dispatcher</strong>.
+  It is a loop, and it reads the front of the due index about once a second.
+  Each such reading is a <strong>poll</strong>.
+  When the event has been delivered, the server removes the due time from the item. The database then removes the entry from the index.
 </p>
-<p>
-  The index is the only queue.
-  One write both saves the schedule and puts it in the queue, so a schedule cannot be saved and then forgotten.
-  When the event has been delivered, the due time is removed, and with it the entry in the index.
-</p>
+<details class="ask">
+  <summary><strong>Question.</strong> Many systems store the schedule in a table and also put a message into a queue. Here there is only the table with its index. What does that avoid? <em>Show an answer</em></summary>
+  <p>With a table and a queue there are two writes. If the server crashes between them, the schedule is stored, the caller may even see it in a list, and no message will ever bring it up.</p>
+  <p>Here one write does both. The entry in the index cannot be forgotten, because the database adds it by itself.</p>
+</details>
+<table class="item">
+  <caption>The item for <code>reminder-17</code>, at 12:50</caption>
+  <tbody>
+    <tr><th>name</th><td>tenant <code>acme</code>, schedule <code>reminder-17</code></td></tr>
+    <tr><th>what was asked for</th><td>at 13:00, send the text to <code>https://shop.example/reminders</code></td></tr>
+    <tr class="add"><th>due time <span class="tag">new</span></th><td>13:00:00</td></tr>
+  </tbody>
+</table>
 
 <h2 id="delivery"><span class="no">Stage 2</span> A server stops halfway</h2>
-<dl class="why">
-  <dt>Problem</dt>
-  <dd>
-    A server can stop at any moment, also between sending an event and storing that it was sent.
-    Another server that looks at the table cannot tell whether somebody is working on the event.
-  </dd>
-  <dt>What is added</dt>
-  <dd>
-    A <strong>claim</strong>: before it sends the event, a server writes into the schedule that it is working on it, and until when.
-  </dd>
-</dl>
 <p>
-  A claim lasts 30 seconds.
-  The schedule keeps its due time meanwhile, and its place in the due index.
-  Another server that finds it there reads it, sees the claim, and leaves it alone until the claim runs out.
-  If all goes well, the outcome is stored long before that.
-  If the server stops, the next poll after that time finds the schedule, and the event is sent again.
-  There is no separate repair job.
+  At 13:00 a poll finds <code>reminder-17</code>, and the server sends the event.
+  Until the target has answered, nothing in the table has changed, so the due index still lists the schedule.
+  That causes two problems:
+</p>
+<ul>
+  <li>The next poll finds it again, and so would any other server. Each of them could send the event once more.</li>
+  <li>If the server crashes, somebody else has to take over. But from the outside, a server that is waiting for an answer looks just like one that has crashed.</li>
+</ul>
+<details class="ask">
+  <summary><strong>Question.</strong> A crash can come between sending the event and storing that it was sent. Would it help to store “sent” first, and to send the event after that? <em>Show an answer</em></summary>
+  <p>Then a crash in between would lose the event: the table says that it was sent, and the target never got it.</p>
+  <p>The table and the target are two separate systems, and nothing changes both in one step. One of the two mistakes therefore always remains possible: an event is lost, or it is sent twice. This service accepts the second one, because a target can recognize a repeat, and nobody can recognize an event that never came.</p>
+</details>
+<p>
+  What is added is a <strong>claim</strong>.
+  Before a server sends the event, it writes into the item that it is working on it, and until when: 30 seconds from now.
+  Whoever finds the schedule meanwhile sees the claim and leaves it alone.
+  After the answer, the server stores the outcome, usually long before the claim runs out.
 </p>
 <p>
-  Every write names the version of the item that it expects, and fails if the item has changed.
-  If two servers try to claim the same event, one of the writes fails, so only one of them sends it.
+  If the server crashes, nobody has to detect it.
+  The claim runs out, the next poll finds the schedule as before, and the event is sent again.
 </p>
 <p>
-  The claim is stored before the event is sent, and the outcome after.
-  A crash in between leaves a claim that runs out, and then any server can send the event again.
+  Two servers could try to write their claims at the same moment.
+  The database prevents this: every item has a version, each write names the version that the server has read, and the write is refused if the item has changed since.
+  So only one of the claims is stored.
+  This is a <strong>conditional write</strong>, and the service uses no other kind.
 </p>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 462" style="min-width:860px" role="img" aria-label="The picture of stage 1 with a claim. The dispatcher writes it into the schedule before it sends the event.">
+      <defs>
+        <marker id="pa6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--data)"/>
+        </marker>
+        <marker id="pw6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
+        </marker>
+      </defs>
+      <rect class="srv" x="210" y="30" width="650" height="200" rx="12"/>
+      <text class="t" x="228" y="57" text-anchor="start">One server</text>
+      <rect class="ext" x="20" y="100" width="110" height="44" rx="0"/>
+      <text class="t" x="75" y="127" text-anchor="middle">Caller</text>
+      <rect class="ext" x="945" y="100" width="115" height="44" rx="0"/>
+      <text class="t" x="1002" y="127" text-anchor="middle">Target</text>
+      <text class="d" x="170" y="112" text-anchor="middle">1 schedule</text>
+      <path class="w" d="M130 122H338" marker-end="url(#pw6)"/>
+      <rect class="task" x="340" y="101" width="80" height="42" rx="21"/>
+      <text class="h" x="380" y="127" text-anchor="middle">API</text>
+      <rect class="task" x="500" y="101" width="120" height="42" rx="21"/>
+      <text class="h" x="560" y="127" text-anchor="middle">Dispatcher</text>
+      <path class="w" d="M620 122H943" marker-end="url(#pw6)"/>
+      <text class="d" x="914" y="112" text-anchor="middle">5 event</text>
+      <path class="data" d="M210 296A280.0 11 0 0 1 770 296V439A280.0 11 0 0 1 210 439Z"/>
+      <path class="data" style="fill:none" d="M210 296A280.0 11 0 0 0 770 296"/>
+      <text class="t" x="226" y="328" text-anchor="start">Table</text>
+      <path class="rec" d="M290 322H460L470 332V428H290Z"/>
+      <path class="rec" style="fill:none" d="M460 322V332H470"/>
+      <text class="h" x="302" y="344" text-anchor="start">Schedule</text>
+      <text class="d" x="302" y="364" text-anchor="start">reminder-17</text>
+      <text class="d" x="302" y="382" text-anchor="start">due at 13:00</text>
+      <rect class="new" x="296" y="387" width="168" height="24" rx="9"/>
+      <text class="d" x="302" y="403" text-anchor="start">claimed until 13:00:30</text>
+      <path class="rec" d="M545 322H725L735 332V428H545Z"/>
+      <path class="rec" style="fill:none" d="M725 322V332H735"/>
+      <text class="h" x="557" y="344" text-anchor="start">Due index</text>
+      <text class="d" x="557" y="364" text-anchor="start">by due time:</text>
+      <text class="d" x="557" y="382" text-anchor="start">13:00 reminder-17</text>
+      <path class="w" d="M380 143V320" marker-end="url(#pw6)"/>
+      <text class="d" x="390" y="190" text-anchor="start">2 store</text>
+      <path class="w" d="M560 320V145" marker-end="url(#pw6)"/>
+      <text class="d" x="568" y="200" text-anchor="start">3 poll</text>
+      <path class="w" d="M520 143V362H472" marker-end="url(#pw6)"/>
+      <rect class="new" x="444" y="177" width="72" height="20" rx="9"/>
+      <text class="d" x="512" y="192" text-anchor="end">4 claim</text>
+      <text class="d" x="512" y="212" text-anchor="end">6 outcome</text>
+      <path class="auto" d="M470 414H543" marker-end="url(#pa6)"/>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server, one process</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Part of a server</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Table, survives a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-rec"/></svg>Something that the table holds</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Message, to its receiver</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-auto"/></svg>Copied by the database itself</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-new"/></svg>New in this stage</li>
+  </ul>
+  <figcaption>What is new: the claim, as step 4, and the time in the item at which it runs out.</figcaption>
+</figure>
+<p>A server can crash at any point of this. The next drawing has five such points, and the table below says what follows from each.</p>
 <figure>
   <div class="scroll">
     <svg viewBox="0 0 1080 336" style="min-width:860px" role="img" aria-label="One delivery over time: read, claim, POST, answer, store outcome, with five points at which the server could crash.">
@@ -271,7 +464,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   <ul class="key" aria-label="Legend">
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Store</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Table</li>
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-lease"/></svg>Claim, a right that runs out</li>
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-cp"/></svg>Moment at which it could crash</li>
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Message, to its receiver</li>
@@ -292,7 +485,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
       <tr>
         <td><strong>1</strong></td>
         <td>Nothing has changed.</td>
-        <td>After the takeover, another server finds the schedule.</td>
+        <td>The schedule is still due, and the next poll finds it.</td>
         <td>No</td>
       </tr>
       <tr>
@@ -300,7 +493,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td>The attempt is counted, but the target got nothing.</td>
         <td>
           The claim runs out, and the next attempt sends the event.
-          If no attempt is left, the event fails without having been sent.
+          An event that is allowed only this one attempt fails without having been sent.
         </td>
         <td>No</td>
       </tr>
@@ -326,26 +519,43 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   </table>
 </div>
 <p>
-  No order of steps avoids both lost and repeated events, because the target and the table cannot be changed together.
-  This design accepts repeats.
-  If the crash interrupts the last allowed attempt, the event is marked failed and is not sent again.
+  A target therefore has to expect that an event comes twice.
+  To help it, every attempt carries the same <strong>idempotency key</strong>, a text that identifies the event.
+  A target that remembers the keys it has seen can ignore a repeat.
 </p>
-<p>
-  A target therefore has to be ready to get an event twice.
-  Every attempt carries the same <strong>idempotency key</strong>, a text that identifies the event, so the target can recognize a repeat.
-</p>
+<details class="ask">
+  <summary><strong>Question.</strong> A target has 10 seconds to answer. What would go wrong if a claim lasted 5 seconds? And if it lasted 5 minutes? <em>Show an answer</em></summary>
+  <p>With 5 seconds, a claim would run out while the server is still waiting for a slow target. The next poll would find the schedule and send the event again, although nothing had failed.</p>
+  <p>With 5 minutes, this could not happen. But after a crash, the event would wait for 5 minutes until somebody tries again.</p>
+  <p>So a claim has to be longer than the slowest attempt with its calls to the database, and not much longer. Here it is 30 seconds.</p>
+</details>
+<table class="item">
+  <caption>The item while the event is on its way, at 13:00:00.004</caption>
+  <tbody>
+    <tr><th>name</th><td>tenant <code>acme</code>, schedule <code>reminder-17</code></td></tr>
+    <tr><th>what was asked for</th><td>at 13:00, send the text to <code>https://shop.example/reminders</code></td></tr>
+    <tr><th>due time</th><td>13:00:00</td></tr>
+    <tr class="add"><th>state <span class="tag">new</span></th><td>being delivered, claimed until 13:00:30.004</td></tr>
+    <tr class="add"><th>attempts <span class="tag">new</span></th><td>1</td></tr>
+  </tbody>
+</table>
+<p class="watch"><strong>See it run:</strong> the guide “a server crashes while it sends” on the <a href="https://david-mcneil.github.io/cron-service/try-it.html">try-it page</a>.</p>
 
 <h2 id="retries"><span class="no">Stage 3</span> A target fails</h2>
-<dl class="why">
-  <dt>Problem</dt>
-  <dd>
-    The target may be down, answer with an error, or not answer at all.
-  </dd>
-  <dt>What is added</dt>
-  <dd>
-    Further <strong>attempts</strong>, with growing waits between them, and limits on how many and for how long.
-  </dd>
-</dl>
+<p>
+  The shop’s server may be down, answer with an error, or not answer at all.
+  Often this is over after a few seconds, so the service tries again.
+  Each request to the target is an <strong>attempt</strong>.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> The shop’s server is overloaded at 13:00, and 1,000 events for it fail at the same moment. What happens if the service sends each of them again exactly one second later? <em>Show an answer</em></summary>
+  <p>All 1,000 arrive together once more, at a server that has just shown that it cannot take them. They fail together again, and can keep the server down.</p>
+  <p>It helps to wait longer after each failure, and to make each wait a little different, so that the events spread out.</p>
+</details>
+<p>
+  After the first failure the service waits up to 1 second, then up to 2, 4, 8 and so on, but never more than 5 minutes.
+  Each wait is shortened by up to half, at random.
+</p>
 <figure>
   <div class="scroll">
     <svg viewBox="0 0 1080 200" style="min-width:860px" role="img" aria-label="Four attempts fail and the fifth is accepted. The waits between them grow: up to one, two, four and eight seconds.">
@@ -389,143 +599,187 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   <figcaption>The attempts of one event. The real waits are shorter by up to half, at random, so that events that failed together do not come back together.</figcaption>
 </figure>
 <ul>
-  <li>
-    A target has 10 seconds to answer.
-    After that the attempt counts as failed.
-  </li>
-  <li>
-    The waits double from 1 second up to 5 minutes.
-  </li>
-  <li>
-    By default an event gets 10 retries within an hour.
-    The caller can choose other numbers.
-  </li>
-  <li>
-    Some answers mean that a retry cannot help, for example status 404.
-    The event then fails at once.
-  </li>
+  <li>A target has 10 seconds to answer. After that, the attempt counts as failed.</li>
+  <li>An event gets up to 10 retries within an hour, unless the caller chooses other numbers.</li>
+  <li>Some answers mean that a retry cannot help, such as status 404. The event then fails at once.</li>
+  <li>An event that has failed for good can be looked up for 7 days, with its last error.</li>
 </ul>
+<details class="ask">
+  <summary><strong>Question.</strong> Which server has to remember that <code>reminder-17</code> needs another attempt in one second? <em>Show an answer</em></summary>
+  <p>None. The server stores the failed attempt and a new due time in one write. This moves the entry in the due index, and the polls find it there when it is time. The server that made the first attempt could crash now, and the retry would still come.</p>
+</details>
 <p>
-  A retry uses nothing new.
-  The outcome of the failed attempt is stored together with a new due time, and the schedule is back in the queue of stage 1.
-  An event that has failed for good stays in the table for 7 days, so that its tenant can find it.
+  This is why the picture of the service stays as it was: a retry needs no new part.
 </p>
+<table class="item">
+  <caption>The item after the first attempt, at 13:00:00.214</caption>
+  <tbody>
+    <tr><th>name</th><td>tenant <code>acme</code>, schedule <code>reminder-17</code></td></tr>
+    <tr><th>what was asked for</th><td>at 13:00, send the text to <code>https://shop.example/reminders</code></td></tr>
+    <tr class="add"><th>due time <span class="tag">new</span></th><td>13:00:00.871</td></tr>
+    <tr><th>state</th><td>waiting</td></tr>
+    <tr><th>attempts</th><td>1</td></tr>
+    <tr class="add"><th>last error <span class="tag">new</span></th><td>the target answered with status 503</td></tr>
+  </tbody>
+</table>
+<p class="watch"><strong>See it run:</strong> the guide “a target fails for a while” on the <a href="https://david-mcneil.github.io/cron-service/try-it.html">try-it page</a>.</p>
 
 <h2 id="shards"><span class="no">Stage 4</span> Several servers share the work</h2>
-<dl class="why">
-  <dt>Problem</dt>
-  <dd>
-    One server is not enough: it can fail, and it can only do so much.
-    But if every server polled the whole index, each would find the same events, and all but one would do the work in vain.
-  </dd>
-  <dt>What is added</dt>
-  <dd>
-    The index is split into 256 parts, the <strong>shards</strong>.
-    A server polls only the shards on which it has a <strong>lease</strong>, a right that runs out after 15 seconds unless it is renewed.
-  </dd>
-</dl>
 <p>
-  A server accepts schedules through its API and delivers events through its dispatcher.
-  One server can deliver an event that another one accepted.
-  Servers never talk to each other.
+  One server can fail, and there is a limit to what it can do.
+  So there should be several, and it is tempting to start three and let all of them do the same.
 </p>
 <figure>
   <div class="scroll">
-    <svg viewBox="0 0 1080 452" style="min-width:860px" role="img" aria-label="Callers reach three identical servers through a load balancer. The servers share one DynamoDB table and post events to targets.">
+    <svg viewBox="0 0 1080 262" style="min-width:860px" role="img" aria-label="Three servers read the same entry of the due index. One of them claims the schedule and sends the event. The claims of the two others are refused.">
       <defs>
-        <marker id="arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <marker id="pl2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--fail)"/>
+        </marker>
+        <marker id="pw2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
         </marker>
       </defs>
-      <rect class="zone" x="232" y="20" width="616" height="250" rx="12"/>
-      <text class="d" x="248" y="42" text-anchor="start">Every server is the same</text>
-      <rect class="zone" x="250" y="56" width="184" height="200" rx="8"/>
-      <text class="d" x="342" y="77" text-anchor="middle">Availability zone A</text>
-      <rect class="srv" x="262" y="90" width="160" height="152" rx="12"/>
-      <text class="t" x="276" y="115" text-anchor="start">Server A</text>
-      <rect class="task" x="276" y="128" width="132" height="36" rx="18.0"/>
-      <text class="h" x="342.0" y="151.0" text-anchor="middle">API</text>
-      <rect class="task" x="276" y="184" width="132" height="36" rx="18.0"/>
-      <text class="h" x="342.0" y="207.0" text-anchor="middle">Dispatcher</text>
-      <rect class="zone" x="448" y="56" width="184" height="200" rx="8"/>
-      <text class="d" x="540" y="77" text-anchor="middle">Availability zone B</text>
-      <rect class="srv" x="460" y="90" width="160" height="152" rx="12"/>
-      <text class="t" x="474" y="115" text-anchor="start">Server B</text>
-      <rect class="task" x="474" y="128" width="132" height="36" rx="18.0"/>
-      <text class="h" x="540.0" y="151.0" text-anchor="middle">API</text>
-      <rect class="task" x="474" y="184" width="132" height="36" rx="18.0"/>
-      <text class="h" x="540.0" y="207.0" text-anchor="middle">Dispatcher</text>
-      <rect class="zone" x="646" y="56" width="184" height="200" rx="8"/>
-      <text class="d" x="738" y="77" text-anchor="middle">Availability zone C</text>
-      <rect class="srv" x="658" y="90" width="160" height="152" rx="12"/>
-      <text class="t" x="672" y="115" text-anchor="start">Server C</text>
-      <rect class="task" x="672" y="128" width="132" height="36" rx="18.0"/>
-      <text class="h" x="738.0" y="151.0" text-anchor="middle">API</text>
-      <rect class="task" x="672" y="184" width="132" height="36" rx="18.0"/>
-      <text class="h" x="738.0" y="207.0" text-anchor="middle">Dispatcher</text>
-      <rect class="ext" x="20" y="60" width="140" height="48"/>
-      <text class="t" x="90.0" y="89.0" text-anchor="middle">Callers</text>
-      <rect class="ext" x="20" y="176" width="140" height="48"/>
-      <text class="t" x="90.0" y="205.0" text-anchor="middle">Load balancer</text>
-      <path class="w" d="M90 108V174" marker-end="url(#arrow2)"/>
-      <text class="d" x="100" y="146" text-anchor="start">HTTPS</text>
-      <path class="w" d="M160 200H230" marker-end="url(#arrow2)"/>
-      <rect class="ext" x="920" y="115" width="140" height="72"/>
-      <text class="t" x="990.0" y="140" text-anchor="middle">Targets</text>
-      <text class="d" x="990.0" y="161" text-anchor="middle">URLs that</text>
-      <text class="d" x="990.0" y="179" text-anchor="middle">callers chose</text>
-      <path class="w" d="M848 151H918" marker-end="url(#arrow2)"/>
-      <text class="d" x="883" y="141" text-anchor="middle">POST</text>
-      <path class="w" d="M540 270V328" marker-end="url(#arrow2)"/>
-      <text class="d" x="552" y="304" text-anchor="start">read and write</text>
-      <path class="data" d="M232 341A308.0 11 0 0 1 848 341V423A308.0 11 0 0 1 232 423Z"/>
-      <path class="data" style="fill:none" d="M232 341A308.0 11 0 0 0 848 341"/>
-      <text class="t" x="250" y="376" text-anchor="start">DynamoDB table, with its due index</text>
-      <text class="d" x="250" y="397" text-anchor="start">Everything that has to survive. DynamoDB keeps copies in several zones.</text>
+      <text class="t red" x="20" y="26" text-anchor="start">PROBLEM</text>
+      <text class="h" x="118" y="26" text-anchor="start">Every server finds the same events.</text>
+      <rect class="srv" x="60" y="46" width="280" height="70" rx="12"/>
+      <text class="t" x="78" y="74" text-anchor="start">Server A</text>
+      <text class="d" x="78" y="98" text-anchor="start">claims reminder-17 and sends it</text>
+      <path class="w" d="M420 176V148H200V118" marker-end="url(#pw2)"/>
+      <rect class="srv" x="400" y="46" width="280" height="70" rx="12"/>
+      <text class="t" x="418" y="74" text-anchor="start">Server B</text>
+      <text class="d red" x="418" y="98" text-anchor="start">claims reminder-17 and is refused</text>
+      <path class="lost" d="M540 176V118" marker-end="url(#pl2)"/>
+      <rect class="srv" x="740" y="46" width="280" height="70" rx="12"/>
+      <text class="t" x="758" y="74" text-anchor="start">Server C</text>
+      <text class="d red" x="758" y="98" text-anchor="start">claims reminder-17 and is refused</text>
+      <path class="lost" d="M660 176V148H880V118" marker-end="url(#pl2)"/>
+      <path class="data" d="M300 183A240.0 11 0 0 1 780 183V235A240.0 11 0 0 1 300 235Z"/>
+      <path class="data" style="fill:none" d="M300 183A240.0 11 0 0 0 780 183"/>
+      <path class="rec" d="M440 196H630L640 206V234H440Z"/>
+      <path class="rec" style="fill:none" d="M630 196V206H640"/>
+      <text class="h" x="452" y="220" text-anchor="start">13:00  reminder-17</text>
+      <text class="t" x="318" y="220" text-anchor="start">Due index</text>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server, one process</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Table, here only its due index</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-rec"/></svg>Entry of the due index</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Read by the server that sends the event</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-lost"/></svg>Read, and a claim, for nothing</li>
+  </ul>
+  <figcaption>Three servers that do the same. One is useful, and the two others have read and written for nothing.</figcaption>
+</figure>
+<details class="ask">
+  <summary><strong>Question.</strong> Does this send events twice? If not, what is wrong with it? <em>Show an answer</em></summary>
+  <p>It sends nothing twice. The claim of stage 2 lets only one of the servers go ahead, however many of them have found the event.</p>
+  <p>The trouble is the waste. Each event is read by three servers, and two of the three claims are refused. With ten servers, nine of ten would be. Every server that is added would make the database work harder, and would deliver hardly anything.</p>
+</details>
+<p>
+  What is added is a division of the work.
+  The due index is split into 256 parts, the <strong>shards</strong>.
+  The name of a schedule decides in which one it starts.
+  A server polls a shard only if it has a <strong>lease</strong> on it: the right to poll this shard for the next 15 seconds.
+  A lease is stored in the table, and its server renews it about every 5 seconds.
+</p>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 462" style="min-width:860px" role="img" aria-label="The picture so far with three servers, a due index that is split into shards, and leases that the servers renew.">
+      <defs>
+        <marker id="pa7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--data)"/>
+        </marker>
+        <marker id="pw7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
+        </marker>
+      </defs>
+      <rect class="srv" x="234" y="8" width="650" height="200" rx="12"/>
+      <rect class="srv" x="222" y="19" width="650" height="200" rx="12"/>
+      <rect class="srv" x="210" y="30" width="650" height="200" rx="12"/>
+      <rect class="new" x="220" y="40" width="250" height="25" rx="9"/>
+      <text class="t" x="228" y="57" text-anchor="start">Three servers, all the same</text>
+      <rect class="ext" x="20" y="100" width="110" height="44" rx="0"/>
+      <text class="t" x="75" y="127" text-anchor="middle">Caller</text>
+      <rect class="ext" x="945" y="100" width="115" height="44" rx="0"/>
+      <text class="t" x="1002" y="127" text-anchor="middle">Target</text>
+      <text class="d" x="170" y="112" text-anchor="middle">1 schedule</text>
+      <path class="w" d="M130 122H338" marker-end="url(#pw7)"/>
+      <rect class="task" x="340" y="101" width="80" height="42" rx="21"/>
+      <text class="h" x="380" y="127" text-anchor="middle">API</text>
+      <rect class="task" x="500" y="101" width="120" height="42" rx="21"/>
+      <text class="h" x="560" y="127" text-anchor="middle">Dispatcher</text>
+      <path class="w" d="M620 122H943" marker-end="url(#pw7)"/>
+      <text class="d" x="914" y="112" text-anchor="middle">5 event</text>
+      <path class="data" d="M210 296A350.0 11 0 0 1 910 296V439A350.0 11 0 0 1 210 439Z"/>
+      <path class="data" style="fill:none" d="M210 296A350.0 11 0 0 0 910 296"/>
+      <text class="t" x="226" y="328" text-anchor="start">Table</text>
+      <path class="rec" d="M290 322H460L470 332V428H290Z"/>
+      <path class="rec" style="fill:none" d="M460 322V332H470"/>
+      <text class="h" x="302" y="344" text-anchor="start">Schedule</text>
+      <text class="d" x="302" y="364" text-anchor="start">reminder-17</text>
+      <text class="d" x="302" y="382" text-anchor="start">due at 13:00</text>
+      <text class="d" x="302" y="403" text-anchor="start">claimed until 13:00:30</text>
+      <path class="rec" d="M545 322H725L735 332V428H545Z"/>
+      <path class="rec" style="fill:none" d="M725 322V332H735"/>
+      <text class="h" x="557" y="344" text-anchor="start">Due index</text>
+      <text class="d" x="557" y="364" text-anchor="start">by due time:</text>
+      <text class="d" x="557" y="382" text-anchor="start">13:00 reminder-17</text>
+      <rect class="new" x="553" y="390" width="174" height="30" rx="9"/>
+      <rect class="cell" x="558" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="572" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="586" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="600" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="614" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="628" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="642" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="656" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="670" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="684" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="698" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="712" y="396" width="11" height="18" rx="2"/>
+      <rect class="new" x="758" y="343" width="134" height="80" rx="9"/>
+      <path class="lease" d="M773 349H877L885 369L877 389H773L765 369Z"/>
+      <text class="h" x="825" y="374" text-anchor="middle">Leases</text>
+      <text class="d" x="825" y="411" text-anchor="middle">one for each shard</text>
+      <path class="w" d="M612 139V256H825V347" marker-end="url(#pw7)"/>
+      <text class="d" x="715" y="250" text-anchor="middle">renew</text>
+      <path class="w" d="M380 143V320" marker-end="url(#pw7)"/>
+      <text class="d" x="390" y="190" text-anchor="start">2 store</text>
+      <path class="w" d="M560 320V145" marker-end="url(#pw7)"/>
+      <text class="d" x="568" y="200" text-anchor="start">3 poll</text>
+      <path class="w" d="M520 143V362H472" marker-end="url(#pw7)"/>
+      <text class="d" x="512" y="192" text-anchor="end">4 claim</text>
+      <text class="d" x="512" y="212" text-anchor="end">6 outcome</text>
+      <path class="auto" d="M470 414H543" marker-end="url(#pa7)"/>
     </svg>
   </div>
   <ul class="key" aria-label="Legend">
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server, one process</li>
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Part of a server</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Store, survives a crash</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-zone"/></svg>Boundary, groups what is inside</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Request, to its receiver</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Table, survives a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-rec"/></svg>Something that the table holds</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Message, to its receiver</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-auto"/></svg>Copied by the database itself</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-lease"/></svg>Leases</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-cell"/></svg>Shard</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-new"/></svg>New in this stage</li>
   </ul>
-  <figcaption>The recommended setup, with a server in each of three zones.</figcaption>
+  <figcaption>What is new: more servers, shards and leases. A load balancer in front of the servers passes each call to one of them, and any of them can take it. The servers never talk to each other.</figcaption>
 </figure>
-<h3>How the shards are divided</h3>
 <p>
-  The due index has 256 shards.
-  A hash of its tenant and name puts each new schedule in one of them.
-  If an attempt fails and is to be repeated, the schedule moves to a random shard, so that another server probably makes the next attempt.
-  A server polls only the shards it holds a lease on.
-  All running servers have an equal share of the shards, give or take one.
+  Nobody is in charge of handing out the shards.
+  Each server also writes into the table that it is running.
+  About every 5 seconds, each one reads the list of running servers and all leases, and does the same arithmetic: 256 shards, divided by the number of servers, is a fair share.
+  A server with less than its share takes shards from servers with more, and a shard without a lease is taken at once by whoever sees it first.
+  <a href="#sharing">The details</a> are in the second part of this page.
 </p>
 <p>
-  For this, every server that delivers events keeps an item in the table that says it is running, and renews it together with its leases about every 5 seconds.
-  At the same time it reads the leases and the list of running servers, and works out how many shards each server should have, its quota:
-  256 divided by the number of servers, where the first ones by ID get one more if the division leaves a remainder.
-  No server has to be in charge, because all of them apply the same rules to the same list:
+  If a server crashes, it stops renewing.
+  Within 15 seconds its leases run out, and the servers that are left divide its shards.
+  Here is this with 16 shards:
 </p>
-<ul>
-  <li><strong>A free shard is taken at once</strong>, by the first server that sees it, even if that puts the server above its quota.</li>
-  <li>
-    <strong>A server below its quota takes shards from servers above theirs.</strong>
-    The previous holder goes on polling until its next renewal, when it notices.
-    For a few seconds both poll the shard, so it is never left alone.
-  </li>
-  <li>
-    <strong>A new server counts after 15 seconds.</strong>
-    One that keeps crashing soon after its start therefore takes no shards with it.
-    Servers that start together, such as a new fleet, divide the shards from the beginning.
-  </li>
-  <li>
-    <strong>A server that is told to stop leaves the list first.</strong>
-    Its quota is then zero, so the others take its shards at their next renewal.
-    It goes on polling and sending events until they have, for 15 seconds at most.
-  </li>
-</ul>
 <figure>
   <div class="scroll">
     <svg viewBox="0 0 1080 420" style="min-width:860px" role="img" aria-label="Server A holds six shards, B and C hold five each. After B crashes, A and C hold eight each.">
@@ -698,13 +952,1382 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-down"/></svg>Server that has stopped</li>
     <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-x"/></svg>Crash</li>
   </ul>
+  <figcaption>Each column is a shard, and each amber mark is a lease on it.</figcaption>
+</figure>
+<p>Events in these shards wait until somebody polls them again, for 22 seconds at most:</p>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 292" style="min-width:860px" role="img" aria-label="After a crash, shard leases run out within 15 seconds, the other servers poll the shards within 22 seconds, and interrupted deliveries are repeated after about 31 seconds.">
+      <defs>
+        <marker id="arrow6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
+        </marker>
+      </defs>
+      <path class="grid" d="M250 44V280"/>
+      <text class="d" x="250" y="34" text-anchor="middle">0 s</text>
+      <path class="grid" d="M365 44V280"/>
+      <text class="d" x="365" y="34" text-anchor="middle">5 s</text>
+      <path class="grid" d="M480 44V280"/>
+      <text class="d" x="480" y="34" text-anchor="middle">10 s</text>
+      <path class="grid" d="M595 44V280"/>
+      <text class="d" x="595" y="34" text-anchor="middle">15 s</text>
+      <path class="grid" d="M710 44V280"/>
+      <text class="d" x="710" y="34" text-anchor="middle">20 s</text>
+      <path class="grid" d="M825 44V280"/>
+      <text class="d" x="825" y="34" text-anchor="middle">25 s</text>
+      <path class="grid" d="M940 44V280"/>
+      <text class="d" x="940" y="34" text-anchor="middle">30 s</text>
+      <path class="grid" d="M1055 44V280"/>
+      <text class="d" x="1055" y="34" text-anchor="middle">35 s</text>
+      <text class="h" x="20" y="71" text-anchor="start">Server B</text>
+      <text class="d" x="20" y="89" text-anchor="start">stops at 0 s</text>
+      <rect class="srv" x="222.4" y="58" width="27.599999999999994" height="32" rx="6"/>
+      <path class="x" d="M242 66L258 82M258 66L242 82"/>
+      <text class="h" x="20" y="131" text-anchor="start">Shard leases of B</text>
+      <text class="d" x="20" y="149" text-anchor="start">last 15 s</text>
+      <path class="lease" d="M250.1 118H588.0L595.0 134.0L588.0 150H250.1L243.1 134.0Z"/>
+      <text class="h" x="419.04999999999995" y="138.5" text-anchor="middle">nobody polls these shards</text>
+      <text class="h" x="20" y="191" text-anchor="start">Servers A and C</text>
+      <text class="d" x="20" y="209" text-anchor="start">look every 5 s or so</text>
+      <rect class="idle" x="595" y="178" width="151.79999999999995" height="32" rx="6"/>
+      <text class="d" x="670.9" y="199" text-anchor="middle">their next look</text>
+      <rect class="srv" x="746.8" y="178" width="308.20000000000005" height="32" rx="6"/>
+      <text class="h" x="900.9" y="199" text-anchor="middle">poll the shards of B</text>
+      <text class="h" x="20" y="251" text-anchor="start">Claims of B</text>
+      <text class="d" x="20" y="269" text-anchor="start">last 30 s</text>
+      <path class="lease" d="M250.1 238H933.0L940.0 254.0L933.0 270H250.1L243.1 254.0Z"/>
+      <text class="h" x="591.55" y="258.5" text-anchor="middle">deliveries that B had started</text>
+      <rect class="srv" x="965.3" y="238" width="89.70000000000005" height="32" rx="6"/>
+      <text class="d" x="1010.15" y="259" text-anchor="middle">repeated</text>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server at work</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-idle"/></svg>It does not poll these shards yet</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-lease"/></svg>Lease or claim, until it runs out</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-x"/></svg>Crash</li>
+  </ul>
+  <figcaption>The slowest case: the server stops just after it has renewed its leases.</figcaption>
+</figure>
+<details class="ask">
+  <summary><strong>Question.</strong> A server freezes for 20 seconds. When it goes on, it believes for a moment that it still has its leases, but another server has taken its shards. Both now poll the same shard. What goes wrong? <em>Show an answer</em></summary>
+  <p>Nothing does. Both may find the same event, and then the claim decides, as always.</p>
+  <p>The two rights have different jobs. Leases save work, and it does no harm if they are wrong for a while. Claims keep an event from being sent by two servers at once, and they have to be right every time.</p>
+</details>
+<table class="item">
+  <caption>The item after the first attempt, with the shard</caption>
+  <tbody>
+    <tr><th>name</th><td>tenant <code>acme</code>, schedule <code>reminder-17</code></td></tr>
+    <tr><th>what was asked for</th><td>at 13:00, send the text to <code>https://shop.example/reminders</code></td></tr>
+    <tr><th>due time</th><td>13:00:00.871</td></tr>
+    <tr class="add"><th>shard <span class="tag">new</span></th><td>201. For a retry, the schedule moves to a random shard, so that another server will probably make the next attempt.</td></tr>
+    <tr><th>state, attempts, last error</th><td>as before</td></tr>
+  </tbody>
+</table>
+
+<h2 id="ontime"><span class="no">Stage 5</span> Starting on time</h2>
+<p>
+  A poll comes about once a second.
+  If the server sent an event only when a poll finds it due, <code>reminder-17</code> could be a second late, and later still whenever the database answers slowly.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> Would it be a good answer to poll ten times a second? <em>Show an answer</em></summary>
+  <p>Each of the 256 shards would be polled ten times a second. That is 2,560 readings per second, day and night, and most of them would find nothing. Events could still be a tenth of a second late, and whenever the database is slow, they would be late by as much.</p>
+</details>
+<p>
+  The service looks ahead instead.
+  Each poll also returns what comes due within the next two seconds.
+  The server keeps these events in its memory, in the <strong>backlog</strong>, and starts each one at its time.
+</p>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 304" style="min-width:860px" role="img" aria-label="A poll finds an event about two seconds before it is due. The event waits in memory and is sent at its time.">
+      <defs>
+        <marker id="arrow14" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
+        </marker>
+      </defs>
+      <text class="h" x="20" y="62" text-anchor="start">Polls of</text>
+      <text class="h" x="20" y="80" text-anchor="start">one shard</text>
+      <text class="h" x="20" y="172" text-anchor="start">Kept in</text>
+      <text class="h" x="20" y="190" text-anchor="start">memory</text>
+      <text class="h" x="20" y="262" text-anchor="start">Sent</text>
+      <path class="grid" d="M120 70H1050"/>
+      <path class="grid" d="M120 180H1050"/>
+      <path class="grid" d="M120 256H1050"/>
+      <path class="grid" d="M200 30V290"/>
+      <text class="d" x="200" y="24" text-anchor="middle">12:59:58</text>
+      <path class="grid" d="M440 30V290"/>
+      <text class="d" x="440" y="24" text-anchor="middle">12:59:59</text>
+      <path class="grid" d="M680 30V290"/>
+      <text class="d" x="680" y="24" text-anchor="middle">13:00:00</text>
+      <path class="grid" d="M920 30V290"/>
+      <text class="d" x="920" y="24" text-anchor="middle">13:00:01</text>
+      <rect class="task" x="170" y="54" width="60" height="32" rx="16"/>
+      <text class="d" x="200" y="75" text-anchor="middle">poll</text>
+      <rect class="task" x="420" y="54" width="60" height="32" rx="16"/>
+      <text class="d" x="450" y="75" text-anchor="middle">poll</text>
+      <rect class="task" x="655" y="54" width="60" height="32" rx="16"/>
+      <text class="d" x="685" y="75" text-anchor="middle">poll</text>
+      <rect class="task" x="900" y="54" width="60" height="32" rx="16"/>
+      <text class="d" x="930" y="75" text-anchor="middle">poll</text>
+      <path class="w" d="M230 70C300 70 320 100 330 160" marker-end="url(#arrow14)"/>
+      <text class="d" x="340" y="120" text-anchor="start">finds an event due at 13:00:00</text>
+      <rect class="mem" x="310" y="164" width="366" height="34" rx="6"/>
+      <text class="d" x="326" y="186" text-anchor="start">waits here until its time</text>
+      <path class="w" d="M680 198V240" marker-end="url(#arrow14)"/>
+      <rect class="task" x="652" y="242" width="56" height="30" rx="15"/>
+      <text class="d" x="680" y="262" text-anchor="middle">POST</text>
+      <text class="d" x="722" y="262" text-anchor="start">starts without waiting for a poll</text>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Work of the server</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-mem"/></svg>Kept in memory, lost in a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Way of the event</li>
+  </ul>
+  <figcaption>An event that is due at 13:00:00. The poll at 13:00:00 comes too late to start it on time, and does not have to.</figcaption>
+</figure>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 462" style="min-width:860px" role="img" aria-label="The picture so far with a backlog beside the dispatcher, where events wait for their time.">
+      <defs>
+        <marker id="pa8" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--data)"/>
+        </marker>
+        <marker id="pw8" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
+        </marker>
+      </defs>
+      <rect class="srv" x="234" y="8" width="650" height="200" rx="12"/>
+      <rect class="srv" x="222" y="19" width="650" height="200" rx="12"/>
+      <rect class="srv" x="210" y="30" width="650" height="200" rx="12"/>
+      <text class="t" x="228" y="57" text-anchor="start">Three servers, all the same</text>
+      <rect class="ext" x="20" y="100" width="110" height="44" rx="0"/>
+      <text class="t" x="75" y="127" text-anchor="middle">Caller</text>
+      <rect class="ext" x="945" y="100" width="115" height="44" rx="0"/>
+      <text class="t" x="1002" y="127" text-anchor="middle">Target</text>
+      <text class="d" x="170" y="112" text-anchor="middle">1 schedule</text>
+      <path class="w" d="M130 122H338" marker-end="url(#pw8)"/>
+      <rect class="task" x="340" y="101" width="80" height="42" rx="21"/>
+      <text class="h" x="380" y="127" text-anchor="middle">API</text>
+      <rect class="task" x="500" y="101" width="120" height="42" rx="21"/>
+      <text class="h" x="560" y="127" text-anchor="middle">Dispatcher</text>
+      <rect class="new" x="494" y="34" width="132" height="48" rx="9"/>
+      <rect class="mem" x="500" y="40" width="120" height="36" rx="3"/>
+      <text class="h" x="560" y="63" text-anchor="middle">Backlog</text>
+      <path class="w" d="M535 101V79" marker-end="url(#pw8)"/>
+      <path class="w" d="M585 76V98" marker-end="url(#pw8)"/>
+      <path class="w" d="M620 122H943" marker-end="url(#pw8)"/>
+      <text class="d" x="914" y="112" text-anchor="middle">5 event</text>
+      <path class="data" d="M210 296A350.0 11 0 0 1 910 296V439A350.0 11 0 0 1 210 439Z"/>
+      <path class="data" style="fill:none" d="M210 296A350.0 11 0 0 0 910 296"/>
+      <text class="t" x="226" y="328" text-anchor="start">Table</text>
+      <path class="rec" d="M290 322H460L470 332V428H290Z"/>
+      <path class="rec" style="fill:none" d="M460 322V332H470"/>
+      <text class="h" x="302" y="344" text-anchor="start">Schedule</text>
+      <text class="d" x="302" y="364" text-anchor="start">reminder-17</text>
+      <text class="d" x="302" y="382" text-anchor="start">due at 13:00</text>
+      <text class="d" x="302" y="403" text-anchor="start">claimed until 13:00:30</text>
+      <path class="rec" d="M545 322H725L735 332V428H545Z"/>
+      <path class="rec" style="fill:none" d="M725 322V332H735"/>
+      <text class="h" x="557" y="344" text-anchor="start">Due index</text>
+      <text class="d" x="557" y="364" text-anchor="start">by due time:</text>
+      <text class="d" x="557" y="382" text-anchor="start">13:00 reminder-17</text>
+      <rect class="cell" x="558" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="572" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="586" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="600" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="614" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="628" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="642" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="656" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="670" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="684" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="698" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="712" y="396" width="11" height="18" rx="2"/>
+      <path class="lease" d="M773 349H877L885 369L877 389H773L765 369Z"/>
+      <text class="h" x="825" y="374" text-anchor="middle">Leases</text>
+      <text class="d" x="825" y="411" text-anchor="middle">one for each shard</text>
+      <path class="w" d="M612 139V256H825V347" marker-end="url(#pw8)"/>
+      <text class="d" x="715" y="250" text-anchor="middle">renew</text>
+      <path class="w" d="M380 143V320" marker-end="url(#pw8)"/>
+      <text class="d" x="390" y="190" text-anchor="start">2 store</text>
+      <path class="w" d="M560 320V145" marker-end="url(#pw8)"/>
+      <text class="d" x="568" y="200" text-anchor="start">3 poll</text>
+      <path class="w" d="M520 143V362H472" marker-end="url(#pw8)"/>
+      <text class="d" x="512" y="192" text-anchor="end">4 claim</text>
+      <text class="d" x="512" y="212" text-anchor="end">6 outcome</text>
+      <path class="auto" d="M470 414H543" marker-end="url(#pa8)"/>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server, one process</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Part of a server</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Table, survives a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-rec"/></svg>Something that the table holds</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Message, to its receiver</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-auto"/></svg>Copied by the database itself</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-mem"/></svg>Kept in memory, lost in a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-lease"/></svg>Leases</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-cell"/></svg>Shard</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-new"/></svg>New in this stage</li>
+  </ul>
+  <figcaption>What is new: the backlog, in the memory of each server. The other servers have one too.</figcaption>
+</figure>
+<p>
+  An event in the backlog has not been claimed, and nothing is written about it.
+  At 13:00:00 the server reads the item once more, claims it and sends the event.
+  So if the caller cancels <code>reminder-17</code> at 12:59:59, the server notices, and sends nothing.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> Stage 1 said that memory is the wrong place for a schedule. A server crashes with 10,000 events in its backlog. What is lost? <em>Show an answer</em></summary>
+  <p>Nothing is lost. The backlog is a copy of what stands in the due index. The other servers find the same events there as soon as they have taken over the shards. The events are up to 22 seconds late.</p>
+  <p>A timer in memory is fine as long as it only makes things faster, and the table can replace it at any time.</p>
+</details>
+<p>
+  This leaves the full minute, when very many events are due at once.
+  In a load test, a single server had 80,000 events due at the same moment.
+  The first one started after 46 milliseconds, and the last one after about 6 seconds.
+  A caller who does not need the exact second can allow a <strong>window</strong>, for example the five minutes after 13:00.
+  The service then picks a moment in it at random, which spreads the events out.
+</p>
+<p>
+  One case is left: an event that is created less than two seconds before its time can be missed by the polls before it.
+  It can then start up to about a second late.
+</p>
+
+<h2 id="slots"><span class="no">Stage 6</span> One slow target, and everybody else</h2>
+<p>
+  While a server waits for an answer, the delivery takes up a connection and some memory.
+  So there is a limit to how many deliveries a server makes at the same time.
+  The permission to make one is a <strong>slot</strong>, and a server has 4,000 of them.
+  An event holds a slot from just before its claim until its outcome is stored.
+  If all slots are in use, the next event has to wait for one.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> One tenant has 4,000 events that are due at 13:00. Their target accepts connections and never answers. What happens to the events of all other tenants on this server? <em>Show an answer</em></summary>
+  <p>The 4,000 deliveries take every slot, and each of them waits for 10 seconds until it is given up. For that time, no other event starts. Then the retries of these events come as well, and the same can happen again.</p>
+  <p>The tenant may not even know that its target hangs, and everybody else is late because of it.</p>
+</details>
+<p>
+  What is added is a share for each tenant, and for each of its targets.
+  One tenant can use 50 of the 4,000 slots, and 10 of them for any one host.
+  If one of its targets hangs, its other targets go on, and so does everybody else.
+  A third limit protects against a host that many tenants use: all of them together can use 1,000 slots for it.
+</p>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 276" style="min-width:860px" role="img" aria-label="Six slots over twelve seconds. Without shares, one tenant fills all of them with deliveries that hang for ten seconds, and the events of the others wait. With a share of two slots, the other four go on with the events of other tenants.">
+      <text class="t red" x="20" y="26" text-anchor="start">PROBLEM</text>
+      <text class="h" x="20" y="48" text-anchor="start">One tenant fills all slots.</text>
+      <path class="grid" d="M80 62V246"/>
+      <text class="d" x="80" y="264" text-anchor="middle">0 s</text>
+      <path class="grid" d="M259 62V246"/>
+      <text class="d" x="259" y="264" text-anchor="middle">5 s</text>
+      <path class="grid" d="M438 62V246"/>
+      <text class="d" x="438" y="264" text-anchor="middle">10 s</text>
+      <text class="d" x="20" y="84" text-anchor="start">slot 1</text>
+      <rect class="hang" x="81" y="70" width="356" height="18" rx="3"/>
+      <rect class="quick" x="439" y="70" width="29" height="18" rx="3"/>
+      <rect class="quick" x="475" y="70" width="29" height="18" rx="3"/>
+      <text class="d" x="20" y="108" text-anchor="start">slot 2</text>
+      <rect class="hang" x="81" y="94" width="356" height="18" rx="3"/>
+      <rect class="quick" x="439" y="94" width="29" height="18" rx="3"/>
+      <rect class="quick" x="475" y="94" width="29" height="18" rx="3"/>
+      <text class="d" x="20" y="132" text-anchor="start">slot 3</text>
+      <rect class="hang" x="81" y="118" width="356" height="18" rx="3"/>
+      <rect class="quick" x="439" y="118" width="29" height="18" rx="3"/>
+      <rect class="quick" x="475" y="118" width="29" height="18" rx="3"/>
+      <text class="d" x="20" y="156" text-anchor="start">slot 4</text>
+      <rect class="hang" x="81" y="142" width="356" height="18" rx="3"/>
+      <rect class="quick" x="439" y="142" width="29" height="18" rx="3"/>
+      <rect class="quick" x="475" y="142" width="29" height="18" rx="3"/>
+      <text class="d" x="20" y="180" text-anchor="start">slot 5</text>
+      <rect class="hang" x="81" y="166" width="356" height="18" rx="3"/>
+      <rect class="quick" x="439" y="166" width="29" height="18" rx="3"/>
+      <rect class="quick" x="475" y="166" width="29" height="18" rx="3"/>
+      <text class="d" x="20" y="204" text-anchor="start">slot 6</text>
+      <rect class="hang" x="81" y="190" width="356" height="18" rx="3"/>
+      <rect class="quick" x="439" y="190" width="29" height="18" rx="3"/>
+      <rect class="quick" x="475" y="190" width="29" height="18" rx="3"/>
+      <text class="d" x="20" y="233" text-anchor="start">others</text>
+      <rect class="stay" x="81" y="220" width="356" height="18" rx="3"/>
+      <text class="d" x="259" y="234" text-anchor="middle">wait for 10 seconds</text>
+      <text class="t" x="560" y="26" text-anchor="start">WITH A SHARE FOR EACH</text>
+      <text class="h" x="560" y="48" text-anchor="start">The other tenants go on.</text>
+      <path class="grid" d="M620 62V246"/>
+      <text class="d" x="620" y="264" text-anchor="middle">0 s</text>
+      <path class="grid" d="M799 62V246"/>
+      <text class="d" x="799" y="264" text-anchor="middle">5 s</text>
+      <path class="grid" d="M978 62V246"/>
+      <text class="d" x="978" y="264" text-anchor="middle">10 s</text>
+      <text class="d" x="560" y="84" text-anchor="start">slot 1</text>
+      <rect class="hang" x="621" y="70" width="356" height="18" rx="3"/>
+      <rect class="hang" x="980" y="70" width="69" height="18" rx="3"/>
+      <text class="d" x="560" y="108" text-anchor="start">slot 2</text>
+      <rect class="hang" x="621" y="94" width="356" height="18" rx="3"/>
+      <rect class="hang" x="980" y="94" width="69" height="18" rx="3"/>
+      <text class="d" x="560" y="132" text-anchor="start">slot 3</text>
+      <rect class="quick" x="621" y="118" width="29" height="18" rx="3"/>
+      <rect class="quick" x="657" y="118" width="29" height="18" rx="3"/>
+      <rect class="quick" x="693" y="118" width="29" height="18" rx="3"/>
+      <rect class="quick" x="729" y="118" width="29" height="18" rx="3"/>
+      <rect class="quick" x="764" y="118" width="29" height="18" rx="3"/>
+      <rect class="quick" x="800" y="118" width="29" height="18" rx="3"/>
+      <rect class="quick" x="836" y="118" width="29" height="18" rx="3"/>
+      <rect class="quick" x="872" y="118" width="29" height="18" rx="3"/>
+      <rect class="quick" x="908" y="118" width="29" height="18" rx="3"/>
+      <rect class="quick" x="943" y="118" width="29" height="18" rx="3"/>
+      <rect class="quick" x="979" y="118" width="29" height="18" rx="3"/>
+      <rect class="quick" x="1015" y="118" width="29" height="18" rx="3"/>
+      <text class="d" x="560" y="156" text-anchor="start">slot 4</text>
+      <rect class="quick" x="621" y="142" width="29" height="18" rx="3"/>
+      <rect class="quick" x="657" y="142" width="29" height="18" rx="3"/>
+      <rect class="quick" x="693" y="142" width="29" height="18" rx="3"/>
+      <rect class="quick" x="729" y="142" width="29" height="18" rx="3"/>
+      <rect class="quick" x="764" y="142" width="29" height="18" rx="3"/>
+      <rect class="quick" x="800" y="142" width="29" height="18" rx="3"/>
+      <rect class="quick" x="836" y="142" width="29" height="18" rx="3"/>
+      <rect class="quick" x="872" y="142" width="29" height="18" rx="3"/>
+      <rect class="quick" x="908" y="142" width="29" height="18" rx="3"/>
+      <rect class="quick" x="943" y="142" width="29" height="18" rx="3"/>
+      <rect class="quick" x="979" y="142" width="29" height="18" rx="3"/>
+      <rect class="quick" x="1015" y="142" width="29" height="18" rx="3"/>
+      <text class="d" x="560" y="180" text-anchor="start">slot 5</text>
+      <rect class="quick" x="621" y="166" width="29" height="18" rx="3"/>
+      <rect class="quick" x="657" y="166" width="29" height="18" rx="3"/>
+      <rect class="quick" x="693" y="166" width="29" height="18" rx="3"/>
+      <rect class="quick" x="729" y="166" width="29" height="18" rx="3"/>
+      <rect class="quick" x="764" y="166" width="29" height="18" rx="3"/>
+      <rect class="quick" x="800" y="166" width="29" height="18" rx="3"/>
+      <rect class="quick" x="836" y="166" width="29" height="18" rx="3"/>
+      <rect class="quick" x="872" y="166" width="29" height="18" rx="3"/>
+      <rect class="quick" x="908" y="166" width="29" height="18" rx="3"/>
+      <rect class="quick" x="943" y="166" width="29" height="18" rx="3"/>
+      <rect class="quick" x="979" y="166" width="29" height="18" rx="3"/>
+      <rect class="quick" x="1015" y="166" width="29" height="18" rx="3"/>
+      <text class="d" x="560" y="204" text-anchor="start">slot 6</text>
+      <rect class="quick" x="621" y="190" width="29" height="18" rx="3"/>
+      <rect class="quick" x="657" y="190" width="29" height="18" rx="3"/>
+      <rect class="quick" x="693" y="190" width="29" height="18" rx="3"/>
+      <rect class="quick" x="729" y="190" width="29" height="18" rx="3"/>
+      <rect class="quick" x="764" y="190" width="29" height="18" rx="3"/>
+      <rect class="quick" x="800" y="190" width="29" height="18" rx="3"/>
+      <rect class="quick" x="836" y="190" width="29" height="18" rx="3"/>
+      <rect class="quick" x="872" y="190" width="29" height="18" rx="3"/>
+      <rect class="quick" x="908" y="190" width="29" height="18" rx="3"/>
+      <rect class="quick" x="943" y="190" width="29" height="18" rx="3"/>
+      <rect class="quick" x="979" y="190" width="29" height="18" rx="3"/>
+      <rect class="quick" x="1015" y="190" width="29" height="18" rx="3"/>
+      <text class="d" x="560" y="233" text-anchor="start">others</text>
+      <text class="d" x="799" y="234" text-anchor="middle">nobody waits</text>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-hang"/></svg>Delivery to a target that does not answer</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-quick"/></svg>Delivery of another tenant</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-stay"/></svg>Event that waits for a slot</li>
+  </ul>
+  <figcaption>A server with only six slots, to keep the drawing small. On the right, a tenant can have two of them.</figcaption>
+</figure>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 326" style="min-width:860px" role="img" aria-label="The delivery slots of a server, with the limits for each tenant, each target host of a tenant, and each host over all tenants.">
+      <rect class="srv" x="40" y="20" width="1000" height="290" rx="12"/>
+      <text class="t" x="60" y="48" text-anchor="start">4,000 delivery slots of one server</text>
+      <rect class="zone" x="70" y="70" width="560" height="170" rx="10"/>
+      <text class="h" x="88" y="96" text-anchor="start">Tenant A</text>
+      <text class="d" x="160" y="96" text-anchor="start">at most 50 slots</text>
+      <rect class="ext" x="90" y="114" width="250" height="84" rx="6"/>
+      <text class="m" x="106" y="138" text-anchor="start">slow.example</text>
+      <text class="d" x="106" y="160" text-anchor="start">at most 10 slots for this tenant</text>
+      <rect class="ext" x="360" y="114" width="250" height="84" rx="6"/>
+      <text class="m" x="376" y="138" text-anchor="start">shop.example</text>
+      <text class="d" x="376" y="160" text-anchor="start">at most 10 slots for this tenant</text>
+      <rect class="zone" x="660" y="70" width="350" height="170" rx="10"/>
+      <text class="h" x="678" y="96" text-anchor="start">Tenant B</text>
+      <text class="d" x="750" y="96" text-anchor="start">at most 50 slots</text>
+      <rect class="ext" x="680" y="114" width="310" height="84" rx="6"/>
+      <text class="m" x="696" y="138" text-anchor="start">shop.example</text>
+      <text class="d" x="696" y="160" text-anchor="start">at most 10 slots for this tenant</text>
+      <path class="tie" d="M590 200V262H760V200"/>
+      <text class="h" x="675" y="286" text-anchor="middle">shop.example, for all tenants together: at most 1,000 slots</text>
+      <rect class="slot" x="106" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="128" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="150" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="172" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="194" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="216" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="238" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="260" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="282" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="304" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="376" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="398" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="420" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="696" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="718" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="740" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="762" y="172" width="16" height="14" rx="3"/>
+      <rect class="slot" x="784" y="172" width="16" height="14" rx="3"/>
+      <text class="d" x="88" y="224" text-anchor="start">slow.example is at its limit. The other events of tenant A still start.</text>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server, with all its slots</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-zone"/></svg>Slots of one tenant</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Slots of that tenant for one target host</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-slot"/></svg>Slot in use, by one delivery</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-tie"/></svg>Counted together</li>
+  </ul>
+  <figcaption>The limits for the whole server, each tenant, each target and each host.</figcaption>
+</figure>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 462" style="min-width:860px" role="img" aria-label="The picture so far with slots between the dispatcher and the target.">
+      <defs>
+        <marker id="pa9" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--data)"/>
+        </marker>
+        <marker id="pw9" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
+        </marker>
+      </defs>
+      <rect class="srv" x="234" y="8" width="650" height="200" rx="12"/>
+      <rect class="srv" x="222" y="19" width="650" height="200" rx="12"/>
+      <rect class="srv" x="210" y="30" width="650" height="200" rx="12"/>
+      <text class="t" x="228" y="57" text-anchor="start">Three servers, all the same</text>
+      <rect class="ext" x="20" y="100" width="110" height="44" rx="0"/>
+      <text class="t" x="75" y="127" text-anchor="middle">Caller</text>
+      <rect class="ext" x="945" y="100" width="115" height="44" rx="0"/>
+      <text class="t" x="1002" y="127" text-anchor="middle">Target</text>
+      <text class="d" x="170" y="112" text-anchor="middle">1 schedule</text>
+      <path class="w" d="M130 122H338" marker-end="url(#pw9)"/>
+      <rect class="task" x="340" y="101" width="80" height="42" rx="21"/>
+      <text class="h" x="380" y="127" text-anchor="middle">API</text>
+      <rect class="task" x="500" y="101" width="120" height="42" rx="21"/>
+      <text class="h" x="560" y="127" text-anchor="middle">Dispatcher</text>
+      <rect class="mem" x="500" y="40" width="120" height="36" rx="3"/>
+      <text class="h" x="560" y="63" text-anchor="middle">Backlog</text>
+      <path class="w" d="M535 101V79" marker-end="url(#pw9)"/>
+      <path class="w" d="M585 76V98" marker-end="url(#pw9)"/>
+      <rect class="new" x="650" y="92" width="92" height="76" rx="9"/>
+      <path class="w" d="M620 122H652" marker-end="url(#pw9)"/>
+      <rect class="slot" x="658" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="674" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="690" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="706" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="722" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="658" y="124" width="12" height="12" rx="2"/>
+      <rect class="slot" x="674" y="124" width="12" height="12" rx="2"/>
+      <rect class="slot" x="690" y="124" width="12" height="12" rx="2"/>
+      <rect class="slot" x="706" y="124" width="12" height="12" rx="2"/>
+      <rect class="slot" x="722" y="124" width="12" height="12" rx="2"/>
+      <text class="d" x="696" y="158" text-anchor="middle">Slots</text>
+      <path class="w" d="M738 122H943" marker-end="url(#pw9)"/>
+      <text class="d" x="914" y="112" text-anchor="middle">5 event</text>
+      <path class="data" d="M210 296A350.0 11 0 0 1 910 296V439A350.0 11 0 0 1 210 439Z"/>
+      <path class="data" style="fill:none" d="M210 296A350.0 11 0 0 0 910 296"/>
+      <text class="t" x="226" y="328" text-anchor="start">Table</text>
+      <path class="rec" d="M290 322H460L470 332V428H290Z"/>
+      <path class="rec" style="fill:none" d="M460 322V332H470"/>
+      <text class="h" x="302" y="344" text-anchor="start">Schedule</text>
+      <text class="d" x="302" y="364" text-anchor="start">reminder-17</text>
+      <text class="d" x="302" y="382" text-anchor="start">due at 13:00</text>
+      <text class="d" x="302" y="403" text-anchor="start">claimed until 13:00:30</text>
+      <path class="rec" d="M545 322H725L735 332V428H545Z"/>
+      <path class="rec" style="fill:none" d="M725 322V332H735"/>
+      <text class="h" x="557" y="344" text-anchor="start">Due index</text>
+      <text class="d" x="557" y="364" text-anchor="start">by due time:</text>
+      <text class="d" x="557" y="382" text-anchor="start">13:00 reminder-17</text>
+      <rect class="cell" x="558" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="572" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="586" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="600" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="614" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="628" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="642" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="656" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="670" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="684" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="698" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="712" y="396" width="11" height="18" rx="2"/>
+      <path class="lease" d="M773 349H877L885 369L877 389H773L765 369Z"/>
+      <text class="h" x="825" y="374" text-anchor="middle">Leases</text>
+      <text class="d" x="825" y="411" text-anchor="middle">one for each shard</text>
+      <path class="w" d="M612 139V256H825V347" marker-end="url(#pw9)"/>
+      <text class="d" x="715" y="250" text-anchor="middle">renew</text>
+      <path class="w" d="M380 143V320" marker-end="url(#pw9)"/>
+      <text class="d" x="390" y="190" text-anchor="start">2 store</text>
+      <path class="w" d="M560 320V145" marker-end="url(#pw9)"/>
+      <text class="d" x="568" y="200" text-anchor="start">3 poll</text>
+      <path class="w" d="M520 143V362H472" marker-end="url(#pw9)"/>
+      <text class="d" x="512" y="192" text-anchor="end">4 claim</text>
+      <text class="d" x="512" y="212" text-anchor="end">6 outcome</text>
+      <path class="auto" d="M470 414H543" marker-end="url(#pa9)"/>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server, one process</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Part of a server</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Table, survives a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-rec"/></svg>Something that the table holds</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Message, to its receiver</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-auto"/></svg>Copied by the database itself</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-mem"/></svg>Kept in memory, lost in a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-slot"/></svg>Delivery slot</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-lease"/></svg>Leases</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-cell"/></svg>Shard</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-new"/></svg>New in this stage</li>
+  </ul>
+  <figcaption>What is new: an event needs a slot before it is claimed and sent.</figcaption>
+</figure>
+<p>
+  When a slot becomes free, the tenants whose events are waiting take turns, so a tenant with ten events does not wait behind one with ten thousand.
+  The waiting events stay in the due index, and polls read past them, so they do not hide what comes after them.
+</p>
+<p>
+  The shares have a limit of their own: they protect against one tenant, or a few.
+  If many tenants have targets that hang at the same time, they can still use up all slots together, and then everybody’s events are late.
+  <a href="governance/decisions/delivery-slots.md">The record on slots</a> says how many it takes, and what could be done.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> <code>acme</code> has 3,000 events for 13:00, all for one host that answers within 0.2 seconds. Three servers share them evenly. When does the last one start? <em>Show an answer</em></summary>
+  <p>On each server, 10 slots can serve this host, and each slot makes 5 deliveries per second. That is 50 per second for a server and 150 for all three, so the last event starts after about 20 seconds.</p>
+  <p>This is the price of the protection, and the tenant that sends so much at one moment pays it. It can allow a window, or an operator can raise the limit if the host can take more.</p>
+</details>
+<table class="item">
+  <caption>The item, with the host of the target</caption>
+  <tbody>
+    <tr><th>name</th><td>tenant <code>acme</code>, schedule <code>reminder-17</code></td></tr>
+    <tr><th>what was asked for</th><td>at 13:00, send the text to <code>https://shop.example/reminders</code></td></tr>
+    <tr class="add"><th>host <span class="tag">new</span></th><td><code>shop.example</code>. The due index has it too, so a server can apply the limits before it reads the item.</td></tr>
+    <tr><th>due time, shard, state</th><td>as before</td></tr>
+  </tbody>
+</table>
+<p class="watch"><strong>See it run:</strong> the guides “a target never answers” and “a tenant sends far too much” on the <a href="https://david-mcneil.github.io/cron-service/try-it.html">try-it page</a>.</p>
+
+<h2 id="recurring"><span class="no">Stage 7</span> Schedules that repeat</h2>
+<p>
+  Many jobs should happen again and again.
+  <code>acme</code> wants the prices in its shop updated every five minutes, and a report every weekday at 9:00.
+  A schedule can therefore have a rule in place of a time, such as <code>rate(5 minutes)</code> or <code>cron(0 9 ? * MON-FRI *)</code>.
+  Each time that the rule gives is a <strong>run</strong>, with an event of its own.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> When the run of 13:00 is over, something has to make sure that the one of 13:05 comes. What is the danger if that is a step of its own? <em>Show an answer</em></summary>
+  <p>It is the danger of stage 1 again. If the server crashes between the two steps, the run of 13:00 is stored as delivered, and nothing will ever be due again. The series ends, and nobody is told.</p>
+</details>
+<p>
+  So it is one write.
+  The one that stores the outcome of a run also sets the due time of the next, and the schedule is back in the due index.
+  Again, the service needs no new part for this.
+</p>
+<p>
+  There is one item for the whole schedule, and it can have only one claim.
+  Therefore two runs of a schedule never overlap.
+  If a run is still being retried when the next one is due, the retries stop, and the run counts as failed.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> The service cannot run from 13:08 to 13:32, and a schedule runs every five minutes. How many events should it send when it is back? <em>Show an answer</em></summary>
+  <p>Five runs were missed: 13:10, 13:15, 13:20, 13:25 and 13:30. The service sends one event, for the latest, and counts the four others as left out. Updating the prices five times in a row would help nobody.</p>
+  <p>It also protects everybody else. After an hour without the service, every such schedule would otherwise send twelve events at once, in the very moment in which the service has the most to do.</p>
+</details>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 246" style="min-width:860px" role="img" aria-label="A schedule that runs every five minutes. The run of 13:05 fails once and is retried. The service is down from 13:08 to 13:32. Then the run of 13:30 is sent, and the four before it are left out.">
+      <rect class="down" x="322" y="30" width="612" height="126" rx="6"/>
+      <text class="d red" x="628" y="24" text-anchor="middle">the service is down from 13:08 to 13:32</text>
+      <text class="h" x="10" y="76" text-anchor="start">Runs</text>
+      <path class="grid" d="M118 96V146"/>
+      <text class="d" x="118" y="174" text-anchor="middle">13:00</text>
+      <path class="grid" d="M246 96V146"/>
+      <text class="d" x="246" y="174" text-anchor="middle">13:05</text>
+      <path class="grid" d="M373 96V146"/>
+      <text class="d" x="373" y="174" text-anchor="middle">13:10</text>
+      <path class="grid" d="M500 96V146"/>
+      <text class="d" x="500" y="174" text-anchor="middle">13:15</text>
+      <path class="grid" d="M628 96V146"/>
+      <text class="d" x="628" y="174" text-anchor="middle">13:20</text>
+      <path class="grid" d="M756 96V146"/>
+      <text class="d" x="756" y="174" text-anchor="middle">13:25</text>
+      <path class="grid" d="M883 96V146"/>
+      <text class="d" x="883" y="174" text-anchor="middle">13:30</text>
+      <path class="grid" d="M1010 96V146"/>
+      <text class="d" x="1010" y="174" text-anchor="middle">13:35</text>
+      <path class="grid" d="M118 120H1036"/>
+      <rect class="task" x="104" y="56" width="28" height="28" rx="14"/>
+      <rect class="task" x="996" y="56" width="28" height="28" rx="14"/>
+      <rect class="bad" x="232" y="56" width="28" height="28" rx="14"/>
+      <rect class="task" x="266" y="56" width="28" height="28" rx="14"/>
+      <text class="d" x="262" y="46" text-anchor="middle">retry</text>
+      <rect class="missed" x="362" y="59" width="22" height="22" rx="11"/>
+      <rect class="missed" x="489" y="59" width="22" height="22" rx="11"/>
+      <rect class="missed" x="617" y="59" width="22" height="22" rx="11"/>
+      <rect class="missed" x="745" y="59" width="22" height="22" rx="11"/>
+      <rect class="task" x="920" y="56" width="28" height="28" rx="14"/>
+      <text class="d" x="938" y="24" text-anchor="start">run of 13:30</text>
+      <text class="h" x="10" y="214" text-anchor="start">Due time</text>
+      <text class="h" x="10" y="232" text-anchor="start">in the item</text>
+      <rect class="stay" x="120" y="206" width="124" height="24" rx="3"/>
+      <text class="d" x="182" y="223" text-anchor="middle">13:05</text>
+      <rect class="stay" x="248" y="206" width="684" height="24" rx="3"/>
+      <text class="d" x="590" y="223" text-anchor="middle">13:10</text>
+      <rect class="stay" x="936" y="206" width="72" height="24" rx="3"/>
+      <text class="d" x="972" y="223" text-anchor="middle">13:35</text>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Attempt that is accepted</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-stay"/></svg>Due time that the item has, until the next run</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-bad"/></svg>Attempt that fails</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-down"/></svg>The service is down</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-missed"/></svg>Run that is left out</li>
+  </ul>
+  <figcaption>A run that is left out is counted in the metrics and the logs.</figcaption>
+</figure>
+
+<h2 id="protection"><span class="no">Stage 8</span> Callers who mean harm</h2>
+<p>
+  So far, everybody wanted the service to work.
+  But a caller chooses how much it sends, and also which address the service calls, from inside its own private network.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> You have an API key for this service and want to do harm. Which URLs would you try as a target? <em>Show an answer</em></summary>
+  <p>The best one is probably <code>http://169.254.169.254/</code>. On AWS, a server finds its own credentials at this address, and nobody outside the server can reach it. Next come the addresses of other systems in the private network, such as an admin page without a password.</p>
+  <p>You could also choose the URL of somebody you dislike, and have thousands of requests sent there that seem to come from this service.</p>
+</details>
+<p>Most of what is added here are checks, before anything is stored and again before an event is sent.</p>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 462" style="min-width:860px" role="img" aria-label="The picture so far with checks before the API, a check of the address and a signature before the target, and the API keys, targets and blocked hosts in the table.">
+      <defs>
+        <marker id="pa10" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--data)"/>
+        </marker>
+        <marker id="pw10" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
+        </marker>
+      </defs>
+      <rect class="srv" x="234" y="8" width="650" height="200" rx="12"/>
+      <rect class="srv" x="222" y="19" width="650" height="200" rx="12"/>
+      <rect class="srv" x="210" y="30" width="650" height="200" rx="12"/>
+      <text class="t" x="228" y="57" text-anchor="start">Three servers, all the same</text>
+      <rect class="ext" x="20" y="100" width="110" height="44" rx="0"/>
+      <text class="t" x="75" y="127" text-anchor="middle">Caller</text>
+      <rect class="ext" x="945" y="100" width="115" height="44" rx="0"/>
+      <text class="t" x="1002" y="127" text-anchor="middle">Target</text>
+      <text class="d" x="170" y="112" text-anchor="middle">1 schedule</text>
+      <rect class="new" x="222" y="94" width="96" height="56" rx="9"/>
+      <path class="w" d="M130 122H226" marker-end="url(#pw10)"/>
+      <path class="check" d="M228 100H300L312 122L300 144H228Z"/>
+      <text class="h" x="265" y="127" text-anchor="middle">Checks</text>
+      <path class="w" d="M312 122H338" marker-end="url(#pw10)"/>
+      <rect class="task" x="340" y="101" width="80" height="42" rx="21"/>
+      <text class="h" x="380" y="127" text-anchor="middle">API</text>
+      <rect class="task" x="500" y="101" width="120" height="42" rx="21"/>
+      <text class="h" x="560" y="127" text-anchor="middle">Dispatcher</text>
+      <rect class="mem" x="500" y="40" width="120" height="36" rx="3"/>
+      <text class="h" x="560" y="63" text-anchor="middle">Backlog</text>
+      <path class="w" d="M535 101V79" marker-end="url(#pw10)"/>
+      <path class="w" d="M585 76V98" marker-end="url(#pw10)"/>
+      <path class="w" d="M620 122H652" marker-end="url(#pw10)"/>
+      <rect class="slot" x="658" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="674" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="690" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="706" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="722" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="658" y="124" width="12" height="12" rx="2"/>
+      <rect class="slot" x="674" y="124" width="12" height="12" rx="2"/>
+      <rect class="slot" x="690" y="124" width="12" height="12" rx="2"/>
+      <rect class="slot" x="706" y="124" width="12" height="12" rx="2"/>
+      <rect class="slot" x="722" y="124" width="12" height="12" rx="2"/>
+      <text class="d" x="696" y="158" text-anchor="middle">Slots</text>
+      <rect class="new" x="758" y="94" width="96" height="56" rx="9"/>
+      <path class="w" d="M738 122H762" marker-end="url(#pw10)"/>
+      <path class="check" d="M764 100H836L848 122L836 144H764Z"/>
+      <text class="d" x="800" y="119" text-anchor="middle">Address,</text>
+      <text class="d" x="800" y="135" text-anchor="middle">signature</text>
+      <path class="w" d="M848 122H943" marker-end="url(#pw10)"/>
+      <text class="d" x="914" y="112" text-anchor="middle">5 event</text>
+      <path class="data" d="M210 296A425.0 11 0 0 1 1060 296V439A425.0 11 0 0 1 210 439Z"/>
+      <path class="data" style="fill:none" d="M210 296A425.0 11 0 0 0 1060 296"/>
+      <text class="t" x="226" y="328" text-anchor="start">Table</text>
+      <path class="rec" d="M290 322H460L470 332V428H290Z"/>
+      <path class="rec" style="fill:none" d="M460 322V332H470"/>
+      <text class="h" x="302" y="344" text-anchor="start">Schedule</text>
+      <text class="d" x="302" y="364" text-anchor="start">reminder-17</text>
+      <text class="d" x="302" y="382" text-anchor="start">due at 13:00</text>
+      <text class="d" x="302" y="403" text-anchor="start">claimed until 13:00:30</text>
+      <path class="rec" d="M545 322H725L735 332V428H545Z"/>
+      <path class="rec" style="fill:none" d="M725 322V332H735"/>
+      <text class="h" x="557" y="344" text-anchor="start">Due index</text>
+      <text class="d" x="557" y="364" text-anchor="start">by due time:</text>
+      <text class="d" x="557" y="382" text-anchor="start">13:00 reminder-17</text>
+      <rect class="cell" x="558" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="572" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="586" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="600" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="614" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="628" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="642" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="656" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="670" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="684" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="698" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="712" y="396" width="11" height="18" rx="2"/>
+      <path class="lease" d="M773 349H877L885 369L877 389H773L765 369Z"/>
+      <text class="h" x="825" y="374" text-anchor="middle">Leases</text>
+      <text class="d" x="825" y="411" text-anchor="middle">one for each shard</text>
+      <path class="w" d="M612 139V256H825V347" marker-end="url(#pw10)"/>
+      <text class="d" x="715" y="250" text-anchor="middle">renew</text>
+      <rect class="new" x="919" y="316" width="120" height="118" rx="9"/>
+      <path class="rec" d="M925 322H1023L1033 332V428H925Z"/>
+      <path class="rec" style="fill:none" d="M1023 322V332H1033"/>
+      <text class="d" x="937" y="346" text-anchor="start">API keys</text>
+      <text class="d" x="937" y="364" text-anchor="start">targets of</text>
+      <text class="d" x="937" y="382" text-anchor="start">each tenant</text>
+      <text class="d" x="937" y="404" text-anchor="start">blocked hosts</text>
+      <path class="w" d="M380 143V320" marker-end="url(#pw10)"/>
+      <text class="d" x="390" y="190" text-anchor="start">2 store</text>
+      <path class="w" d="M560 320V145" marker-end="url(#pw10)"/>
+      <text class="d" x="568" y="200" text-anchor="start">3 poll</text>
+      <path class="w" d="M520 143V362H472" marker-end="url(#pw10)"/>
+      <text class="d" x="512" y="192" text-anchor="end">4 claim</text>
+      <text class="d" x="512" y="212" text-anchor="end">6 outcome</text>
+      <path class="auto" d="M470 414H543" marker-end="url(#pa10)"/>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server, one process</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Part of a server</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Table, survives a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-rec"/></svg>Something that the table holds</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Message, to its receiver</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-auto"/></svg>Copied by the database itself</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-mem"/></svg>Kept in memory, lost in a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-slot"/></svg>Delivery slot</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-check"/></svg>Check</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-lease"/></svg>Leases</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-cell"/></svg>Shard</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-new"/></svg>New in this stage</li>
+  </ul>
+  <figcaption>What is new: the checks before and after, and what they need to know. An <strong>API key</strong> tells the service which tenant is calling.</figcaption>
+</figure>
+<h3>A caller sends too much</h3>
+<p>
+  A server answers up to 50 requests per second from one tenant, and refuses more with status 429.
+  A tenant can have schedules for at most 10,000 runs in a day.
+  The cheapest checks come first, so a refused request costs next to nothing:
+</p>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 214" style="min-width:860px" role="img" aria-label="A request passes five checks before anything is stored: room on the server, the API key, the limits of the tenant, the content and the address of the target.">
+      <defs>
+        <marker id="arrow15" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
+        </marker>
+        <marker id="arrow15r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--fail)"/>
+        </marker>
+      </defs>
+      <rect class="ext" x="20" y="74" width="120" height="48" rx="0"/>
+      <text class="t" x="80" y="103" text-anchor="middle">Caller</text>
+      <path class="w" d="M140 98H184" marker-end="url(#arrow15)"/>
+      <path class="check" d="M186 62H304L316 98L304 134H186Z"/>
+      <text class="h" x="250" y="92" text-anchor="middle">Room</text>
+      <text class="d" x="250" y="114" text-anchor="middle">on this server?</text>
+      <path class="refuse" d="M250 134V176" marker-end="url(#arrow15r)"/>
+      <text class="m" x="250" y="196" text-anchor="middle">503</text>
+      <path class="w" d="M316 98H334" marker-end="url(#arrow15)"/>
+      <path class="check" d="M336 62H454L466 98L454 134H336Z"/>
+      <text class="h" x="400" y="92" text-anchor="middle">API key</text>
+      <text class="d" x="400" y="114" text-anchor="middle">known?</text>
+      <path class="refuse" d="M400 134V176" marker-end="url(#arrow15r)"/>
+      <text class="m" x="400" y="196" text-anchor="middle">401</text>
+      <path class="w" d="M466 98H484" marker-end="url(#arrow15)"/>
+      <path class="check" d="M486 62H604L616 98L604 134H486Z"/>
+      <text class="h" x="550" y="92" text-anchor="middle">Tenant</text>
+      <text class="d" x="550" y="114" text-anchor="middle">below its limits?</text>
+      <path class="refuse" d="M550 134V176" marker-end="url(#arrow15r)"/>
+      <text class="m" x="550" y="196" text-anchor="middle">429</text>
+      <path class="w" d="M616 98H634" marker-end="url(#arrow15)"/>
+      <path class="check" d="M636 62H754L766 98L754 134H636Z"/>
+      <text class="h" x="700" y="92" text-anchor="middle">Content</text>
+      <text class="d" x="700" y="114" text-anchor="middle">valid? too big?</text>
+      <path class="refuse" d="M700 134V176" marker-end="url(#arrow15r)"/>
+      <text class="m" x="700" y="196" text-anchor="middle">400, 413</text>
+      <path class="w" d="M766 98H784" marker-end="url(#arrow15)"/>
+      <path class="check" d="M786 62H904L916 98L904 134H786Z"/>
+      <text class="h" x="850" y="92" text-anchor="middle">Address</text>
+      <text class="d" x="850" y="114" text-anchor="middle">https and public?</text>
+      <path class="refuse" d="M850 134V176" marker-end="url(#arrow15r)"/>
+      <text class="m" x="850" y="196" text-anchor="middle">400</text>
+      <path class="w" d="M916 98H934" marker-end="url(#arrow15)"/>
+      <path class="data" d="M940 65A60.0 11 0 0 1 1060 65V131A60.0 11 0 0 1 940 131Z"/>
+      <path class="data" style="fill:none" d="M940 65A60.0 11 0 0 0 1060 65"/>
+      <text class="t" x="1000" y="106" text-anchor="middle">Table</text>
+      <text class="d" x="190" y="30" text-anchor="start">The cheapest check comes first. A request that fails one costs no call to the table.</text>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-check"/></svg>Check, done by the server</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Table</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Passed, goes on</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-refuse"/></svg>Refused, with this status code</li>
+  </ul>
   <figcaption>
-    Each column is a shard, and each amber mark is a lease on it.
-    After the crash, the servers that are left divide the shards of B.
-    The first one to notice may take all of them, and the other then takes its share from it at its next renewal.
-    If B comes back or another server is added, it takes shards from those above their quota.
+    What a request has to pass before anything is stored, and the status code if it does not.
+    Not drawn: the check whether the tenant has registered the target, which comes last and reads the table.
   </figcaption>
 </figure>
+<h3>A target inside the network</h3>
+<p>
+  Only <code>https</code> URLs with public addresses are accepted.
+  Redirects are not followed, and the tenant learns only the status code of an answer, never its content.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> The service looks up the host of a new schedule, and it has a public address. Is it then safe to send the event at 13:00? <em>Show an answer</em></summary>
+  <p>No. The owner of the host name can change its address at any time, for example at 12:59, to <code>169.254.169.254</code>.</p>
+  <p>The service therefore checks the address to which it is about to connect, at every attempt, and then connects to exactly this address.</p>
+</details>
+<h3>A target that belongs to somebody else</h3>
+<p>
+  A tenant has to show that a target is its own before it can send events there.
+  The service sends a random code to the URL, and the tenant gives this code back through the API.
+  Only somebody who can read what arrives at the URL can do that.
+</p>
+<h3>Events from somebody else</h3>
+<p>
+  Anybody who knows the URL of the shop could send it a false reminder.
+  So the service signs each request with a secret that only it and the tenant know, and the shop can check the signature.
+</p>
+<p>
+  <a href="#addresses">The details</a> are in the second part of this page, with what these checks cannot do.
+</p>
+<p class="watch"><strong>See it run:</strong> the guide “a tenant uses a new target” on the <a href="https://david-mcneil.github.io/cron-service/try-it.html">try-it page</a>.</p>
+
+<h2 id="together"><span class="no">Stage 9</span> Everything together</h2>
+<p>
+  This is the picture of stage 1 with everything that was added.
+  The numbers show the way of <code>reminder-17</code>.
+</p>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 462" style="min-width:860px" role="img" aria-label="The whole service: checks and API, dispatcher with backlog and slots, and the table with schedules, due index, leases and keys.">
+      <defs>
+        <marker id="pa11" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--data)"/>
+        </marker>
+        <marker id="pw11" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
+        </marker>
+      </defs>
+      <rect class="srv" x="234" y="8" width="650" height="200" rx="12"/>
+      <rect class="srv" x="222" y="19" width="650" height="200" rx="12"/>
+      <rect class="srv" x="210" y="30" width="650" height="200" rx="12"/>
+      <text class="t" x="228" y="57" text-anchor="start">Three servers, all the same</text>
+      <rect class="ext" x="20" y="100" width="110" height="44" rx="0"/>
+      <text class="t" x="75" y="127" text-anchor="middle">Caller</text>
+      <rect class="ext" x="945" y="100" width="115" height="44" rx="0"/>
+      <text class="t" x="1002" y="127" text-anchor="middle">Target</text>
+      <text class="d" x="170" y="112" text-anchor="middle">1 schedule</text>
+      <path class="w" d="M130 122H226" marker-end="url(#pw11)"/>
+      <path class="check" d="M228 100H300L312 122L300 144H228Z"/>
+      <text class="h" x="265" y="127" text-anchor="middle">Checks</text>
+      <path class="w" d="M312 122H338" marker-end="url(#pw11)"/>
+      <rect class="task" x="340" y="101" width="80" height="42" rx="21"/>
+      <text class="h" x="380" y="127" text-anchor="middle">API</text>
+      <rect class="task" x="500" y="101" width="120" height="42" rx="21"/>
+      <text class="h" x="560" y="127" text-anchor="middle">Dispatcher</text>
+      <rect class="mem" x="500" y="40" width="120" height="36" rx="3"/>
+      <text class="h" x="560" y="63" text-anchor="middle">Backlog</text>
+      <path class="w" d="M535 101V79" marker-end="url(#pw11)"/>
+      <path class="w" d="M585 76V98" marker-end="url(#pw11)"/>
+      <path class="w" d="M620 122H652" marker-end="url(#pw11)"/>
+      <rect class="slot" x="658" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="674" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="690" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="706" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="722" y="108" width="12" height="12" rx="2"/>
+      <rect class="slot" x="658" y="124" width="12" height="12" rx="2"/>
+      <rect class="slot" x="674" y="124" width="12" height="12" rx="2"/>
+      <rect class="slot" x="690" y="124" width="12" height="12" rx="2"/>
+      <rect class="slot" x="706" y="124" width="12" height="12" rx="2"/>
+      <rect class="slot" x="722" y="124" width="12" height="12" rx="2"/>
+      <text class="d" x="696" y="158" text-anchor="middle">Slots</text>
+      <path class="w" d="M738 122H762" marker-end="url(#pw11)"/>
+      <path class="check" d="M764 100H836L848 122L836 144H764Z"/>
+      <text class="d" x="800" y="119" text-anchor="middle">Address,</text>
+      <text class="d" x="800" y="135" text-anchor="middle">signature</text>
+      <path class="w" d="M848 122H943" marker-end="url(#pw11)"/>
+      <text class="d" x="914" y="112" text-anchor="middle">5 event</text>
+      <path class="data" d="M210 296A425.0 11 0 0 1 1060 296V439A425.0 11 0 0 1 210 439Z"/>
+      <path class="data" style="fill:none" d="M210 296A425.0 11 0 0 0 1060 296"/>
+      <text class="t" x="226" y="328" text-anchor="start">Table</text>
+      <path class="rec" d="M290 322H460L470 332V428H290Z"/>
+      <path class="rec" style="fill:none" d="M460 322V332H470"/>
+      <text class="h" x="302" y="344" text-anchor="start">Schedule</text>
+      <text class="d" x="302" y="364" text-anchor="start">reminder-17</text>
+      <text class="d" x="302" y="382" text-anchor="start">due at 13:00</text>
+      <text class="d" x="302" y="403" text-anchor="start">claimed until 13:00:30</text>
+      <path class="rec" d="M545 322H725L735 332V428H545Z"/>
+      <path class="rec" style="fill:none" d="M725 322V332H735"/>
+      <text class="h" x="557" y="344" text-anchor="start">Due index</text>
+      <text class="d" x="557" y="364" text-anchor="start">by due time:</text>
+      <text class="d" x="557" y="382" text-anchor="start">13:00 reminder-17</text>
+      <rect class="cell" x="558" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="572" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="586" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="600" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="614" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="628" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="642" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="656" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="670" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="684" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="698" y="396" width="11" height="18" rx="2"/>
+      <rect class="cell" x="712" y="396" width="11" height="18" rx="2"/>
+      <path class="lease" d="M773 349H877L885 369L877 389H773L765 369Z"/>
+      <text class="h" x="825" y="374" text-anchor="middle">Leases</text>
+      <text class="d" x="825" y="411" text-anchor="middle">one for each shard</text>
+      <path class="w" d="M612 139V256H825V347" marker-end="url(#pw11)"/>
+      <text class="d" x="715" y="250" text-anchor="middle">renew</text>
+      <path class="rec" d="M925 322H1023L1033 332V428H925Z"/>
+      <path class="rec" style="fill:none" d="M1023 322V332H1033"/>
+      <text class="d" x="937" y="346" text-anchor="start">API keys</text>
+      <text class="d" x="937" y="364" text-anchor="start">targets of</text>
+      <text class="d" x="937" y="382" text-anchor="start">each tenant</text>
+      <text class="d" x="937" y="404" text-anchor="start">blocked hosts</text>
+      <path class="w" d="M380 143V320" marker-end="url(#pw11)"/>
+      <text class="d" x="390" y="190" text-anchor="start">2 store</text>
+      <path class="w" d="M560 320V145" marker-end="url(#pw11)"/>
+      <text class="d" x="568" y="200" text-anchor="start">3 poll</text>
+      <path class="w" d="M520 143V362H472" marker-end="url(#pw11)"/>
+      <text class="d" x="512" y="192" text-anchor="end">4 claim</text>
+      <text class="d" x="512" y="212" text-anchor="end">6 outcome</text>
+      <path class="auto" d="M470 414H543" marker-end="url(#pa11)"/>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server, one process</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Part of a server</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Table, survives a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-rec"/></svg>Something that the table holds</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Message, to its receiver</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-auto"/></svg>Copied by the database itself</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-mem"/></svg>Kept in memory, lost in a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-slot"/></svg>Delivery slot</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-check"/></svg>Check</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-lease"/></svg>Leases</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-cell"/></svg>Shard</li>
+  </ul>
+  <figcaption>The whole service.</figcaption>
+</figure>
+<div class="scroll">
+  <table style="min-width:720px">
+    <thead>
+      <tr>
+        <th style="width:8%">Step</th>
+        <th style="width:20%">When</th>
+        <th style="width:72%">What happens to <code>reminder-17</code></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td><strong>1</strong></td><td>12:50:00</td><td>The caller sends the schedule to any of the servers. The request passes the checks.</td></tr>
+      <tr><td><strong>2</strong></td><td>12:50:00</td><td>The server stores it, and the database adds it to the due index. Only now does the caller get its answer.</td></tr>
+      <tr><td><strong>3</strong></td><td>12:59:58</td><td>The server with the lease on its shard finds it, and keeps it in the backlog.</td></tr>
+      <tr><td><strong>4</strong></td><td>13:00:00.004</td><td>It is time, and a slot is free. The server reads the item again and claims it.</td></tr>
+      <tr><td><strong>5</strong></td><td>13:00:00.010</td><td>The server checks the address, signs the request and sends the event. The shop answers with status 503.</td></tr>
+      <tr><td><strong>6</strong></td><td>13:00:00.214</td><td>The server stores the failed attempt, with a new due time.</td></tr>
+      <tr><td><strong>3–6</strong></td><td>13:00:00.875</td><td>The server that polls the new shard does the same once more. This time the shop answers with 200, and the schedule is finished.</td></tr>
+    </tbody>
+  </table>
+</div>
+<table class="item">
+  <caption>The item after that, at 13:00:01.082</caption>
+  <tbody>
+    <tr><th>name</th><td>tenant <code>acme</code>, schedule <code>reminder-17</code></td></tr>
+    <tr><th>what was asked for</th><td>at 13:00, send the text to <code>https://shop.example/reminders</code></td></tr>
+    <tr class="add"><th>due time <span class="tag">new</span></th><td>none, so it is no longer in the due index</td></tr>
+    <tr class="add"><th>state <span class="tag">new</span></th><td>delivered</td></tr>
+    <tr class="add"><th>attempts <span class="tag">new</span></th><td>2</td></tr>
+    <tr class="add"><th>kept until <span class="tag">new</span></th><td>a week later</td></tr>
+  </tbody>
+</table>
+<h3>What each part is for</h3>
+<div class="scroll">
+  <table style="min-width:720px">
+    <thead>
+      <tr>
+        <th style="width:24%">Part</th>
+        <th style="width:10%">Stage</th>
+        <th style="width:66%">Without it</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr class="g"><th colspan="3">So that no event is lost</th></tr>
+      <tr><td>Table</td><td>1</td><td>A crash would take the schedules with it.</td></tr>
+      <tr><td>Due index</td><td>1</td><td>A server would have to read every schedule to find what is due.</td></tr>
+      <tr><td>Claim, with conditional writes</td><td>2</td><td>Several servers would send the same event, or nobody would repeat one after a crash.</td></tr>
+      <tr><td>New due time after a failure</td><td>3</td><td>An event would be lost whenever its target is down for a moment.</td></tr>
+      <tr class="g"><th colspan="3">So that events are on time, for everybody</th></tr>
+      <tr><td>Shards and leases</td><td>4</td><td>Every server would do the work of all, and more servers would not help.</td></tr>
+      <tr><td>Backlog</td><td>5</td><td>Events would be up to a second late.</td></tr>
+      <tr><td>Slots and turns</td><td>6</td><td>One slow target could stop the events of everybody.</td></tr>
+      <tr class="g"><th colspan="3">So that nobody can use the service against others</th></tr>
+      <tr><td>Checks and signatures</td><td>8</td><td>Callers could reach the private network, flood strangers, or send false events.</td></tr>
+    </tbody>
+  </table>
+</div>
+<p>
+  The second group can fail without losing an event.
+  If leases overlap, a backlog is gone or the slots are counted from zero after a restart, some events are late, and that is all.
+  This is deliberate. So that nothing is lost, only the parts in the first group have to be right every time.
+</p>
+<h3>Three last questions</h3>
+<p>Everything that you need for these is in the stages above.</p>
+<details class="ask">
+  <summary><strong>Question.</strong> Three servers are running. For about 20 seconds, a third of the events start late, some of them by 20 seconds. Then everything is on time again. What has probably happened, and what does an operator have to do about the events? <em>Show an answer</em></summary>
+  <p>One of the three servers has crashed. Its shards, a third of all, were not polled until its leases had run out and the two others had taken them.</p>
+  <p>For the events, nobody has to do anything. Somebody should start a third server again, because the two that are left now carry the whole load.</p>
+</details>
+<details class="ask">
+  <summary><strong>Question.</strong> The event of <code>reminder-17</code> is on its way when the database stops answering for a minute. What does the shop get? <em>Show an answer</em></summary>
+  <p>It gets the event at 13:00, and answers. The server cannot store the outcome. It tries a few times, and gives up.</p>
+  <p>At 13:00:30 the claim runs out, but without the database nobody can claim anything. When the database is back, a poll finds the schedule, which is still due, and the event is sent a second time. It has the same idempotency key as the first, so the shop can tell.</p>
+</details>
+<details class="ask">
+  <summary><strong>Question.</strong> What does the shop have to do so that its customer gets only one reminder in such a case? <em>Show an answer</em></summary>
+  <p>It has to store the idempotency key in the same step as the fact that the reminder went out, and ignore an event whose key it already knows.</p>
+  <p>If sending the reminder is a call to yet another system, the shop has the same problem as this service had in stage 2, and has to choose between a lost reminder and a repeated one.</p>
+</details>
+<h3>Where to go from here</h3>
+<ul>
+  <li><a href="code-guide.html">Code guide</a>: the same ideas in the source code.</li>
+  <li><a href="scale.html">Scale</a>: how much load the service can take, and what was measured.</li>
+  <li><a href="api.html">API</a>: what callers can do and rely on.</li>
+  <li>
+    Why the numbers and the parts are as they are, and what else was considered:
+    <a href="governance/decisions/at-least-once.md">repeats</a>,
+    <a href="governance/decisions/due-index.md">the due index</a>,
+    <a href="governance/decisions/delivery-slots.md">slots</a>,
+    <a href="governance/decisions/giving-up.md">retries and missed runs</a>,
+    <a href="governance/decisions/shared-fleet.md">one fleet for all tenants</a> and
+    <a href="governance/decisions/signing-secrets.md">signatures</a>.
+  </li>
+</ul>
+
+<h2 id="reference">Reference</h2>
+<p>
+  The stages end here.
+  The rest of the page is for looking things up, and its parts can be read in any order.
+</p>
+
+<h2 id="terms">Terms</h2>
+<p>
+  The code, the logs and the documents use these words with these meanings. The last column says in which stage each of them comes up.
+</p>
+<div class="scroll">
+  <table>
+    <thead>
+      <tr>
+        <th>Term</th>
+        <th>Meaning</th>
+        <th>Stage</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Attempt</td>
+        <td>One request to the target, with its outcome.</td>
+        <td>3</td>
+      </tr>
+      <tr>
+        <td>Backlog</td>
+        <td>The events that a server has found and not started, in its memory.</td>
+        <td>5</td>
+      </tr>
+      <tr>
+        <td>Claim</td>
+        <td>The right of one server to make one attempt, for a limited time.</td>
+        <td>2</td>
+      </tr>
+      <tr>
+        <td>Due time</td>
+        <td>When a server has to look at a schedule next: for a first attempt or a retry. It stays the same during the attempt.</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td>Event</td>
+        <td>The message that a target gets. A repeating schedule has one for each run.</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td>Fire time</td>
+        <td>When an event should be sent for the first time. It lies within the window that the caller allows.</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td>Lease</td>
+        <td>The right of one server to poll one shard, for a limited time.</td>
+        <td>4</td>
+      </tr>
+      <tr>
+        <td>Poll</td>
+        <td>One query for what is due in one shard.</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td>Registered target</td>
+        <td>A URL that a tenant has confirmed with a code that was sent there. It covers the paths below it.</td>
+        <td>8</td>
+      </tr>
+      <tr>
+        <td>Run</td>
+        <td>One time that a rule gives, with all attempts to deliver its event.</td>
+        <td>7</td>
+      </tr>
+      <tr>
+        <td>Schedule</td>
+        <td>What a caller asked for: when, where to and what. One item in the table, whether it runs once or repeats.</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td>Shard</td>
+        <td>One of 256 parts of the due index.</td>
+        <td>4</td>
+      </tr>
+      <tr>
+        <td>Signing secret</td>
+        <td>What the targets of one tenant at one scheme, host and port need to check that an event is genuine.</td>
+        <td>8</td>
+      </tr>
+      <tr>
+        <td>Slot</td>
+        <td>Permission to have one delivery in progress. Requests to the API have slots too.</td>
+        <td>6</td>
+      </tr>
+      <tr>
+        <td>Store</td>
+        <td>The key-value store under the service: DynamoDB, or memory in development.</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td>Target</td>
+        <td>The URL that an event is sent to. For the limits, one tenant’s events to one host count as one target.</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td>Tenant</td>
+        <td>A customer of the service. Its API keys give access to its own schedules only.</td>
+        <td>1</td>
+      </tr>
+      <tr>
+        <td>Window</td>
+        <td>The time in which the caller allows an event to start.</td>
+        <td>5</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<h2 id="example">Example: one event in the table, the logs and the metrics</h2>
+<p>
+  Tenant <code>acme</code> has a schedule <code>reminder-17</code> for 13:00:00.
+  Its target answers the first attempt with status 503, and the second one with 200.
+  This is what you can see of it from outside the program.
+  The times are an example, and the values have the form that they have in the table.
+</p>
+<div class="scroll">
+  <table style="min-width:900px">
+    <thead>
+      <tr>
+        <th style="width:15%">When</th>
+        <th style="width:43%">The item in the table</th>
+        <th style="width:42%">Logs and metrics</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>12:50:00</strong><br>The caller creates it.</td>
+        <td>
+          <code>state</code> is <code>scheduled</code>, and <code>dueAt</code> is 13:00:00.000.
+          <code>progress</code>: <code>{"attempts":0, "last_error":null, "state":{"Scheduled":{"due_at":1798722000000}}}</code>
+        </td>
+        <td>
+          Log: <code>handled a request</code> with the tenant, <code>POST</code>, the path and status 200.
+          <code>cron_api_requests_total</code> grows by one.
+        </td>
+      </tr>
+      <tr>
+        <td><strong>12:59:58</strong><br>A poll finds it.</td>
+        <td>No change. Waiting is not written down.</td>
+        <td>
+          Nothing in the log.
+          <code>cron_waiting</code> is one higher until the event starts.
+        </td>
+      </tr>
+      <tr>
+        <td><strong>13:00:00.004</strong><br>A server claims it for 30 seconds and sends the event.</td>
+        <td>
+          <code>state</code> is <code>delivering</code>, and <code>dueAt</code> stays as it is.
+          The claim runs out at 13:00:30.004.
+          <code>progress</code>: <code>{"attempts":1, "last_error":null, "state":{"Delivering":{"claimed_until":1798722030004, "claim_id":"5f0c…"}}}</code>
+        </td>
+        <td>
+          <code>cron_lateness_seconds</code> counts one event that was 0.004 seconds late.
+          <code>cron_delivery_slots_in_use</code> is one higher until the attempt has ended.
+        </td>
+      </tr>
+      <tr>
+        <td><strong>13:00:00.214</strong><br>The target has answered with 503. The server stores when to try again.</td>
+        <td>
+          <code>state</code> is <code>scheduled</code>, and <code>dueAt</code> is 13:00:00.871.
+          <code>progress</code>: <code>{"attempts":1, "last_error":"the target answered with status 503", "state":{"Scheduled":{"due_at":1798722000871}}}</code>
+        </td>
+        <td>
+          Log: <code>attempted delivery</code> with the tenant, schedule, event ID and host, <code>attempt=1</code>, <code>outcome="retried"</code>, <code>duration_ms=208</code> and the error.
+          <code>cron_attempts_total{outcome="retried"}</code> grows by one.
+        </td>
+      </tr>
+      <tr>
+        <td><strong>13:00:00.875</strong><br>Any server can make the second attempt.</td>
+        <td>
+          <code>state</code> is <code>delivering</code> again, with another <code>claim_id</code> and <code>"attempts":2</code>.
+        </td>
+        <td>
+          <code>cron_lateness_seconds</code> does not change.
+          It counts first attempts only.
+        </td>
+      </tr>
+      <tr>
+        <td><strong>13:00:01.082</strong><br>The target has answered with 200.</td>
+        <td>
+          <code>state</code> is <code>delivered</code>.
+          <code>dueAt</code> is gone, and with it the entry in the due index.
+          <code>expiresAt</code> is a week later.
+          <code>progress</code>: <code>{"attempts":2, "last_error":null, "state":{"Delivered":{"at":1798722001082}}}</code>
+        </td>
+        <td>
+          Log: <code>attempted delivery</code> with <code>attempt=2</code> and <code>outcome="delivered"</code>.
+          <code>cron_attempts_total{outcome="delivered"}</code> grows by one.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<p>
+  The <strong>event ID</strong> ties these together.
+  It is in both log lines, in the answer to <code>GET /schedules/reminder-17</code>, and in the headers that the target received.
+  If a server had crashed after 13:00:00.004, nothing would have been written, and the event would have come due again at 13:00:30.004.
+</p>
+<p>To see the item itself:</p>
+<pre>aws dynamodb get-item --table-name cron-service \
+  --key '{"_pk":{"S":"schedule~acme~reminder-17"},"_sk":{"S":"schedule"}}'</pre>
+<h2 id="details">Details of the stages</h2>
+<h3 id="sharing">Stage 4: how the shards are divided</h3>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1080 452" style="min-width:860px" role="img" aria-label="Callers reach three identical servers through a load balancer. The servers share one DynamoDB table and post events to targets.">
+      <defs>
+        <marker id="arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
+        </marker>
+      </defs>
+      <rect class="zone" x="232" y="20" width="616" height="250" rx="12"/>
+      <text class="d" x="248" y="42" text-anchor="start">Every server is the same</text>
+      <rect class="zone" x="250" y="56" width="184" height="200" rx="8"/>
+      <text class="d" x="342" y="77" text-anchor="middle">Availability zone A</text>
+      <rect class="srv" x="262" y="90" width="160" height="152" rx="12"/>
+      <text class="t" x="276" y="115" text-anchor="start">Server A</text>
+      <rect class="task" x="276" y="128" width="132" height="36" rx="18.0"/>
+      <text class="h" x="342.0" y="151.0" text-anchor="middle">API</text>
+      <rect class="task" x="276" y="184" width="132" height="36" rx="18.0"/>
+      <text class="h" x="342.0" y="207.0" text-anchor="middle">Dispatcher</text>
+      <rect class="zone" x="448" y="56" width="184" height="200" rx="8"/>
+      <text class="d" x="540" y="77" text-anchor="middle">Availability zone B</text>
+      <rect class="srv" x="460" y="90" width="160" height="152" rx="12"/>
+      <text class="t" x="474" y="115" text-anchor="start">Server B</text>
+      <rect class="task" x="474" y="128" width="132" height="36" rx="18.0"/>
+      <text class="h" x="540.0" y="151.0" text-anchor="middle">API</text>
+      <rect class="task" x="474" y="184" width="132" height="36" rx="18.0"/>
+      <text class="h" x="540.0" y="207.0" text-anchor="middle">Dispatcher</text>
+      <rect class="zone" x="646" y="56" width="184" height="200" rx="8"/>
+      <text class="d" x="738" y="77" text-anchor="middle">Availability zone C</text>
+      <rect class="srv" x="658" y="90" width="160" height="152" rx="12"/>
+      <text class="t" x="672" y="115" text-anchor="start">Server C</text>
+      <rect class="task" x="672" y="128" width="132" height="36" rx="18.0"/>
+      <text class="h" x="738.0" y="151.0" text-anchor="middle">API</text>
+      <rect class="task" x="672" y="184" width="132" height="36" rx="18.0"/>
+      <text class="h" x="738.0" y="207.0" text-anchor="middle">Dispatcher</text>
+      <rect class="ext" x="20" y="60" width="140" height="48"/>
+      <text class="t" x="90.0" y="89.0" text-anchor="middle">Callers</text>
+      <rect class="ext" x="20" y="176" width="140" height="48"/>
+      <text class="t" x="90.0" y="205.0" text-anchor="middle">Load balancer</text>
+      <path class="w" d="M90 108V174" marker-end="url(#arrow2)"/>
+      <text class="d" x="100" y="146" text-anchor="start">HTTPS</text>
+      <path class="w" d="M160 200H230" marker-end="url(#arrow2)"/>
+      <rect class="ext" x="920" y="115" width="140" height="72"/>
+      <text class="t" x="990.0" y="140" text-anchor="middle">Targets</text>
+      <text class="d" x="990.0" y="161" text-anchor="middle">URLs that</text>
+      <text class="d" x="990.0" y="179" text-anchor="middle">callers chose</text>
+      <path class="w" d="M848 151H918" marker-end="url(#arrow2)"/>
+      <text class="d" x="883" y="141" text-anchor="middle">POST</text>
+      <path class="w" d="M540 270V328" marker-end="url(#arrow2)"/>
+      <text class="d" x="552" y="304" text-anchor="start">read and write</text>
+      <path class="data" d="M232 341A308.0 11 0 0 1 848 341V423A308.0 11 0 0 1 232 423Z"/>
+      <path class="data" style="fill:none" d="M232 341A308.0 11 0 0 0 848 341"/>
+      <text class="t" x="250" y="376" text-anchor="start">DynamoDB table, with its due index</text>
+      <text class="d" x="250" y="397" text-anchor="start">Everything that has to survive. DynamoDB keeps copies in several zones.</text>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server, one process</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Part of a server</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Store, survives a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-zone"/></svg>Boundary, groups what is inside</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Request, to its receiver</li>
+  </ul>
+  <figcaption>The recommended setup, with a server in each of three zones.</figcaption>
+</figure>
+<p>
+  The due index has 256 shards.
+  A hash of its tenant and name puts each new schedule in one of them.
+  If an attempt fails and is to be repeated, the schedule moves to a random shard, so that another server probably makes the next attempt.
+  A server polls only the shards it holds a lease on.
+  All running servers have an equal share of the shards, give or take one.
+</p>
+<p>
+  For this, every server that delivers events keeps an item in the table that says it is running, and renews it together with its leases about every 5 seconds.
+  At the same time it reads the leases and the list of running servers, and works out how many shards each server should have, its quota:
+  256 divided by the number of servers, where the first ones by ID get one more if the division leaves a remainder.
+  No server has to be in charge, because all of them apply the same rules to the same list:
+</p>
+<ul>
+  <li><strong>A free shard is taken at once</strong>, by the first server that sees it, even if that puts the server above its quota.</li>
+  <li>
+    <strong>A server below its quota takes shards from servers above theirs.</strong>
+    The previous holder goes on polling until its next renewal, when it notices.
+    For a few seconds both poll the shard, so it is never left alone.
+  </li>
+  <li>
+    <strong>A new server counts after 15 seconds.</strong>
+    One that keeps crashing soon after its start therefore takes no shards with it.
+    Servers that start together, such as a new fleet, divide the shards from the beginning.
+  </li>
+  <li>
+    <strong>A server that is told to stop leaves the list first.</strong>
+    Its quota is then zero, so the others take its shards at their next renewal.
+    It goes on polling and sending events until they have, for 15 seconds at most.
+  </li>
+</ul>
 <figure>
   <div class="scroll">
     <svg viewBox="0 0 1080 270" style="min-width:860px" role="img" aria-label="A new server, D, waits until it counts, then takes the lease on a shard from server A and polls the shard. A goes on polling it for a few seconds, until its next renewal.">
@@ -777,134 +2400,28 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     If two servers poll the same shard, the claim on each schedule still lets only one of them go ahead.
   </li>
 </ul>
-<h3 id="takeover">After a crash</h3>
-<p>
-  Nothing has to detect the crash.
-  The leases and claims of the stopped server run out, and other servers find the free shards and the due events in their usual polls.
-</p>
-<figure>
-  <div class="scroll">
-    <svg viewBox="0 0 1080 292" style="min-width:860px" role="img" aria-label="After a crash, shard leases run out within 15 seconds, the other servers poll the shards within 22 seconds, and interrupted deliveries are repeated after about 31 seconds.">
-      <defs>
-        <marker id="arrow6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
-        </marker>
-      </defs>
-      <path class="grid" d="M250 44V280"/>
-      <text class="d" x="250" y="34" text-anchor="middle">0 s</text>
-      <path class="grid" d="M365 44V280"/>
-      <text class="d" x="365" y="34" text-anchor="middle">5 s</text>
-      <path class="grid" d="M480 44V280"/>
-      <text class="d" x="480" y="34" text-anchor="middle">10 s</text>
-      <path class="grid" d="M595 44V280"/>
-      <text class="d" x="595" y="34" text-anchor="middle">15 s</text>
-      <path class="grid" d="M710 44V280"/>
-      <text class="d" x="710" y="34" text-anchor="middle">20 s</text>
-      <path class="grid" d="M825 44V280"/>
-      <text class="d" x="825" y="34" text-anchor="middle">25 s</text>
-      <path class="grid" d="M940 44V280"/>
-      <text class="d" x="940" y="34" text-anchor="middle">30 s</text>
-      <path class="grid" d="M1055 44V280"/>
-      <text class="d" x="1055" y="34" text-anchor="middle">35 s</text>
-      <text class="h" x="20" y="71" text-anchor="start">Server B</text>
-      <text class="d" x="20" y="89" text-anchor="start">stops at 0 s</text>
-      <rect class="srv" x="222.4" y="58" width="27.599999999999994" height="32" rx="6"/>
-      <path class="x" d="M242 66L258 82M258 66L242 82"/>
-      <text class="h" x="20" y="131" text-anchor="start">Shard leases of B</text>
-      <text class="d" x="20" y="149" text-anchor="start">last 15 s</text>
-      <path class="lease" d="M250.1 118H588.0L595.0 134.0L588.0 150H250.1L243.1 134.0Z"/>
-      <text class="h" x="419.04999999999995" y="138.5" text-anchor="middle">nobody polls these shards</text>
-      <text class="h" x="20" y="191" text-anchor="start">Servers A and C</text>
-      <text class="d" x="20" y="209" text-anchor="start">look every 5 s or so</text>
-      <rect class="idle" x="595" y="178" width="151.79999999999995" height="32" rx="6"/>
-      <text class="d" x="670.9" y="199" text-anchor="middle">their next look</text>
-      <rect class="srv" x="746.8" y="178" width="308.20000000000005" height="32" rx="6"/>
-      <text class="h" x="900.9" y="199" text-anchor="middle">poll the shards of B</text>
-      <text class="h" x="20" y="251" text-anchor="start">Claims of B</text>
-      <text class="d" x="20" y="269" text-anchor="start">last 30 s</text>
-      <path class="lease" d="M250.1 238H933.0L940.0 254.0L933.0 270H250.1L243.1 254.0Z"/>
-      <text class="h" x="591.55" y="258.5" text-anchor="middle">deliveries that B had started</text>
-      <rect class="srv" x="965.3" y="238" width="89.70000000000005" height="32" rx="6"/>
-      <text class="d" x="1010.15" y="259" text-anchor="middle">repeated</text>
-    </svg>
-  </div>
-  <ul class="key" aria-label="Legend">
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server at work</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-idle"/></svg>It does not poll these shards yet</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-lease"/></svg>Lease or claim, until it runs out</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-x"/></svg>Crash</li>
-  </ul>
-  <figcaption>
-    The slowest case: the server stops just after renewing its leases.
-    When the service picks a fire time in a window, it leaves the last 30 seconds free, so such an event still starts within its window.
-    With <code>OFF</code> there is no window, and an event created late in its window has less time to spare.
-  </figcaption>
-</figure>
-
-<h2 id="slots"><span class="no">Stage 5</span> Many tenants, and some slow targets</h2>
-<dl class="why">
-  <dt>Problem</dt>
-  <dd>
-    A target that does not answer keeps a delivery busy for 10 seconds.
-    If one tenant has many such events, they could take up all of a server, and the events of everybody else would be late.
-  </dd>
-  <dt>What is added</dt>
-  <dd>
-    A limited number of <strong>delivery slots</strong>, with a share for each tenant and each target, and turns between those that wait.
-  </dd>
-</dl>
-<figure>
-  <div class="scroll">
-    <svg viewBox="0 0 1080 326" style="min-width:860px" role="img" aria-label="The delivery slots of a server, with the limits for each tenant, each target host of a tenant, and each host over all tenants.">
-      <rect class="srv" x="40" y="20" width="1000" height="290" rx="12"/>
-      <text class="t" x="60" y="48" text-anchor="start">4,000 delivery slots of one server</text>
-      <rect class="zone" x="70" y="70" width="560" height="170" rx="10"/>
-      <text class="h" x="88" y="96" text-anchor="start">Tenant A</text>
-      <text class="d" x="160" y="96" text-anchor="start">at most 50 slots</text>
-      <rect class="ext" x="90" y="114" width="250" height="84" rx="6"/>
-      <text class="m" x="106" y="138" text-anchor="start">slow.example</text>
-      <text class="d" x="106" y="160" text-anchor="start">at most 10 slots for this tenant</text>
-      <rect class="ext" x="360" y="114" width="250" height="84" rx="6"/>
-      <text class="m" x="376" y="138" text-anchor="start">shop.example</text>
-      <text class="d" x="376" y="160" text-anchor="start">at most 10 slots for this tenant</text>
-      <rect class="zone" x="660" y="70" width="350" height="170" rx="10"/>
-      <text class="h" x="678" y="96" text-anchor="start">Tenant B</text>
-      <text class="d" x="750" y="96" text-anchor="start">at most 50 slots</text>
-      <rect class="ext" x="680" y="114" width="310" height="84" rx="6"/>
-      <text class="m" x="696" y="138" text-anchor="start">shop.example</text>
-      <text class="d" x="696" y="160" text-anchor="start">at most 10 slots for this tenant</text>
-      <path class="tie" d="M590 200V262H760V200"/>
-      <text class="h" x="675" y="286" text-anchor="middle">shop.example, for all tenants together: at most 1,000 slots</text>
-      <rect class="slot" x="106" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="128" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="150" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="172" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="194" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="216" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="238" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="260" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="282" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="304" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="376" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="398" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="420" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="696" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="718" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="740" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="762" y="172" width="16" height="14" rx="3"/>
-      <rect class="slot" x="784" y="172" width="16" height="14" rx="3"/>
-      <text class="d" x="88" y="224" text-anchor="start">slow.example is at its limit. The other events of tenant A still start.</text>
-    </svg>
-  </div>
-  <ul class="key" aria-label="Legend">
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-srv"/></svg>Server, with all its slots</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-zone"/></svg>Slots of one tenant</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Slots of that tenant for one target host</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-slot"/></svg>Slot in use, by one delivery</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-tie"/></svg>Counted together</li>
-  </ul>
-  <figcaption>The four limits.</figcaption>
-</figure>
+<h3 id="polls">Stage 5: what a poll finds</h3>
+<ul>
+  <li>
+    Every shard is polled on its own, with at most one poll at a time.
+    A shard that answers slowly holds up no other.
+  </li>
+  <li>
+    A poll finds up to 500 events, and the next one goes on where it ended.
+    While there is more to find, polls come ten times as often.
+  </li>
+  <li>
+    What is kept in memory can be out of date, and can be lost.
+    A server keeps at most 100,000 events (<code>backlog_limit</code>).
+    When there are more, the tenant that has the most waiting gives one up, and a later poll finds it again.
+    Before an event is claimed, its schedule is read again, and an event that never started is found by a later poll.
+  </li>
+  <li>
+    An event that is created less than two seconds before its time may be missed by the polls before it.
+    It can start up to about a second late.
+  </li>
+</ul>
+<h3 id="rates">Stage 6: slots, and how fast events are delivered</h3>
 <p>
   A delivery slot is permission to work on one event.
   An event holds a slot from just before it is claimed until its outcome is stored.
@@ -966,114 +2483,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   </li>
   <li><strong>Tenants take turns</strong> when a slot becomes free.</li>
 </ul>
-
-<h2 id="ontime"><span class="no">Stage 6</span> Starting on time</h2>
-<dl class="why">
-  <dt>Problem</dt>
-  <dd>
-    A poll comes about once a second.
-    If an event started only when a poll finds it due, it would be up to a second late, and later still whenever the table is slow.
-  </dd>
-  <dt>What is added</dt>
-  <dd>
-    Polls look two seconds ahead.
-    The server keeps what it finds and starts each event at its time.
-  </dd>
-</dl>
-<figure>
-  <div class="scroll">
-    <svg viewBox="0 0 1080 304" style="min-width:860px" role="img" aria-label="A poll finds an event about two seconds before it is due. The event waits in memory and is sent at its time.">
-      <defs>
-        <marker id="arrow14" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
-        </marker>
-      </defs>
-      <text class="h" x="20" y="62" text-anchor="start">Polls of</text>
-      <text class="h" x="20" y="80" text-anchor="start">one shard</text>
-      <text class="h" x="20" y="172" text-anchor="start">Kept in</text>
-      <text class="h" x="20" y="190" text-anchor="start">memory</text>
-      <text class="h" x="20" y="262" text-anchor="start">Sent</text>
-      <path class="grid" d="M120 70H1050"/>
-      <path class="grid" d="M120 180H1050"/>
-      <path class="grid" d="M120 256H1050"/>
-      <path class="grid" d="M200 30V290"/>
-      <text class="d" x="200" y="24" text-anchor="middle">12:59:58</text>
-      <path class="grid" d="M440 30V290"/>
-      <text class="d" x="440" y="24" text-anchor="middle">12:59:59</text>
-      <path class="grid" d="M680 30V290"/>
-      <text class="d" x="680" y="24" text-anchor="middle">13:00:00</text>
-      <path class="grid" d="M920 30V290"/>
-      <text class="d" x="920" y="24" text-anchor="middle">13:00:01</text>
-      <rect class="task" x="170" y="54" width="60" height="32" rx="16"/>
-      <text class="d" x="200" y="75" text-anchor="middle">poll</text>
-      <rect class="task" x="420" y="54" width="60" height="32" rx="16"/>
-      <text class="d" x="450" y="75" text-anchor="middle">poll</text>
-      <rect class="task" x="655" y="54" width="60" height="32" rx="16"/>
-      <text class="d" x="685" y="75" text-anchor="middle">poll</text>
-      <rect class="task" x="900" y="54" width="60" height="32" rx="16"/>
-      <text class="d" x="930" y="75" text-anchor="middle">poll</text>
-      <path class="w" d="M230 70C300 70 320 100 330 160" marker-end="url(#arrow14)"/>
-      <text class="d" x="340" y="120" text-anchor="start">finds an event due at 13:00:00</text>
-      <rect class="mem" x="310" y="164" width="366" height="34" rx="6"/>
-      <text class="d" x="326" y="186" text-anchor="start">waits here until its time</text>
-      <path class="w" d="M680 198V240" marker-end="url(#arrow14)"/>
-      <rect class="task" x="652" y="242" width="56" height="30" rx="15"/>
-      <text class="d" x="680" y="262" text-anchor="middle">POST</text>
-      <text class="d" x="722" y="262" text-anchor="start">starts without waiting for a poll</text>
-    </svg>
-  </div>
-  <ul class="key" aria-label="Legend">
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Work of the server</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-mem"/></svg>Kept in memory, lost in a crash</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Way of the event</li>
-  </ul>
-  <figcaption>An event that is due at 13:00:00. The poll at 13:00:00 comes too late to start it on time, and does not have to.</figcaption>
-</figure>
-<ul>
-  <li>
-    Every shard is polled on its own, with at most one poll at a time.
-    A shard that answers slowly holds up no other.
-  </li>
-  <li>
-    A poll finds up to 500 events, and the next one goes on where it ended.
-    While there is more to find, polls come ten times as often.
-  </li>
-  <li>
-    What is kept in memory can be out of date, and can be lost.
-    A server keeps at most 100,000 events (<code>backlog_limit</code>).
-    When there are more, the tenant that has the most waiting gives one up, and a later poll finds it again.
-    Before an event is claimed, its schedule is read again, and an event that never started is found by a later poll.
-  </li>
-  <li>
-    An event that is created less than two seconds before its time may be missed by the polls before it.
-    It can start up to about a second late.
-  </li>
-</ul>
-<p>
-  Most schedules are for a whole minute, so many events are due at the same moment.
-  How late the last of them starts depends on the slots: a server that has 4,000 slots and targets that answer in 0.2 seconds can finish at most 20,000 events per second.
-  There is a <a href="#peak">measurement</a> in the next stage.
-</p>
-
-<h2 id="recurring"><span class="no">Stage 7</span> Schedules that repeat</h2>
-<dl class="why">
-  <dt>Problem</dt>
-  <dd>
-    Many jobs run every hour or every morning.
-    Creating a new schedule for each time would be work for the caller, and one that is forgotten would end the series.
-  </dd>
-  <dt>What is added</dt>
-  <dd>
-    A rule in the schedule.
-    The write that ends one <strong>run</strong> also sets the due time of the next.
-  </dd>
-</dl>
-<p>
-  A recurring schedule has a rule, such as <code>rate(5 minutes)</code> or <code>cron(0 9 ? * MON-FRI *)</code>.
-  A run is one time that the rule gives, with all attempts to deliver its event.
-  The schedule is a single item, and its <code>progress</code> says which run is the current one.
-  The write that stores the outcome of a run also makes the schedule due for the next one, so there is no moment at which a crash could end the series.
-</p>
+<h3 id="runs">Stage 7: recurring schedules</h3>
 <ul>
   <li>
     <strong>Runs of one schedule never overlap.</strong>
@@ -1114,7 +2524,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 </ul>
 <p id="peak">
   Rules count in minutes, so many schedules tend to fire at second 0 of a minute.
-  The delivery slots then decide how long the last of them waits.
+  The slots then decide how long the last of them waits.
   In a simulation with three servers of 1,000 slots each, a quarter of the default, targets that answer within 0.2 seconds and a store with delays:
 </p>
 <div class="scroll">
@@ -1142,84 +2552,8 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   With DynamoDB, the limit of the due index also applies.
   <a href="scale.html">Scale</a> shows what load tests measured, and how the ceilings compare with the load that the service is built for.
 </p>
-
-<h2 id="protection"><span class="no">Stage 8</span> Callers who send too much, or mean harm</h2>
-<dl class="why">
-  <dt>Problem</dt>
-  <dd>
-    Callers choose how much they send, and also which address this service calls.
-    The service runs inside a private network, so it could reach systems there that the caller cannot.
-    It could also be made to send events to strangers, and a target cannot see who really sent an event.
-  </dd>
-  <dt>What is added</dt>
-  <dd>
-    Checks before anything is stored, and a second check of the address at the moment of connecting.
-    Tenants show that a target is theirs, operators can block hosts, and every request is signed.
-  </dd>
-</dl>
-<figure>
-  <div class="scroll">
-    <svg viewBox="0 0 1080 214" style="min-width:860px" role="img" aria-label="A request passes five checks before anything is stored: room on the server, the API key, the limits of the tenant, the content and the address of the target.">
-      <defs>
-        <marker id="arrow15" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-          <path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/>
-        </marker>
-        <marker id="arrow15r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-          <path d="M0 0L10 5L0 10z" style="fill:var(--fail)"/>
-        </marker>
-      </defs>
-      <rect class="ext" x="20" y="74" width="120" height="48" rx="0"/>
-      <text class="t" x="80" y="103" text-anchor="middle">Caller</text>
-      <path class="w" d="M140 98H184" marker-end="url(#arrow15)"/>
-      <path class="check" d="M186 62H304L316 98L304 134H186Z"/>
-      <text class="h" x="250" y="92" text-anchor="middle">Room</text>
-      <text class="d" x="250" y="114" text-anchor="middle">on this server?</text>
-      <path class="refuse" d="M250 134V176" marker-end="url(#arrow15r)"/>
-      <text class="m" x="250" y="196" text-anchor="middle">503</text>
-      <path class="w" d="M316 98H334" marker-end="url(#arrow15)"/>
-      <path class="check" d="M336 62H454L466 98L454 134H336Z"/>
-      <text class="h" x="400" y="92" text-anchor="middle">API key</text>
-      <text class="d" x="400" y="114" text-anchor="middle">known?</text>
-      <path class="refuse" d="M400 134V176" marker-end="url(#arrow15r)"/>
-      <text class="m" x="400" y="196" text-anchor="middle">401</text>
-      <path class="w" d="M466 98H484" marker-end="url(#arrow15)"/>
-      <path class="check" d="M486 62H604L616 98L604 134H486Z"/>
-      <text class="h" x="550" y="92" text-anchor="middle">Tenant</text>
-      <text class="d" x="550" y="114" text-anchor="middle">below its limits?</text>
-      <path class="refuse" d="M550 134V176" marker-end="url(#arrow15r)"/>
-      <text class="m" x="550" y="196" text-anchor="middle">429</text>
-      <path class="w" d="M616 98H634" marker-end="url(#arrow15)"/>
-      <path class="check" d="M636 62H754L766 98L754 134H636Z"/>
-      <text class="h" x="700" y="92" text-anchor="middle">Content</text>
-      <text class="d" x="700" y="114" text-anchor="middle">valid? too big?</text>
-      <path class="refuse" d="M700 134V176" marker-end="url(#arrow15r)"/>
-      <text class="m" x="700" y="196" text-anchor="middle">400, 413</text>
-      <path class="w" d="M766 98H784" marker-end="url(#arrow15)"/>
-      <path class="check" d="M786 62H904L916 98L904 134H786Z"/>
-      <text class="h" x="850" y="92" text-anchor="middle">Address</text>
-      <text class="d" x="850" y="114" text-anchor="middle">https and public?</text>
-      <path class="refuse" d="M850 134V176" marker-end="url(#arrow15r)"/>
-      <text class="m" x="850" y="196" text-anchor="middle">400</text>
-      <path class="w" d="M916 98H934" marker-end="url(#arrow15)"/>
-      <path class="data" d="M940 65A60.0 11 0 0 1 1060 65V131A60.0 11 0 0 1 940 131Z"/>
-      <path class="data" style="fill:none" d="M940 65A60.0 11 0 0 0 1060 65"/>
-      <text class="t" x="1000" y="106" text-anchor="middle">Table</text>
-      <text class="d" x="190" y="30" text-anchor="start">The cheapest check comes first. A request that fails one costs no call to the table.</text>
-    </svg>
-  </div>
-  <ul class="key" aria-label="Legend">
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-ext"/></svg>Outside the service</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-check"/></svg>Check, done by the server</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-data"/></svg>Store</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w"/></svg>Passed, goes on</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-refuse"/></svg>Refused, with this status code</li>
-  </ul>
-  <figcaption>
-    What a request has to pass before anything is stored, and the status code if it does not.
-    Not drawn: the check whether the tenant has registered the target, which comes last and reads the table.
-  </figcaption>
-</figure>
-<h3>Which addresses can be a target</h3>
+<h3 id="addresses">Stage 8: what is checked, and what cannot be</h3>
+<h4>Which addresses can be a target</h4>
 <p>
   Only <code>https</code> URLs, and only public addresses.
   Private networks, the machine itself, and the metadata service of a cloud provider, which hands out credentials, are refused, in every way of writing them.
@@ -1268,7 +2602,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     </tbody>
   </table>
 </div>
-<h3>Whose target it is</h3>
+<h4>Whose target it is</h4>
 <p>
   Without a further check, a caller could have events sent to a stranger.
   So a tenant registers a target first.
@@ -1289,7 +2623,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   Any number of host names can lead to one place, so a tenant is also limited over all hosts: to 20 codes and then 6 a minute.
 </p>
 
-<h3>What an operator can decide</h3>
+<h4>What an operator can decide</h4>
 <p>
   An operator can block a host for all tenants, or allow it.
   Such a rule covers the host and all names below it, and the most specific rule counts.
@@ -1303,7 +2637,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   The address checks apply to allowed hosts as well.
 </p>
 
-<h3>How a target knows that an event is genuine</h3>
+<h4>How a target knows that an event is genuine</h4>
 <p>
   Anybody who knows a URL can send a request to it.
   Every request of the service therefore has a signature.
@@ -1318,7 +2652,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   The price is that a single tenant cannot get a new secret.
 </p>
 
-<h3>What these checks cannot do</h3>
+<h4>What these checks cannot do</h4>
 <ul>
   <li>
     <strong>Internal systems with a public address.</strong>
@@ -1335,8 +2669,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
   The setting <code>allow_any_address</code> turns the address checks off.
   It exists for development, where the target is on the same machine.
 </p>
-
-<h2 id="server"><span class="no">Stage 9</span> The whole server, and all of its data</h2>
+<h2 id="server">Inside one server</h2>
 <p>
   A server is one process.
   It runs three kinds of task, each with a fixed limit.
@@ -1483,7 +2816,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         </td>
         <td>
           Worked out by the servers.
-          See <a href="#shards">sharding</a>.
+          See <a href="#sharing">how the shards are divided</a>.
         </td>
       </tr>
       <tr>
@@ -1508,7 +2841,8 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     </tbody>
   </table>
 </div>
-<h3 id="data">What data is stored where</h3>
+
+<h2 id="data">What is stored where</h2>
 <p>
   The table holds schedules, shard leases, a list of the running servers, API keys, registered targets and rules for hosts, and four indexes over the schedules.
   It is the only data whose loss would matter.
@@ -1783,200 +3117,6 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
     </tbody>
   </table>
 </div>
-
-<h2 id="terms">Terms</h2>
-<p>
-  The code, the logs and the documents use these words with these meanings.
-</p>
-<div class="scroll">
-  <table>
-    <thead>
-      <tr>
-        <th>Term</th>
-        <th>Meaning</th>
-        <th>Stage</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td>Attempt</td>
-        <td>One request to the target, with its outcome.</td>
-        <td>3</td>
-      </tr>
-      <tr>
-        <td>Backlog</td>
-        <td>The events that a server has found and not started, in its memory.</td>
-        <td>6</td>
-      </tr>
-      <tr>
-        <td>Claim</td>
-        <td>The right of one server to make one attempt, for a limited time.</td>
-        <td>2</td>
-      </tr>
-      <tr>
-        <td>Due time</td>
-        <td>When a server has to look at a schedule next: for a first attempt or a retry. It stays the same during the attempt.</td>
-        <td>1</td>
-      </tr>
-      <tr>
-        <td>Event</td>
-        <td>The message that a target gets. A repeating schedule has one for each run.</td>
-        <td>1</td>
-      </tr>
-      <tr>
-        <td>Fire time</td>
-        <td>When an event should be sent for the first time. It lies within the window that the caller allows.</td>
-        <td>1</td>
-      </tr>
-      <tr>
-        <td>Lease</td>
-        <td>The right of one server to poll one shard, for a limited time.</td>
-        <td>4</td>
-      </tr>
-      <tr>
-        <td>Registered target</td>
-        <td>A URL that a tenant has confirmed with a code that was sent there. It covers the paths below it.</td>
-        <td>8</td>
-      </tr>
-      <tr>
-        <td>Run</td>
-        <td>One time that a rule gives, with all attempts to deliver its event.</td>
-        <td>7</td>
-      </tr>
-      <tr>
-        <td>Schedule</td>
-        <td>What a caller asked for: when, where to and what. One item in the table, whether it runs once or repeats.</td>
-        <td>1</td>
-      </tr>
-      <tr>
-        <td>Shard</td>
-        <td>One of 256 parts of the due index.</td>
-        <td>4</td>
-      </tr>
-      <tr>
-        <td>Signing secret</td>
-        <td>What the targets of one tenant at one scheme, host and port need to check that an event is genuine.</td>
-        <td>8</td>
-      </tr>
-      <tr>
-        <td>Slot</td>
-        <td>Permission to have one delivery in progress. Requests to the API have slots too.</td>
-        <td>5</td>
-      </tr>
-      <tr>
-        <td>Store</td>
-        <td>The key-value store under the service: DynamoDB, or memory in development.</td>
-        <td>1</td>
-      </tr>
-      <tr>
-        <td>Target</td>
-        <td>The URL that an event is sent to. For the limits, one tenant’s events to one host count as one target.</td>
-        <td>1</td>
-      </tr>
-      <tr>
-        <td>Tenant</td>
-        <td>A customer of the service. Its API keys give access to its own schedules only.</td>
-        <td>1</td>
-      </tr>
-    </tbody>
-  </table>
-</div>
-
-
-<h2 id="example">Example: one event in the table, the logs and the metrics</h2>
-<p>
-  Tenant <code>acme</code> has a schedule <code>reminder-17</code> for 13:00:00.
-  Its target answers the first attempt with status 503, and the second one with 200.
-  This is what you can see of it from outside the program.
-  The times are an example, and the values have the form that they have in the table.
-</p>
-<div class="scroll">
-  <table style="min-width:900px">
-    <thead>
-      <tr>
-        <th style="width:15%">When</th>
-        <th style="width:43%">The item in the table</th>
-        <th style="width:42%">Logs and metrics</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td><strong>12:50:00</strong><br>The caller creates it.</td>
-        <td>
-          <code>state</code> is <code>scheduled</code>, and <code>dueAt</code> is 13:00:00.000.
-          <code>progress</code>: <code>{"attempts":0, "last_error":null, "state":{"Scheduled":{"due_at":1798722000000}}}</code>
-        </td>
-        <td>
-          Log: <code>handled a request</code> with the tenant, <code>POST</code>, the path and status 200.
-          <code>cron_api_requests_total</code> grows by one.
-        </td>
-      </tr>
-      <tr>
-        <td><strong>12:59:58</strong><br>A poll finds it.</td>
-        <td>No change. Waiting is not written down.</td>
-        <td>
-          Nothing in the log.
-          <code>cron_waiting</code> is one higher until the event starts.
-        </td>
-      </tr>
-      <tr>
-        <td><strong>13:00:00.004</strong><br>A server claims it for 30 seconds and sends the event.</td>
-        <td>
-          <code>state</code> is <code>delivering</code>, and <code>dueAt</code> stays as it is.
-          The claim runs out at 13:00:30.004.
-          <code>progress</code>: <code>{"attempts":1, "last_error":null, "state":{"Delivering":{"claimed_until":1798722030004, "claim_id":"5f0c…"}}}</code>
-        </td>
-        <td>
-          <code>cron_lateness_seconds</code> counts one event that was 0.004 seconds late.
-          <code>cron_delivery_slots_in_use</code> is one higher until the attempt has ended.
-        </td>
-      </tr>
-      <tr>
-        <td><strong>13:00:00.214</strong><br>The target has answered with 503. The server stores when to try again.</td>
-        <td>
-          <code>state</code> is <code>scheduled</code>, and <code>dueAt</code> is 13:00:00.871.
-          <code>progress</code>: <code>{"attempts":1, "last_error":"the target answered with status 503", "state":{"Scheduled":{"due_at":1798722000871}}}</code>
-        </td>
-        <td>
-          Log: <code>attempted delivery</code> with the tenant, schedule, event ID and host, <code>attempt=1</code>, <code>outcome="retried"</code>, <code>duration_ms=208</code> and the error.
-          <code>cron_attempts_total{outcome="retried"}</code> grows by one.
-        </td>
-      </tr>
-      <tr>
-        <td><strong>13:00:00.875</strong><br>Any server can make the second attempt.</td>
-        <td>
-          <code>state</code> is <code>delivering</code> again, with another <code>claim_id</code> and <code>"attempts":2</code>.
-        </td>
-        <td>
-          <code>cron_lateness_seconds</code> does not change.
-          It counts first attempts only.
-        </td>
-      </tr>
-      <tr>
-        <td><strong>13:00:01.082</strong><br>The target has answered with 200.</td>
-        <td>
-          <code>state</code> is <code>delivered</code>.
-          <code>dueAt</code> is gone, and with it the entry in the due index.
-          <code>expiresAt</code> is a week later.
-          <code>progress</code>: <code>{"attempts":2, "last_error":null, "state":{"Delivered":{"at":1798722001082}}}</code>
-        </td>
-        <td>
-          Log: <code>attempted delivery</code> with <code>attempt=2</code> and <code>outcome="delivered"</code>.
-          <code>cron_attempts_total{outcome="delivered"}</code> grows by one.
-        </td>
-      </tr>
-    </tbody>
-  </table>
-</div>
-<p>
-  The <strong>event ID</strong> ties these together.
-  It is in both log lines, in the answer to <code>GET /schedules/reminder-17</code>, and in the headers that the target received.
-  If a server had crashed after 13:00:00.004, nothing would have been written, and the event would have come due again at 13:00:30.004.
-</p>
-<p>To see the item itself:</p>
-<pre>aws dynamodb get-item --table-name cron-service \
-  --key '{"_pk":{"S":"schedule~acme~reminder-17"},"_sk":{"S":"schedule"}}'</pre>
-
 <h2 id="table">Table reference</h2>
 <p>
   There is one table.
@@ -3060,8 +4200,7 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
         <td class="st">◐ Partly</td>
         <td>
           Request rate and deliveries at once are limited, on each server separately.
-          Schedules with work left are limited for all servers together.
-          Runs per day are not.
+          Stored schedules, and the runs in a day that they can have, are limited for all servers together.
         </td>
       </tr>
       <tr>

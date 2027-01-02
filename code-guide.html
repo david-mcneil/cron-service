@@ -52,6 +52,9 @@ details{margin:1rem 0}summary{cursor:pointer;color:var(--link);font-weight:600}
 @media(max-width:36rem){.why{grid-template-columns:1fr}}
 pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:.9rem 1.1rem;overflow-x:auto;font:.86rem/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;max-width:46rem}
 .mem{fill:var(--card);stroke:var(--mut);stroke-width:1.6;stroke-dasharray:4 3}td p{margin:0 0 .5rem}
+.from{margin:-.5rem 0 1.2rem;font-size:.88rem;color:var(--mut)}
+.ask{max-width:46rem;margin:1.3rem 0;padding:.8rem 1.1rem;background:var(--card);border:1px solid var(--rule);border-left:4px solid var(--ink);border-radius:8px}
+.ask summary{color:var(--ink);font-weight:400}.ask em{font-style:normal;color:var(--link);white-space:nowrap}.ask[open] em{display:none}.ask p{margin:.7rem 0 0}
 </style>
 </head>
 <svg style="position:absolute;width:0;height:0" aria-hidden="true">
@@ -81,29 +84,35 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 <main>
 <h1>cron-service: a guide to the source code</h1>
 <p class="lead">
-  Where things are in the code, and why they are there.
-  For how the running system behaves, see <a href="architecture.html">architecture</a>.
-  For the API and operations, see the <a href="README.md">README</a>.
+  How to read the code, and how to change it.
+  The guide shows six pieces of it, which hold most of the ideas. What you find in the other files will then look familiar.
 </p>
 <p>
-  The guide goes from the outside in.
-  The first stages are enough to find your way.
-  The later ones are for when you change something.
-  The words it uses are defined under <a href="architecture.html#terms">terms</a>.
+  The code uses the words of the <a href="architecture.html">architecture</a>.
+  If you do not know yet what a claim, a lease and a shard are, read the first four stages there. That is about half of its story.
+  All words are also in the list of <a href="architecture.html#terms">terms</a>.
+</p>
+<p>
+  The questions are there to make you stop for a moment. Think of an answer before you open one.
+  Under each piece of code, a link leads to the whole file.
 </p>
 <ol class="stages">
   <li><b>1</b><a href="#run">Run it</a></li>
-  <li><b>2</b><a href="#parts">The parts</a></li>
-  <li><b>3</b><a href="#state">The life of a schedule</a></li>
-  <li><b>4</b><a href="#create">Follow a request</a></li>
-  <li><b>5</b><a href="#deliver">Follow a delivery</a></li>
-  <li><b>6</b><a href="#map">The whole map</a></li>
-  <li><b>7</b><a href="#modules">Inside each module</a></li>
-  <li><b>8</b><a href="#conventions">Rules that hold everywhere</a></li>
-  <li><b>9</b><a href="#change">Changing the code</a></li>
+  <li><b>2</b><a href="#parts">Two paths that meet in the table</a></li>
+  <li><b>3</b><a href="#state">The rules, in one function</a></li>
+  <li><b>4</b><a href="#conflict">Writes that can be refused</a></li>
+  <li><b>5</b><a href="#create">Follow a request</a></li>
+  <li><b>6</b><a href="#deliver">Follow an attempt</a></li>
+  <li><b>7</b><a href="#loop">The loop that decides what starts</a></li>
+  <li><b>8</b><a href="#break">Break it</a></li>
 </ol>
 <nav>
-  <strong>Reference:</strong>
+  <strong>To look things up:</strong>
+  <a href="#conventions">Rules that hold everywhere</a>
+  <a href="#change">Where to change what</a>
+  <a href="#map">Map</a>
+  <a href="#uses">Which module uses which</a>
+  <a href="#modules">Files</a>
   <a href="#tests">Tests</a>
   <a href="#libraries">Libraries</a>
 </nav>
@@ -123,12 +132,11 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   To watch several servers at work, with crashes and retries, build <a href="#try-it">the page that runs the service</a>.
 </p>
 
-<h2 id="parts"><span class="no">Stage 2</span> The parts</h2>
+<h2 id="parts"><span class="no">Stage 2</span> Two paths that meet in the table</h2>
 <p>
   The service does two things.
   It takes schedules from callers, and it delivers events when they are due.
-  Each has its own path through the code.
-  The paths share the rules in <code>domain</code> and meet only in <code>storage</code>, because a schedule may be delivered by another server than the one that accepted it.
+  Each has its own path through the code, and both use the same rules, which are in <code>domain</code>.
 </p>
 <figure>
   <div class="scroll">
@@ -179,26 +187,59 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   </ul>
   <figcaption>The parts of the code. The colors are the same in every drawing on this page.</figcaption>
 </figure>
-<p>
-  If you read only one file, read <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>.
-  It says what a schedule is and what can happen to it.
-  The next stage is about that file.
-</p>
+<details class="ask">
+  <summary><strong>Question.</strong> Server A has accepted a schedule. Which function tells the dispatcher of server B about it? <em>Show an answer</em></summary>
+  <p>There is none. The two paths share no queue, no channel and no variable, not even inside one server. Server A stores the schedule, and the dispatcher that polls its shard finds it in the due index.</p>
+  <p>This is why <code>api</code> and <code>dispatcher</code> do not use each other. A check fails if one of them does.</p>
+</details>
 
-<h2 id="state"><span class="no">Stage 3</span> The life of a schedule</h2>
+<h2 id="state"><span class="no">Stage 3</span> The rules, in one function</h2>
 <p>
-  A <code>Schedule</code> consists of what the caller asked for, its <code>Request</code>, and how far the delivery has got, its <code>Progress</code>.
+  A <code>Schedule</code> has two parts: what the caller asked for, its <code>Request</code>, and how far the delivery has got, its <code>Progress</code>.
   The progress has a state.
-  One function changes it:
+  Everything that can happen to a schedule on its way is a <code>Transition</code>, and one function says what each of them does in each state:
 </p>
-<pre>impl Schedule {
-    pub fn apply(&amp;self, transition: Transition, now: Timestamp) -> Result&lt;Progress, Refusal>
+<pre data-from="crates/cron-service/src/domain/schedule.rs">pub fn apply(&amp;self, transition: Transition, now: Timestamp) -> Result&lt;Progress, Refusal> {
+    let progress = &amp;self.progress;
+    match (&amp;progress.state, transition) {
+        (State::Scheduled { due_at: next }, Transition::Claim { until, claim_id })
+        | (
+            State::Delivering {
+                claimed_until: next,
+                ..
+            },
+            Transition::Claim { until, claim_id },
+        ) => {
+            if now &lt; *next {
+                return Err(Refusal::NotDue);
+            }
+            Ok(self.start_attempt(until, claim_id, now))
+        }
+
+        (State::Delivering { .. }, Transition::Accept) => Ok(self.end_run(None, now)),
+        // …
+        (State::Delivered { .. } | State::Failed { .. } | State::Canceled { .. }, _) => {
+            Err(Refusal::Finished)
+        }
+    }
 }</pre>
-<p>
-  It takes what has happened, a <code>Transition</code>, and returns the new progress, or says why that cannot happen in the present state.
-  It does not call the store, look at the clock or change anything.
-  The caller of the function stores the result.
-</p>
+<p class="from">From <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a></p>
+<ul>
+  <li>
+    <strong>It returns the new progress and changes nothing.</strong>
+    Whoever calls it has to store the result.
+  </li>
+  <li>
+    <strong>A refusal is a normal result.</strong>
+    A claim before the due time gets <code>Refusal::NotDue</code>.
+  </li>
+  <li>
+    <strong>Waiting and claimed are treated alike.</strong>
+    In both states there is a time before which nobody may start an attempt, so the first arm covers both.
+    A claim that has run out therefore needs no code of its own.
+  </li>
+</ul>
+<p>The drawing shows all states, with the transitions that lead from one to the other:</p>
 <figure>
   <div class="scroll">
     <svg viewBox="0 0 1000 300" style="min-width:760px" role="img" aria-label="States of a schedule and the events that move it between them">
@@ -218,7 +259,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
       <g>
         <rect class="state r" x="430" y="70" width="210" height="76" rx="26"/>
         <text class="t" x="535" y="96" text-anchor="middle">Delivering</text>
-        <text class="d" x="535" y="117" text-anchor="middle">due when its claim runs out</text>
+        <text class="d" x="535" y="117" text-anchor="middle">until its claim runs out</text>
       </g>
       <g>
         <rect class="state end" x="810" y="20" width="160" height="60" rx="26"/>
@@ -271,19 +312,75 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
     It replaces the request, and also starts the schedule again if the times have changed.
   </figcaption>
 </figure>
-<p>
-  A server that claims a schedule leaves its due time as it is, so the due index still lists it.
-  If the server crashes, the claim runs out, and the next poll after that lets another server claim it.
-  This is why the code has no recovery job, and why an event can be delivered twice.
-</p>
+<details class="ask">
+  <summary><strong>Question.</strong> The function gets the time as an argument. Why does it not read the clock itself? <em>Show an answer</em></summary>
+  <p>With the time as an argument, a test can ask what happens one millisecond before a claim runs out, and one after. It needs no waiting and no server.</p>
+  <p>The whole module <code>domain</code> is like this. It calls no database, reads no clock and picks no random number. The time of the next retry, which is partly random, comes in as an argument too: <code>retry_at</code> in the transition <code>Fail</code>.</p>
+</details>
 
+<h2 id="conflict"><span class="no">Stage 4</span> Writes that can be refused</h2>
 <p>
-  A <code>Transition</code> is something that happens to a schedule.
-  An event is the message that a target receives, here and everywhere else.
+  Several servers can work on the same item at the same time.
+  The interface to the database therefore has no write without a condition.
+  This is the one that changes an item:
 </p>
+<pre data-from="crates/kv/src/store.rs">/// Changes some attributes of an item that has not changed since `version`
+/// was read, and returns the new version. All other attributes stay as they
+/// are, including any that the caller does not know about. An item that no
+/// longer exists counts as changed.
+async fn update(
+    &amp;self,
+    key: &amp;Key,
+    changes: Changes,
+    version: &amp;Version,
+) -> Result&lt;Version, KvError>;</pre>
+<p class="from">From <a href="crates/kv/src/store.rs"><code>kv/store.rs</code></a></p>
+<p>
+  If the item has changed, the caller of this function gets an error, which the rest of the code sees as <code>StorageError::Conflict</code>.
+  That is no failure. It says that somebody else was faster, and what to do then depends on who is asking.
+</p>
+<p>
+  For a caller who wants to cancel or update a schedule, the answer is to start again.
+  This is the middle of <code>ScheduleService::change</code>, which is behind all such calls:
+</p>
+<pre data-from="crates/cron-service/src/service.rs">for _ in 0..CHANGE_ATTEMPTS {
+    // …
+    let stored = self
+        .schedules
+        .get(tenant, name, self.clock.now())
+        .await?
+        .ok_or(ServiceError::NotFound)?;
+    // …
+    let result = match decide(&amp;stored.schedule, now)? {
+        Change::Nothing => return Ok(stored.schedule),
+        Change::Progress(progress) => {
+            let updated = self.schedules.update(&amp;stored, progress).await;
+            updated.map(|updated| updated.schedule)
+        }
+    // …
+    match result {
+        Err(StorageError::Conflict) => {}
+        result => return Ok(result?),
+    }
+}
+Err(StorageError::Conflict.into())</pre>
+<p class="from">From <a href="crates/cron-service/src/service.rs"><code>service.rs</code></a></p>
+<p>
+  It reads, decides and writes, and after a conflict it does all three again.
+  <code>decide</code> is a function that is passed in. For a cancellation, it calls <code>apply</code> from stage 3.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> A caller cancels a schedule in the same moment in which a server claims it. What happens? <em>Show an answer</em></summary>
+  <p>Both have read the same version, and the database accepts only the first write.</p>
+  <p>If the cancellation is first, the claim gets a conflict. The server then leaves the schedule alone, and no event is sent.</p>
+  <p>If the claim is first, the cancellation gets the conflict. <code>change</code> reads the schedule again and asks <code>decide</code> once more. The schedule is being delivered now, so <code>apply</code> refuses, and the caller is told that the event is already on its way. Nobody is told something false.</p>
+</details>
 
-<h2 id="create"><span class="no">Stage 4</span> Follow a request</h2>
-<p>What happens on <code>POST /schedules/{Name}</code>:</p>
+<h2 id="create"><span class="no">Stage 5</span> Follow a request</h2>
+<p>
+  With these two ideas, the path of a request is a list of steps.
+  This is <code>POST /schedules/{Name}</code>, and the other requests go the same way:
+</p>
 <ol class="steps api">
   <li>
     Check for room on the server, a valid API key and the tenant’s limits, in that order.
@@ -308,18 +405,71 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   </li>
   <li>If the name was taken, compare the client token and details, to tell a repeated request from a conflict.<span class="where"><a href="crates/cron-service/src/service.rs"><code>service.rs · match_repeat</code></a></span></li>
 </ol>
-<p>
-  The other requests take the same way.
-  Updating, canceling and stopping all have to read a schedule, decide, and write it, and to start again if somebody else has changed it in between.
-  One function does that for all three, <a href="crates/cron-service/src/service.rs"><code>ScheduleService::change</code></a>.
-  Each of them passes it only the decision.
-</p>
+<details class="ask">
+  <summary><strong>Question.</strong> The steps before the last two do not write anything. Why does that matter? <em>Show an answer</em></summary>
+  <p>The server can crash at any of them, or the caller can give up, and nothing is left behind that somebody would have to clean up. Only the write in step 6 makes the schedule exist, and it does so completely.</p>
+  <p>If the text of the event is long, it goes into an item of its own just before that. Should the schedule then not be stored, this item expires by itself.</p>
+</details>
 
-<h2 id="deliver"><span class="no">Stage 5</span> Follow a delivery</h2>
+<h2 id="deliver"><span class="no">Stage 6</span> Follow an attempt</h2>
 <p>
-  What each server does.
-  Steps 1 and 2 run side by side with the others, so a slow answer to one of them does not delay an event that has already been found.
+  An attempt is the part that has to be right when everything around it goes wrong.
+  This is its code, with the special cases left out:
 </p>
+<pre data-from="crates/cron-service/src/dispatcher/attempts.rs">let Some(found) = self.schedules.load_due(due).await? else {
+    return Ok(Outcome::Settled);
+};
+// …
+let Some(claimed) = self.claim(due, &amp;found).await? else {
+    return Ok(Outcome::Settled);
+};
+// …
+let result = tokio::time::timeout(
+    self.delivery_timeout,
+    self.target.deliver(&amp;claimed.schedule, slots.clone()),
+)
+.await
+.unwrap_or_else(|_| {
+    let message = "the target did not answer in time".to_owned();
+    Err(DeliveryError::Temporary(message))
+});
+// …
+self.record(due, claimed, ended, error, took).await?;
+Ok(Outcome::Settled)</pre>
+<p class="from">From <a href="crates/cron-service/src/dispatcher/attempts.rs"><code>dispatcher/attempts.rs</code></a></p>
+<ul>
+  <li><strong>It reads first.</strong> What the poll found comes from an index, which can be out of date.</li>
+  <li><strong>The claim is stored before the request is sent,</strong> and the outcome after it. A crash in between leaves a claim that runs out.</li>
+  <li><strong>The wait for the target has an end.</strong> So has every other wait in the service.</li>
+</ul>
+<p>
+  One case is easy to forget.
+  A write can also end without an answer: the connection broke, or the database took too long.
+  The code calls this <code>StorageError::Unavailable</code>.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> The claim ends with <code>Unavailable</code>. Has it been stored? <em>Show an answer</em></summary>
+  <p>Nobody knows. The write may have been lost on its way there, or only its answer on the way back.</p>
+  <p>If the server gives up, and the claim was stored, the event waits for 30 seconds until the claim runs out, and one of its attempts is used up without a request. If the server sends the event, and the claim was not stored, another server can send it at the same time.</p>
+</details>
+<p>So the server looks. Each claim has a random ID, by which it recognizes its own:</p>
+<pre data-from="crates/cron-service/src/dispatcher/attempts.rs">let claimed = match self.schedules.update(found, next.clone()).await {
+    Err(StorageError::Unavailable(reason)) => {
+        // The claim may have been stored. Its ID tells it from those of
+        // other servers. Walking away from it would
+        // use up an attempt without calling the target.
+        let current = self.schedules.load_due(due).await?;
+        current
+            .filter(|current| current.schedule.progress == next)
+            .ok_or(StorageError::Unavailable(reason))?
+    }
+    result => result?,
+};</pre>
+<p class="from">From <a href="crates/cron-service/src/dispatcher/attempts.rs"><code>dispatcher/attempts.rs</code></a></p>
+<p>
+  This is the pattern for every write in the service: <code>Ok</code>, <code>Conflict</code> and <code>Unavailable</code> are three different answers, and the third one means that the outcome is unknown.
+</p>
+<p>These are all the steps of a delivery, from the lease to the outcome:</p>
 <ol class="steps run">
   <li>
     Every few seconds, renew this server’s shard leases, and take shards that are free or that a server with more than its share holds.
@@ -349,10 +499,276 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   </li>
 </ol>
 
-<h2 id="map"><span class="no">Stage 6</span> The whole map</h2>
+<h2 id="loop"><span class="no">Stage 7</span> The loop that decides what starts</h2>
+<p>
+  Each server has one loop that decides what starts next.
+  It is the one place where the leases, the polls, the backlog and the slots come together:
+</p>
+<pre data-from="crates/cron-service/src/dispatcher/mod.rs">polls.start_due(&amp;mut backlog);
+// This is the only place that starts deliveries, so none starts
+// once this loop has ended.
+while let Ok(server_slot) = delivery_slots.clone().try_acquire_owned()
+    &amp;&amp; let Some(started) = backlog.next_to_deliver(now)
+{
+    let attempts = attempts.clone();
+    tasks.spawn(async move { attempts.make(started, server_slot).await });
+}
+// …
+let next_poll = polls.next_start(&amp;backlog);
+let wake = next_due.into_iter().chain(next_poll).min();
+// …
+tokio::select! {
+    biased;
+    // …
+    Some(found) = polls.next_finished(&amp;backlog) => backlog.add(found),
+    // …
+    () = sleep_until(wake) => {}
+    // …
+    () = attempts.slots_freed.notified() => {}
+    Some(result) = tasks.join_next() => log_panic(result),
+}</pre>
+<p class="from">From <a href="crates/cron-service/src/dispatcher/mod.rs"><code>dispatcher/mod.rs</code></a></p>
+<ul>
+  <li><strong>The first half starts what can start:</strong> polls that are due, and a delivery for each free slot, as long as the backlog has an event whose time has come.</li>
+  <li><strong>The second half sleeps until something happens:</strong> a poll has an answer, the next time has come, or a delivery has ended. Then it begins again at the top.</li>
+  <li>
+    <strong>Nothing about the next delivery is decided anywhere else.</strong>
+    Which event is next, and whose turn it is, is up to <code>backlog.next_to_deliver</code>.
+  </li>
+</ul>
+<figure>
+  <div class="scroll">
+    <svg viewBox="0 0 1060 460" style="min-width:820px" role="img" aria-label="The dispatcher is one task in which the main loop, the renewal of leases and the polls take turns. It starts a task of its own for each delivery. The leases tell the main loop through a watch channel, finished polls hand over what they found, and a delivery that ends wakes it with a Notify.">
+      <defs>
+        <marker id="k1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--run)"/>
+        </marker>
+        <marker id="k2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto">
+          <path d="M0 0L10 5L0 10z" style="fill:var(--run)"/>
+        </marker>
+      </defs>
+      <rect class="task" x="10" y="10" width="680" height="440" rx="34"/>
+      <text class="t" x="36" y="42">Dispatcher::run</text>
+      <text class="d" x="196" y="42">one task, in which all of this takes turns</text>
+      <rect class="loop" x="30" y="70" width="220" height="82" rx="7"/>
+      <text class="t" x="44" y="96">Leases</text>
+      <text class="d" x="44" y="117">ShardLeases::run</text>
+      <text class="d" x="44" y="135">renews about every 5 seconds</text>
+      <rect class="loop" x="30" y="214" width="220" height="82" rx="7"/>
+      <text class="t" x="44" y="240">Polls</text>
+      <text class="d" x="44" y="261">Polls::next_finished</text>
+      <text class="d" x="44" y="279">one at most for each shard</text>
+      <rect class="loop" x="390" y="70" width="270" height="226" rx="7"/>
+      <text class="t" x="404" y="96">Main loop</text>
+      <text class="d" x="404" y="117">Starts polls when their time comes.</text>
+      <text class="d" x="404" y="135">Starts a delivery when an event is</text>
+      <text class="d" x="404" y="153">due and a slot is free.</text>
+      <text class="d" x="404" y="189">Never waits for the store or for a</text>
+      <text class="d" x="404" y="207">target, so that nothing slow can</text>
+      <text class="d" x="404" y="225">hold up an event that is due.</text>
+      <rect class="mem" x="390" y="350" width="270" height="78" rx="3"/>
+      <text class="t" x="404" y="376">Backlog</text>
+      <text class="d" x="404" y="397">what was found and has not started,</text>
+      <text class="d" x="404" y="415">with the slots in use</text>
+      <rect class="task" x="826" y="86" width="224" height="118" rx="26"/>
+      <rect class="task" x="818" y="78" width="224" height="118" rx="26"/>
+      <rect class="task" x="810" y="70" width="224" height="118" rx="26"/>
+      <text class="t" x="832" y="98">Deliveries</text>
+      <text class="d" x="832" y="119">Attempts::make</text>
+      <text class="d" x="832" y="137">one task for each event:</text>
+      <text class="d" x="832" y="155">read, claim, send, store</text>
+      <text class="d" x="832" y="173">the outcome</text>
+      <path class="w r" d="M250 111H388" marker-end="url(#k1)"/>
+      <text class="l" x="319" y="102" text-anchor="middle">shards held</text>
+      <text class="l" x="319" y="128" text-anchor="middle">watch channel</text>
+      <path class="w r" d="M250 255H388" marker-end="url(#k1)"/>
+      <text class="l" x="319" y="246" text-anchor="middle">found schedules</text>
+      <path class="w r start" d="M660 111H806" marker-end="url(#k2)"/>
+      <text class="l" x="748" y="98" text-anchor="middle">JoinSet::spawn</text>
+      <path class="w r dash" d="M930 206V262H662" marker-end="url(#k1)"/>
+      <text class="l" x="810" y="252" text-anchor="middle">slot is free: Notify</text>
+      <path class="w r" d="M525 296V348" marker-end="url(#k1)"/>
+      <text class="l" x="535" y="326">add, next_to_deliver</text>
+    </svg>
+  </div>
+  <ul class="key" aria-label="Legend">
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Task</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-loop"/></svg>Part of a task, takes turns with the others</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-mem"/></svg>Memory, lost in a crash</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r"/></svg>Hands over data</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r-dash"/></svg>Only wakes it</li>
+    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r-start"/></svg>Starts a task</li>
+  </ul>
+  <figcaption>What goes on at the same time in the dispatcher, and how the parts tell each other what has happened.</figcaption>
+</figure>
+<details class="ask">
+  <summary><strong>Question.</strong> The database needs two seconds to answer a poll. Which line of the loop waits for it, and what does that hold up? <em>Show an answer</em></summary>
+  <p>None of them does. <code>start_due</code> only starts the poll, and <code>next_finished</code> is one of several things that <code>select!</code> waits for at the same time. Meanwhile, events that were already found start at their time, and the other shards are polled as usual.</p>
+  <p>A call to the database with an <code>await</code> of its own in this loop would compile, and would make events late whenever the database is slow.</p>
+</details>
+
+<h2 id="break"><span class="no">Stage 8</span> Break it</h2>
+<p>
+  In this code it is easy to write something that looks right and is not, because the mistakes show only when several things happen at once.
+  The tests are made to find them.
+  The most important ones are simulations: they run whole servers in simulated time, with a store that fails, targets that fail and servers that crash, and then check every promise.
+</p>
+<p>
+  Every random choice in such a run comes from one number, its seed.
+  If a run fails, the test prints the seed, and the same run can be repeated as often as you like:
+</p>
+<pre>SIMULATION_SEED=17 cargo test -p cron-service every_promise_holds_despite_faults</pre>
+<p>
+  The best way to get to know the code is to break it.
+  Make one of these changes, guess what will fail, and run <code>cargo test -p cron-service --lib</code>, which takes a few minutes.
+  Then undo the change.
+</p>
+<details class="ask">
+  <summary><strong>Question.</strong> In <code>apply</code>, in <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>, change <code>if now &lt; *next</code> to <code>if false &amp;&amp; now &lt; *next</code>. A claim is then never too early. Which tests notice? <em>Show an answer</em></summary>
+  <p>Six do, and they are of three kinds.</p>
+  <p><code>every_transition_has_an_answer_in_every_state</code> is the function as a table. It names the transition, the state, and the answer that should have come.</p>
+  <p><code>recurring_schedules_run_every_time_despite_faults</code> is a simulation. It prints the runs that started too early, each with its seed.</p>
+  <p>The four tests whose names begin with <code>no_sequence_breaks_a_promise</code> go through every order in which two servers, a caller and the store can act on one schedule. They print the steps that lead to the mistake.</p>
+</details>
+<details class="ask">
+  <summary><strong>Question.</strong> In <a href="crates/cron-service/src/domain/retry.rs"><code>domain/retry.rs</code></a>, set <code>FIRST_RETRY</code> to two seconds. Nothing breaks when a retry comes a second later. Does anything notice? <em>Show an answer</em></summary>
+  <p>One test does, <code>delays_double_up_to_the_limit</code>, which has the waits written out. The simulations do not, because every promise still holds.</p>
+  <p>The command <code>python3 governance/check.py</code> notices too. Every limit is also written in <a href="governance/limits.md"><code>governance/limits.md</code></a>, with its reason, and the check compares the two. A number that callers depend on can therefore not change by accident.</p>
+</details>
+<details class="ask">
+  <summary><strong>Question.</strong> In <code>claim</code>, in <a href="crates/cron-service/src/dispatcher/attempts.rs"><code>dispatcher/attempts.rs</code></a>, change the filter to <code>.filter(|_| false)</code>. The server then gives up whenever it does not know whether its claim was stored. What goes wrong? <em>Show an answer</em></summary>
+  <p>Surprisingly little. The claim runs out after 30 seconds and the event is sent then, so the large simulations still pass.</p>
+  <p>One test fails, <code>an_event_is_sent_when_the_answer_to_its_claim_is_lost</code>. Its event is allowed a single attempt, and the claim has used that up. The event fails, although nobody has called its target.</p>
+  <p>So a simulation does not replace thinking about the special cases. Somebody has to have the idea that this one exists.</p>
+</details>
+<p>
+  When you then want to change something for good, <a href="#change">the table below</a> says where, and <a href="governance/README.md"><code>governance/</code></a> says what has to stay true.
+</p>
+
+<h2 id="reference">Reference</h2>
+<p>
+  The stages end here.
+  The rest of the page is for looking things up, and its parts can be read in any order.
+</p>
+
+<h2 id="conventions">Rules that hold everywhere</h2>
+<h3>Storing</h3>
+<ul>
+  <li>
+    <strong>Every write is conditional.</strong>
+    <code>KvStore</code> has no other kind.
+    <code>StorageError::Conflict</code> means that someone else changed the item first, and is a normal result.
+  </li>
+  <li>
+    <strong>A failed write may have happened.</strong>
+    <code>StorageError::Unavailable</code> means that the outcome is unknown.
+    Code that handles it must be safe to repeat.
+  </li>
+  <li>
+    <strong>An index is a hint.</strong>
+    It can be out of date, so the item is read again before anything is done with it.
+  </li>
+  <li>
+    <strong>Only the dispatcher retries deliveries.</strong>
+    Retries inside the HTTP client and the AWS client are turned off.
+  </li>
+</ul>
+<h3>Time</h3>
+<ul>
+  <li>
+    <strong>Time and random numbers are passed in.</strong>
+    Use <code>Clock</code> and <code>Random</code>.
+    Reading the system clock directly would make simulated runs impossible to repeat.
+  </li>
+  <li>
+    <strong>Two kinds of time.</strong>
+    A <code>Timestamp</code> can be stored and compared between servers.
+    An <code>Instant</code> measures how long something takes in this process, and does not jump when the clock is set.
+  </li>
+</ul>
+<h3>Asynchronous code</h3>
+<ul>
+  <li>
+    <strong>Every wait has an end.</strong>
+    Calls to the store and to targets, and the shutdown, all have a time limit.
+  </li>
+  <li>
+    <strong>Every kind of task has a limit.</strong>
+    A slot or a semaphore permit is taken before the task starts, and the task holds it until its end.
+  </li>
+  <li>
+    <strong>Any task can be dropped at any moment.</strong>
+    Losing a delivery halfway is the same as a crash, and the claim takes care of it.
+    The renewal of leases is an exception: it is never interrupted, because the server would then not know what it holds.
+  </li>
+  <li>
+    <strong>Nothing blocks a thread that runs tasks.</strong>
+    The lookup of a host name does block, so it runs on a thread kept for such work.
+  </li>
+</ul>
+
+<h2 id="change">Where to change what</h2>
+<div class="scroll">
+  <table style="min-width:680px">
+    <thead>
+      <tr>
+        <th style="width:30%">To do this</th>
+        <th>Go here</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Add a field to the API</td>
+        <td>
+          <a href="crates/cron-service/src/api/json.rs"><code>api/json.rs</code></a>, then <code>Request</code> in <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>.
+          Give the stored field a serde default, so that schedules already in the table can still be read.
+          The types keep what was accepted (<code>Schedule</code>) apart from how far the delivery has got (<code>Progress</code>), and only an update by the caller writes the first part again.
+          Older servers refuse to read a schedule with a new field, so release a version that can read it before one that writes it.
+          Describe the field in <a href="api.html"><code>api.html</code></a>, and write <a href="openapi.json"><code>openapi.json</code></a> again with <code>WRITE_OPENAPI=1 cargo test openapi</code>. Tests fail until both agree with the code.
+        </td>
+      </tr>
+      <tr>
+        <td>Change what happens when clocks change</td>
+        <td>
+          <a href="crates/cron-service/src/domain/cron.rs"><code>Cron::next_after</code></a> decides which times count, with <code>earliest</code> and <code>latest</code> in <a href="crates/cron-service/src/domain/zone.rs"><code>domain/zone.rs</code></a>.
+          Two tests in the same file compare it with a search minute by minute.
+        </td>
+      </tr>
+      <tr>
+        <td>Add another kind of target, such as a queue</td>
+        <td>Implement <a href="crates/cron-service/src/delivery/mod.rs"><code>Deliver</code></a>, extend <code>Target</code> in <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>, and choose between the targets in <a href="crates/cron-service/src/server.rs"><code>server.rs</code></a>.</td>
+      </tr>
+      <tr>
+        <td>Add another store</td>
+        <td>Implement <a href="crates/kv/src/store.rs"><code>KvStore</code></a> in a new crate, run <a href="crates/kv/src/conformance.rs"><code>conformance::check_all</code></a> against it, and add it to <a href="crates/cron-service/src/server.rs"><code>open_store</code></a>.</td>
+      </tr>
+      <tr>
+        <td>Add another list of schedules</td>
+        <td>
+          Add a variant to <code>Listed</code> in <a href="crates/cron-service/src/domain/page.rs"><code>domain/page.rs</code></a>, handle it in <code>list</code> in <a href="crates/cron-service/src/storage/lists.rs"><code>storage/lists.rs</code></a>, and add an index in <a href="crates/cron-service/src/storage/mod.rs"><code>table_schema</code></a>.
+          On DynamoDB, also add the index to existing tables yourself:
+          <code>create_table_if_missing</code> does not alter them.
+        </td>
+      </tr>
+      <tr>
+        <td>Change when retries happen</td>
+        <td><a href="crates/cron-service/src/domain/retry.rs"><code>domain/retry.rs</code></a> for the delays, and <a href="crates/cron-service/src/delivery/request.rs"><code>classify</code></a> for which answers are retried.</td>
+      </tr>
+      <tr>
+        <td>Add or change a setting</td>
+        <td>
+          The <code>Settings</code> of the part that it belongs to, or <a href="crates/cron-service/src/config.rs"><code>config.rs</code></a>, and <a href="config.example.toml"><code>config.example.toml</code></a>.
+          A test checks that the example shows the defaults.
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="map">The whole map</h2>
 <p>
   This is the drawing of stage 2 with everything in it.
-  Each box leads to its description in the next stage.
+  Each box leads to its description below.
 </p>
 <figure>
   <div class="scroll">
@@ -650,7 +1066,7 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   </figcaption>
 </figure>
 
-<h2 id="modules"><span class="no">Stage 7</span> Inside each module</h2>
+<h2 id="modules">What is in each file</h2>
 <p>
   For each module: why it exists, and what is in its files.
   Unit tests are at the end of the file that they test.
@@ -771,73 +1187,8 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
 <h3 id="dispatcher">dispatcher: finding and delivering</h3>
 <p>
   Everything that happens without a caller.
-  Several things go on at once here, so this drawing shows them before the files.
+  Several things go on at once here. <a href="#loop">Stage 7</a> has a drawing of them.
 </p>
-<figure>
-  <div class="scroll">
-    <svg viewBox="0 0 1060 460" style="min-width:820px" role="img" aria-label="The dispatcher is one task in which the main loop, the renewal of leases and the polls take turns. It starts a task of its own for each delivery. The leases tell the main loop through a watch channel, finished polls hand over what they found, and a delivery that ends wakes it with a Notify.">
-      <defs>
-        <marker id="k1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-          <path d="M0 0L10 5L0 10z" style="fill:var(--run)"/>
-        </marker>
-        <marker id="k2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto">
-          <path d="M0 0L10 5L0 10z" style="fill:var(--run)"/>
-        </marker>
-      </defs>
-      <rect class="task" x="10" y="10" width="680" height="440" rx="34"/>
-      <text class="t" x="36" y="42">Dispatcher::run</text>
-      <text class="d" x="196" y="42">one task, in which all of this takes turns</text>
-      <rect class="loop" x="30" y="70" width="220" height="82" rx="7"/>
-      <text class="t" x="44" y="96">Leases</text>
-      <text class="d" x="44" y="117">ShardLeases::run</text>
-      <text class="d" x="44" y="135">renews about every 5 seconds</text>
-      <rect class="loop" x="30" y="214" width="220" height="82" rx="7"/>
-      <text class="t" x="44" y="240">Polls</text>
-      <text class="d" x="44" y="261">Polls::next_finished</text>
-      <text class="d" x="44" y="279">one at most for each shard</text>
-      <rect class="loop" x="390" y="70" width="270" height="226" rx="7"/>
-      <text class="t" x="404" y="96">Main loop</text>
-      <text class="d" x="404" y="117">Starts polls when their time comes.</text>
-      <text class="d" x="404" y="135">Starts a delivery when an event is</text>
-      <text class="d" x="404" y="153">due and a slot is free.</text>
-      <text class="d" x="404" y="189">Never waits for the store or for a</text>
-      <text class="d" x="404" y="207">target, so that nothing slow can</text>
-      <text class="d" x="404" y="225">hold up an event that is due.</text>
-      <rect class="mem" x="390" y="350" width="270" height="78" rx="3"/>
-      <text class="t" x="404" y="376">Backlog</text>
-      <text class="d" x="404" y="397">what was found and has not started,</text>
-      <text class="d" x="404" y="415">with the slots in use</text>
-      <rect class="task" x="826" y="86" width="224" height="118" rx="26"/>
-      <rect class="task" x="818" y="78" width="224" height="118" rx="26"/>
-      <rect class="task" x="810" y="70" width="224" height="118" rx="26"/>
-      <text class="t" x="832" y="98">Deliveries</text>
-      <text class="d" x="832" y="119">Attempts::make</text>
-      <text class="d" x="832" y="137">one task for each event:</text>
-      <text class="d" x="832" y="155">read, claim, send, store</text>
-      <text class="d" x="832" y="173">the outcome</text>
-      <path class="w r" d="M250 111H388" marker-end="url(#k1)"/>
-      <text class="l" x="319" y="102" text-anchor="middle">shards held</text>
-      <text class="l" x="319" y="128" text-anchor="middle">watch channel</text>
-      <path class="w r" d="M250 255H388" marker-end="url(#k1)"/>
-      <text class="l" x="319" y="246" text-anchor="middle">found schedules</text>
-      <path class="w r start" d="M660 111H806" marker-end="url(#k2)"/>
-      <text class="l" x="748" y="98" text-anchor="middle">JoinSet::spawn</text>
-      <path class="w r dash" d="M930 206V262H662" marker-end="url(#k1)"/>
-      <text class="l" x="810" y="252" text-anchor="middle">slot is free: Notify</text>
-      <path class="w r" d="M525 296V348" marker-end="url(#k1)"/>
-      <text class="l" x="535" y="326">add, next_to_deliver</text>
-    </svg>
-  </div>
-  <ul class="key" aria-label="Legend">
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-task"/></svg>Task</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-loop"/></svg>Part of a task, takes turns with the others</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-mem"/></svg>Memory, lost in a crash</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r"/></svg>Hands over data</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r-dash"/></svg>Only wakes it</li>
-    <li><svg viewBox="0 0 44 24" aria-hidden="true"><use href="#k-w-r-start"/></svg>Starts a task</li>
-  </ul>
-  <figcaption>What goes on at the same time in the dispatcher, and how the parts tell each other what has happened.</figcaption>
-</figure>
 <div class="scroll">
   <table style="min-width:680px">
     <thead>
@@ -1148,120 +1499,6 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
   </table>
 </div>
 
-<h2 id="conventions"><span class="no">Stage 8</span> Rules that hold everywhere</h2>
-<h3>Storing</h3>
-<ul>
-  <li>
-    <strong>Every write is conditional.</strong>
-    <code>KvStore</code> has no other kind.
-    <code>StorageError::Conflict</code> means that someone else changed the item first, and is a normal result.
-  </li>
-  <li>
-    <strong>A failed write may have happened.</strong>
-    <code>StorageError::Unavailable</code> means that the outcome is unknown.
-    Code that handles it must be safe to repeat.
-  </li>
-  <li>
-    <strong>An index is a hint.</strong>
-    It can be out of date, so the item is read again before anything is done with it.
-  </li>
-  <li>
-    <strong>Only the dispatcher retries deliveries.</strong>
-    Retries inside the HTTP client and the AWS client are turned off.
-  </li>
-</ul>
-<h3>Time</h3>
-<ul>
-  <li>
-    <strong>Time and random numbers are passed in.</strong>
-    Use <code>Clock</code> and <code>Random</code>.
-    Reading the system clock directly would make simulated runs impossible to repeat.
-  </li>
-  <li>
-    <strong>Two kinds of time.</strong>
-    A <code>Timestamp</code> can be stored and compared between servers.
-    An <code>Instant</code> measures how long something takes in this process, and does not jump when the clock is set.
-  </li>
-</ul>
-<h3>Asynchronous code</h3>
-<ul>
-  <li>
-    <strong>Every wait has an end.</strong>
-    Calls to the store and to targets, and the shutdown, all have a time limit.
-  </li>
-  <li>
-    <strong>Every kind of task has a limit.</strong>
-    A slot or a semaphore permit is taken before the task starts, and the task holds it until its end.
-  </li>
-  <li>
-    <strong>Any task can be dropped at any moment.</strong>
-    Losing a delivery halfway is the same as a crash, and the claim takes care of it.
-    The renewal of leases is an exception: it is never interrupted, because the server would then not know what it holds.
-  </li>
-  <li>
-    <strong>Nothing blocks a thread that runs tasks.</strong>
-    The lookup of a host name does block, so it runs on a thread kept for such work.
-  </li>
-</ul>
-
-<h2 id="change"><span class="no">Stage 9</span> Changing the code</h2>
-<div class="scroll">
-  <table style="min-width:680px">
-    <thead>
-      <tr>
-        <th style="width:30%">To do this</th>
-        <th>Go here</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td>Add a field to the API</td>
-        <td>
-          <a href="crates/cron-service/src/api/json.rs"><code>api/json.rs</code></a>, then <code>Request</code> in <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>.
-          Give the stored field a serde default, so that schedules already in the table can still be read.
-          The types keep what was accepted (<code>Schedule</code>) apart from how far the delivery has got (<code>Progress</code>), and only an update by the caller writes the first part again.
-          Older servers refuse to read a schedule with a new field, so release a version that can read it before one that writes it.
-          Describe the field in <a href="api.html"><code>api.html</code></a>, and write <a href="openapi.json"><code>openapi.json</code></a> again with <code>WRITE_OPENAPI=1 cargo test openapi</code>. Tests fail until both agree with the code.
-        </td>
-      </tr>
-      <tr>
-        <td>Change what happens when clocks change</td>
-        <td>
-          <a href="crates/cron-service/src/domain/cron.rs"><code>Cron::next_after</code></a> decides which times count, with <code>earliest</code> and <code>latest</code> in <a href="crates/cron-service/src/domain/zone.rs"><code>domain/zone.rs</code></a>.
-          Two tests in the same file compare it with a search minute by minute.
-        </td>
-      </tr>
-      <tr>
-        <td>Add another kind of target, such as a queue</td>
-        <td>Implement <a href="crates/cron-service/src/delivery/mod.rs"><code>Deliver</code></a>, extend <code>Target</code> in <a href="crates/cron-service/src/domain/schedule.rs"><code>domain/schedule.rs</code></a>, and choose between the targets in <a href="crates/cron-service/src/server.rs"><code>server.rs</code></a>.</td>
-      </tr>
-      <tr>
-        <td>Add another store</td>
-        <td>Implement <a href="crates/kv/src/store.rs"><code>KvStore</code></a> in a new crate, run <a href="crates/kv/src/conformance.rs"><code>conformance::check_all</code></a> against it, and add it to <a href="crates/cron-service/src/server.rs"><code>open_store</code></a>.</td>
-      </tr>
-      <tr>
-        <td>Add another list of schedules</td>
-        <td>
-          Add a variant to <code>Listed</code> in <a href="crates/cron-service/src/domain/page.rs"><code>domain/page.rs</code></a>, handle it in <code>list</code> in <a href="crates/cron-service/src/storage/lists.rs"><code>storage/lists.rs</code></a>, and add an index in <a href="crates/cron-service/src/storage/mod.rs"><code>table_schema</code></a>.
-          On DynamoDB, also add the index to existing tables yourself:
-          <code>create_table_if_missing</code> does not alter them.
-        </td>
-      </tr>
-      <tr>
-        <td>Change when retries happen</td>
-        <td><a href="crates/cron-service/src/domain/retry.rs"><code>domain/retry.rs</code></a> for the delays, and <a href="crates/cron-service/src/delivery/request.rs"><code>classify</code></a> for which answers are retried.</td>
-      </tr>
-      <tr>
-        <td>Add or change a setting</td>
-        <td>
-          The <code>Settings</code> of the part that it belongs to, or <a href="crates/cron-service/src/config.rs"><code>config.rs</code></a>, and <a href="config.example.toml"><code>config.example.toml</code></a>.
-          A test checks that the example shows the defaults.
-        </td>
-      </tr>
-    </tbody>
-  </table>
-</div>
-
 <h2 id="tests">Tests</h2>
 <div class="scroll">
   <table style="min-width:760px">
@@ -1297,6 +1534,11 @@ pre{background:var(--card);border:1px solid var(--rule);border-radius:10px;paddi
           The schedule is changed by the real functions of <code>domain/schedule.rs</code>, and the steps of an attempt are written down here a second time.
           Change them in both places.
         </td>
+      </tr>
+      <tr>
+        <td>The code on this page</td>
+        <td><a href="crates/cron-service/tests/code_guide.rs"><code>crates/cron-service/tests/code_guide.rs</code></a></td>
+        <td>Every excerpt has to be in its file, so a change of that code needs a change here.</td>
       </tr>
       <tr>
         <td>What a store must do</td>
